@@ -402,6 +402,13 @@ def _robe_items(plan, rooms):
     return items
 
 
+def _without_robe_size_questions(todos, robes):
+    """A robe offered as a join into its bedroom isn't also asked about as "large for a robe, it may be a bedroom": the
+    two questions contradicted each other (practice run, 2026-11-28)."""
+    joining = {room_id for item in robes for room_id in item["actions"][0]["room_ids"][1:]}
+    return [row for row in todos if not (row["kind"] == "room_size" and (row.get("room") or {}).get("room_id") in joining)]
+
+
 def _glass_items(root):
     """One item for the windows left off the load: glass is about half a house's cooling peak, so missing glass is the
     largest error a traced plan can carry (house research, 2026-11-28)."""
@@ -453,7 +460,8 @@ def get(web, project):
     todos = _room_items(rooms, field) + _other_items(drawing, supervisor, result, rooms, plan.get("status") or {})
     if project.get("review_dir"):
         todos += _glass_items(Path(project["review_dir"]))
-    todos += _robe_items(plan, rooms)
+    robes = _robe_items(plan, rooms)
+    todos = _without_robe_size_questions(todos, robes) + robes
     if answer["state"] == "stale":
         phase = "full" if (plan.get("status") or {}).get("phase2_complete") else "phase1_base_room"
         todos.append(_item("stale", "update_load", "blocks", "The load is out of date",

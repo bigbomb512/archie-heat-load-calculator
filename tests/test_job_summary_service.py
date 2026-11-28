@@ -196,6 +196,13 @@ class RobeJoinTests(unittest.TestCase):
         rooms[2]["area_m2"] = 30
         self.assertEqual(service._robe_items(plan, rooms), [])
 
+    def test_a_robe_offered_as_a_join_isnt_also_asked_about_its_size(self):
+        plan, rooms = self.plan((410, 0))
+        robes = service._robe_items(plan, rooms)
+        size = {"id": "size:wir1", "kind": "room_size", "room": {"room_id": "wir1"}}
+        other = {"id": "size:bed3", "kind": "room_size", "room": {"room_id": "bed3"}}
+        self.assertEqual(service._without_robe_size_questions([size, other], robes), [other])
+
     def test_two_robes_off_one_bedroom_are_one_join(self):
         plan, rooms = self.plan((410, 0))
         rooms.append({"room_id": "wir2", "name": "Walk in robe (2)", "level": "First Floor", "kind": "not_cooled", "area_m2": 3})
