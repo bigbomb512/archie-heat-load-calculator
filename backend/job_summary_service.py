@@ -119,6 +119,76 @@ NOT_COUNTED_GROUPS = (("needs_area", "need an area", "needs an area"),
                       ("not_in_result", "aren't in the latest calculation", "isn't in the latest calculation"))
 
 
+def _outline_shapes(plan):
+    """{room_id: [(page, polygon)]} from the job plan's room outlines."""
+    from shapely.geometry import Polygon
+    shapes = {}
+    for outline in plan.get("outlines") or []:
+        points = outline.get("points") or []
+        if len(points) >= 3:
+            try:
+                shapes.setdefault(outline.get("room_id"), []).append((outline.get("page"), Polygon(points).buffer(0)))
+            except (TypeError, ValueError):
+                continue
+    return shapes
+
+
+def _share_wall(shapes, a, b):
+    """Whether two rooms' outlines meet across a wall on the same page: one outline within a wall's thickness of the
+    other along at least a third of the smaller one's side."""
+    for page, first in shapes.get(a, []):
+        for other_page, second in shapes.get(b, []):
+            if page != other_page or first.is_empty or second.is_empty:
+                continue
+            small, large = (first, second) if first.area <= second.area else (second, first)
+            reach = 0.08 * math.sqrt(large.area)
+            if small.boundary.intersection(large.buffer(reach)).length / max(1e-9, math.sqrt(small.area)) >= 0.33:
+                return True
+    return False
+
+
+def _split_items(plan, rooms):
+    return _split_groups(rooms, _outline_shapes(plan))
+
+
+def _split_groups(rooms, shapes):
+    """Same-named numbered pieces on one level ("Ensuite (1)", "Ensuite (2)") offered as one room, only when they touch:
+    a house's three ensuites are numbered the same way, and joining them made one 23 m² ensuite (practice run,
+    2026-11-29). When a piece has no outline the check can't be made, and the group is offered as before."""
+    items = []
+    groups = {}
+    for room in rooms:
+        if room.get("join_id"):
+            continue
+        match = re.fullmatch(r"(.+?)\s*\((\d+)\)", str(room.get("name") or ""))
+        base = match.group(1).strip() if match else str(room.get("name") or "").strip()
+        groups.setdefault((str(room.get("level") or "").casefold(), base.casefold()), []).append(room)
+    for (_level, _base), group in groups.items():
+        if len(group) < 2 or not any(re.search(r"\(\d+\)$", str(row.get("name") or "")) for row in group):
+            continue
+        # Every piece must meet another piece of the group across a wall (one connected room).
+        ids = [row.get("room_id") for row in group]
+        if not all(shapes.get(room_id) for room_id in ids):
+            ids = ids[:1]
+        connected, frontier = {ids[0]}, [ids[0]]
+        while frontier:
+            current = frontier.pop()
+            for other in ids:
+                if other not in connected and _share_wall(shapes, current, other):
+                    connected.add(other)
+                    frontier.append(other)
+        if len(connected) != len(ids):
+            continue
+        base = re.sub(r"\s*\(\d+\)$", "", str(group[0].get("name") or ""))
+        area = sum(_area(row) or 0 for row in group)
+        items.append(_item(f"split:{_level}:{_base}", "split_room", "check",
+                           f"{base} was read as {len(group)} pieces ({_area_text(area)} m² together)",
+                           "Check whether they are one room or several.", "rooms", actions=(
+                               {"type": "join", "room_ids": [row["room_id"] for row in group], "name": base,
+                                "label": "Join into one room"}, _link("rooms", "Check on the plan"))))
+    return items
+
+
 def _not_counted(rooms, field):
     """The cooled rooms not in the load, each with why: [{room_id, name, why, reason}] and a one-line breakdown."""
     rows = []
@@ -179,7 +249,7 @@ def _answer(plan, calculation, failed):
             "note": notes[state]}
 
 
-def _room_items(rooms, field):
+def _room_items(rooms, field, cooled_answers=None, shapes=None):
     items = []
     missing = [room for room in rooms if room.get("state") == "needs_area"]
     large_robes = [room for room in rooms if _words(room.get("name"), ("robe", "wir", "walk-in"))
@@ -192,6 +262,10 @@ def _room_items(rooms, field):
         not_counted = None
         kind, state = room.get("kind"), room.get("state")
         cooled = bool(room.get("included") or kind == "comfort")
+        # A room answered "not cooled" (quick fix or the to-do list) isn't asked about as cooled again: the driveway
+        # was still "counted as a cooled room" after Save all set it not cooled (practice run, 2026-11-29).
+        if (cooled_answers or {}).get(room.get("room_id")) is False:
+            cooled = False
         use_id = str((room.get("use") or {}).get("taxonomy_id") or "")
         if state == "needs_area":
             match = next((other for other in rooms if other is not room and other.get("name") == room.get("name")
@@ -256,23 +330,7 @@ def _room_items(rooms, field):
                                f"{name} ({_area_text(area)} m²) isn't cooled", "Check it shouldn't be air-conditioned.",
                                "rooms", room, actions=({"type": "cooled", "value": True, "label": "Cool it"},
                                                        {"type": "use", "label": "Change use"})))
-    groups = {}
-    for room in rooms:
-        if room.get("join_id"):
-            continue
-        match = re.fullmatch(r"(.+?)\s*\((\d+)\)", str(room.get("name") or ""))
-        base = match.group(1).strip() if match else str(room.get("name") or "").strip()
-        groups.setdefault((str(room.get("level") or "").casefold(), base.casefold()), []).append(room)
-    for (_level, _base), group in groups.items():
-        if len(group) < 2 or not any(re.search(r"\(\d+\)$", str(row.get("name") or "")) for row in group):
-            continue
-        base = re.sub(r"\s*\(\d+\)$", "", str(group[0].get("name") or ""))
-        area = sum(_area(row) or 0 for row in group)
-        items.append(_item(f"split:{_level}:{_base}", "split_room", "check",
-                           f"{base} was read as {len(group)} pieces ({_area_text(area)} m² together)",
-                           "Check whether they are one room or several.", "rooms", actions=(
-                               {"type": "join", "room_ids": [row["room_id"] for row in group], "name": base,
-                                "label": "Join into one room"}, _link("rooms", "Check on the plan"))))
+    items += _split_groups(rooms, shapes or {})
     return items
 
 
@@ -280,14 +338,21 @@ def _other_items(drawing, supervisor, result, rooms, status):
     items = []
     unresolved = drawing.get("unresolved") or []
     if unresolved:
-        names = []
+        names, other_steps = [], 0
         for row in unresolved:
             target = str(row.get("target") or "")
             match = re.search(r"room[-_]([a-z0-9-]+?)(?:[-_]page[-_]\d+)?$", target, re.I)
-            name = match.group(1).replace("-", " ").title() if match else str(row.get("label") or "room")
+            if not match:
+                # A step that isn't about one room (e.g. outlining the tenancy on a page): counted, never named as a
+                # room (2026-11-28: a house read "Couldn't trace the outline of Outlining the tenancy, Kitchen").
+                other_steps += 1
+                continue
+            name = match.group(1).replace("-", " ").title()
             if name not in names:
                 names.append(name)
-        title = "Couldn't trace the outline of " + _join(names)
+        others = _plural(other_steps, "other drawing step", "other drawing steps")
+        title = ("Couldn't trace the outline of " + _join(names) + (f" (and {others})" if other_steps else "")
+                 if names else f"{_plural(other_steps, 'drawing step', 'drawing steps')} couldn't finish")
         action = (drawing.get("recovery") or {}).get("action") or "resume"
         items.append(_item("drawing-task", "drawing_task", "check", title,
                            "They use the area found from the drawings' dimensions instead.", "drawings",
@@ -364,7 +429,9 @@ def get(web, project):
     rooms = _display_rooms(plan)
     field = "final_kw" if _number(_peak(plan.get("final_report")).get("final_design_total_kw",
                      _peak(plan.get("final_report")).get("design_total_kw"))) is not None else "phase1_kw"
-    todos = _room_items(rooms, field) + _other_items(drawing, supervisor, result, rooms, plan.get("status") or {})
+    from backend import quick_fix_service
+    cooled_answers = quick_fix_service.cooled_choices(project["review_dir"]) if project.get("review_dir") else {}
+    todos = _room_items(rooms, field, cooled_answers, _outline_shapes(plan)) + _other_items(drawing, supervisor, result, rooms, plan.get("status") or {})
     if answer["state"] == "stale":
         phase = "full" if (plan.get("status") or {}).get("phase2_complete") else "phase1_base_room"
         todos.append(_item("stale", "update_load", "blocks", "The load is out of date",
