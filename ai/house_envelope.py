@@ -150,10 +150,25 @@ def plan_text_registration(source_words, target_words):
     if not pairs:
         return None
 
-    def cluster(dx, dy):
-        return [row for row in pairs if abs(row[0] - dx) <= REGISTRATION_TOLERANCE_PT and abs(row[1] - dy) <= REGISTRATION_TOLERANCE_PT]
+    # Pairs indexed on a grid one tolerance wide, so a shift's votes are counted from the neighbouring cells only.
+    # Counting against every pair was quadratic: a set with many repeated dimension figures (house16, 28 Nov 2026)
+    # took minutes per call, and a room join recomputes it many times. Same votes, same winner.
+    size = REGISTRATION_TOLERANCE_PT
+    grid = {}
+    for row in pairs:
+        grid.setdefault((math.floor(row[0] / size), math.floor(row[1] / size)), []).append(row)
 
-    ranked = sorted(((len(cluster(row[0], row[1])), row[0], row[1]) for row in pairs), key=lambda row: (-row[0], row[1], row[2]))
+    def cluster(dx, dy):
+        cx, cy = math.floor(dx / size), math.floor(dy / size)
+        return [row for i in (-1, 0, 1) for j in (-1, 0, 1) for row in grid.get((cx + i, cy + j), ())
+                if abs(row[0] - dx) <= size and abs(row[1] - dy) <= size]
+
+    # Each distinct shift is counted once: repeated figures give many pairs the very same shift.
+    votes_at = {}
+    for row in pairs:
+        if (row[0], row[1]) not in votes_at:
+            votes_at[(row[0], row[1])] = len(cluster(row[0], row[1]))
+    ranked = sorted(((votes_at[(row[0], row[1])], row[0], row[1]) for row in pairs), key=lambda row: (-row[0], row[1], row[2]))
     votes, best_dx, best_dy = ranked[0]
     best = cluster(best_dx, best_dy)
     dx, dy = median(row[0] for row in best), median(row[1] for row in best)

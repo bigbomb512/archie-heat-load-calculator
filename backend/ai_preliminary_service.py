@@ -3550,14 +3550,55 @@ def _roof_plan_note(paths):
     return f"Roof plan p. {pages[0]}" + (f": “{what[:220]}”." if what else ".")
 
 
+_DERIVED_MEMO = {}
+_DERIVED_MEMO_LOCK = threading.Lock()
+
+
+def _derived(path, compute):
+    """compute(parsed JSON) for a saved file, worked out once per saved version (size, mtime, inode). For small values
+    taken from big files: a room join read the 87 MB vector_geometry.json 30 times for each page's image size, and the
+    3.7 MB ai_input.json 45 times for the PDF's path (Turramurra copy, 40–67 s a join; practice run 2026-11-28)."""
+    path = Path(path)
+    try:
+        stat = path.stat()
+    except OSError:
+        return compute({})
+    key = (str(path), compute.__name__, stat.st_size, stat.st_mtime_ns, stat.st_ino)
+    with _DERIVED_MEMO_LOCK:
+        if key in _DERIVED_MEMO:
+            return deepcopy(_DERIVED_MEMO[key])
+    value = compute(_read(path, {}))
+    with _DERIVED_MEMO_LOCK:
+        if len(_DERIVED_MEMO) > 256:
+            _DERIVED_MEMO.clear()
+        _DERIVED_MEMO[key] = deepcopy(value)
+    return value
+
+
+def _source_pdf_of(ai_input):
+    return ai_input.get("source_pdf") if isinstance(ai_input, dict) else None
+
+
+def _image_systems_of(geometry):
+    pages = (geometry.get("geometry_key_points", {}) if isinstance(geometry, dict) else {}).get("pages", [])
+    return {page.get("page"): page.get("coordinate_systems", {}).get("image_px", {}) for page in pages if isinstance(page, dict)}
+
+
+def _source_pdf(root):
+    return _derived(Path(root) / "ai_input.json", _source_pdf_of)
+
+
+def _image_systems(root):
+    return _derived(Path(root) / "vector_geometry.json", _image_systems_of)
+
+
 def _plan_text_registration(paths, upper_page, lower_page, lower_mm_per_px):
     """{"move", "evidence"} lining the upper sheet up with the lower one by the dimension numbers and grid letters both
     print at the same places (house_envelope.plan_text_registration), worked in sheet points so each plan's own scale
     calibration doesn't matter; else None."""
     from ai import house_envelope
-    source = _read(paths["root"] / "ai_input.json", {}).get("source_pdf")
-    systems = {page.get("page"): page.get("coordinate_systems", {}).get("image_px", {})
-               for page in _read(paths["root"] / "vector_geometry.json", {}).get("geometry_key_points", {}).get("pages", [])}
+    source = _source_pdf(paths["root"])
+    systems = _image_systems(paths["root"])
     if not source or not Path(source).exists() or upper_page == lower_page:
         return None
     from backend import pdf_page_text_cache
