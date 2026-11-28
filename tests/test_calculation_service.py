@@ -115,6 +115,25 @@ class CalculationJobTests(unittest.TestCase):
                                     {"key": "shop", "include": False, "reason": "Excluded by room selection."},
                                     {"key": "store", "include": False, "reason": "AI could not resolve a supported room use or area."}])
 
+    def test_a_houses_windows_are_placed_on_the_current_rooms_before_the_model(self):
+        # Practice run 2026-11-28: a robe joined after the drawings were read kept its windows off the load.
+        from unittest.mock import patch
+        from backend import house_windows_service
+        order = []
+        with patch.object(house_windows_service, "is_dwelling", return_value=True), \
+             patch.object(house_windows_service, "apply", side_effect=lambda *_args: order.append("windows")):
+            _, done = self.run_job({"include": {"shop": False, "store": True}})
+        self.assertEqual(done["status"], "done")
+        self.assertEqual(order, ["windows"])
+
+    def test_a_window_placement_failure_never_stops_the_calculation(self):
+        from unittest.mock import patch
+        from backend import house_windows_service
+        with patch.object(house_windows_service, "is_dwelling", return_value=True), \
+             patch.object(house_windows_service, "apply", side_effect=RuntimeError("PDF unreadable")):
+            _, done = self.run_job({"include": {"shop": False, "store": True}})
+        self.assertEqual(done["status"], "done")
+
     def test_missing_reviewer_defaults_to_operator(self):
         job_service.save_job_setup(self.web.project, {"above": "floor"})
         _, done = self.run_job({"include": {"shop": False, "store": True}})

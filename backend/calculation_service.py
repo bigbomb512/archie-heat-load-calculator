@@ -274,6 +274,19 @@ def _resolve_inputs(web, project_id):
     model_input_resolution_service.post(web, web.project_by_id(project_id), {"action": "resolve"})
 
 
+def _place_house_windows(web, project, root):
+    """Place a house's scheduled windows on its current rooms before the model is built. They were placed only while
+    the drawings were read, so a room joined or marked cooled afterwards (a robe joined into its bedroom) kept its
+    windows off the load, and an existing job never got the window check (practice run, 2026-11-28). The placement is
+    cached on its inputs, so an unchanged job costs nothing. A failure here never stops the calculation."""
+    from backend import house_windows_service
+    try:
+        if house_windows_service.is_dwelling(root):
+            house_windows_service.apply(web, project, root)
+    except Exception:  # the windows already saved on the rooms are still used
+        pass
+
+
 def start(web, project, data):
     include = _include_map(data)
     reviewer = " ".join(str(data.get("reviewer") or "").split())[:80] or "Operator"
@@ -306,6 +319,7 @@ def start(web, project, data):
 
         def model_and_calculate():
             step("model")
+            _place_house_windows(web, web.project_by_id(project_id), paths["root"])
             input_set = ai_preliminary_service._read(paths["current_set"], {})
             if not input_set or ai_preliminary_service._stale_reasons(paths, input_set):
                 ai_preliminary_service._assemble(web, web.project_by_id(project_id))
