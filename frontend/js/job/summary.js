@@ -369,29 +369,49 @@ async function saveAll(form, summary, projectId, host) {
     return;
   }
   form.querySelectorAll("button, input, select").forEach((control) => (control.disabled = true));
+  // Progress is said as it goes (a join can take a while on a big job), and answers already saved are never reported
+  // as lost: when the load can't update afterwards, the page says what was saved and why the load didn't update
+  // (practice run 2026-11-28: five joins saved, then the update was refused and only the refusal showed).
+  const applied = [];
+  let saved = 0;
+  const total = (rooms.length ? 1 : 0) + joins.length;
+  const savedText = () => `Saved. ${applied.join(" ")}${skipped.length ? ` Still needs an area: ${skipped.join(", ")}.` : ""}`.trim();
   try {
-    const applied = [];
     if (rooms.length) {
-      const saved = await sendJson("/api/quick-fix", { project_id: projectId, rooms, reviewer: "To-do list" });
-      applied.push(...(saved.applied || []));
+      message.textContent = `Saving ${total === 1 ? "your answers" : `answers (1 of ${total})`}…`;
+      const result = await sendJson("/api/quick-fix", { project_id: projectId, rooms, reviewer: "To-do list" });
+      applied.push(...(result.applied || []));
+      saved += 1;
     }
     for (const join of joins) {
-      const saved = await sendJson("/api/room-join", { project_id: projectId, ...join, reviewer: "To-do list" });
-      applied.push(...(saved.applied || []));
+      message.textContent = `Joining rooms (${saved + 1} of ${total})…`;
+      const result = await sendJson("/api/room-join", { project_id: projectId, ...join, reviewer: "To-do list" });
+      applied.push(...(result.applied || []));
+      saved += 1;
     }
+  } catch (error) {
+    if (saved) {
+      flash = { projectId, text: `${savedText()} The rest weren't saved: ${error.message}` };
+      refreshPage();
+      return;
+    }
+    message.textContent = error.message;
+    message.setAttribute("role", "alert");
+    form.querySelectorAll("button, input, select").forEach((control) => (control.disabled = false));
+    return;
+  }
+  try {
     const fresh = await getJson(`/api/job-summary${query(projectId)}`).catch(() => ({}));
     const recalc = (fresh.todos || []).find((todo) => todo.kind === "update_load")?.actions?.find((action) => action.type === "recalculate");
     if (recalc) {
       await runCalculation(projectId, recalc.phase || "full", message);
       message.textContent = "Saved and updated.";
     }
-    flash = { projectId, text: `Saved. ${applied.join(" ")}${recalc ? " The load is up to date." : ""}${skipped.length ? ` Still needs an area: ${skipped.join(", ")}.` : ""}`.trim() };
-    refreshPage();
+    flash = { projectId, text: `${savedText()}${recalc ? " The load is up to date." : ""}` };
   } catch (error) {
-    message.textContent = error.message;
-    message.setAttribute("role", "alert");
-    form.querySelectorAll("button, input, select").forEach((control) => (control.disabled = false));
+    flash = { projectId, text: `${savedText()} The load didn't update: ${error.message}` };
   }
+  refreshPage();
 }
 
 function bind(host, summary, projectId) {

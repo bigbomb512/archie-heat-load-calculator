@@ -173,6 +173,23 @@ test("a new name saves with the other answers, and Try again restarts the drawin
   expect(posts[1]).toEqual({ url: "/api/drawing-tasks", body: { project_id: projectId, action: "resume" } });
 });
 
+test("answers saved before the load can't update are reported as saved, with the reason", async ({ page }) => {
+  // Practice run 2026-11-28: the joins were saved, the update was refused, and only the refusal showed.
+  const stale = (data) => ({ ...data, todos: [todo("stale", "update_load", "blocks", "The load is out of date",
+    { actions: [{ type: "recalculate", phase: "full", label: "Update the load" }] }), ...data.todos] });
+  await page.route("**/api/job-calculation", (route) => route.request().method() === "POST"
+    ? route.fulfill({ status: 400, json: { error: "Finish checking the empty-room model before calculating." } })
+    : route.fulfill({ json: { status: "idle" } }));
+  const posts = await open(page, stale(summary()));
+  await page.locator("[data-todo-toggle]").click();
+  await page.locator('[data-todo="area:bed"] [data-input="area"]').fill("12.5");
+  await page.locator("[data-todo-save]").click();
+  const flash = page.locator("[data-summary-flash]");
+  await expect(flash).toContainText("Saved. Balcony: not cooled.");
+  await expect(flash).toContainText("The load didn't update: Finish checking the empty-room model before calculating.");
+  expect(posts[0].url).toBe("/api/quick-fix");
+});
+
 test("split pieces join from the list through the join endpoint", async ({ page }) => {
   const posts = [];
   const data = summary({
