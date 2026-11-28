@@ -130,6 +130,11 @@ test("the list opens as one form: questions have their recommended answer chosen
   await expect(list.locator('[data-todo="size:master"] [data-todo-impact]')).toHaveCount(0);
   await expect(list.locator('[data-todo="equipment"] a')).toHaveAttribute("href", `#/job/${projectId}/operating`);
   await expect(list.locator("[data-todo-save]")).toHaveText("Save all and update the load");
+  // Items answered on another screen keep their detail under a folded "Why".
+  const why = list.locator('[data-todo="equipment"] [data-todo-why]');
+  await expect(why.locator("summary")).toHaveText("Why");
+  await why.locator("summary").click();
+  await expect(why).toContainText("1 piece of equipment has no room detail.");
 });
 
 test("Save all sends every answer in one quick-fix with each room's id, and asks for a missing area", async ({ page }) => {

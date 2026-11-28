@@ -215,7 +215,10 @@ function todoList(summary, projectId) {
           const step = link ? link.step || todo.step || "drawings" : "";
           return `<li data-todo="${escapeHtml(todo.id)}" data-todo-kind="${escapeHtml(todo.kind || "")}"><span>${escapeHtml(todo.title || "")}</span>${
             link ? ` <a href="#/job/${encodeURIComponent(projectId)}/${encodeURIComponent(step)}">${escapeHtml(link.label || "Open")}</a>` : ""}${
-            again ? ` ${actionButton(again, todo)}` : ""}<p class="job-todo-message" data-todo-message role="status"></p></li>`;
+            again ? ` ${actionButton(again, todo)}` : ""}${
+            // The detail folded under "Why": e.g. the glass left off the load, by cause (practice run, 2026-11-29).
+            todo.detail ? `<details class="job-room-why" data-todo-why><summary>Why</summary>${escapeHtml(todo.detail)}</details>` : ""
+          }<p class="job-todo-message" data-todo-message role="status"></p></li>`;
         })
         .join("")}</ul></section>`
     : "";

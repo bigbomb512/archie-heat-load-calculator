@@ -156,5 +156,40 @@ class SummaryTests(unittest.TestCase):
         self.assertIn("11.4 m² together", split[0]["title"])
 
 
+
+class SplitPiecesTests(unittest.TestCase):
+    """Numbered pieces are offered as one room only when their outlines touch (practice run, 2026-11-29: a house's
+    three ensuites were offered, recommended, as one 23 m² ensuite)."""
+
+    @staticmethod
+    def square(x, y, w, h):
+        return [[x, y], [x + w, y], [x + w, y + h], [x, y + h], [x, y]]
+
+    def rooms(self):
+        return [{"room_id": "e1", "name": "Ensuite (1)", "level": "First Floor", "area_m2": 6},
+                {"room_id": "e2", "name": "Ensuite (2)", "level": "First Floor", "area_m2": 6}]
+
+    def test_touching_pieces_are_offered_as_one_room(self):
+        plan = {"outlines": [{"room_id": "e1", "page": 9, "points": self.square(0, 0, 200, 300)},
+                             {"room_id": "e2", "page": 9, "points": self.square(208, 0, 200, 300)}]}
+        [item] = service._split_items(plan, self.rooms())
+        self.assertEqual(item["actions"][0]["room_ids"], ["e1", "e2"])
+
+    def test_pieces_apart_are_separate_rooms(self):
+        plan = {"outlines": [{"room_id": "e1", "page": 9, "points": self.square(0, 0, 200, 300)},
+                             {"room_id": "e2", "page": 9, "points": self.square(900, 0, 200, 300)}]}
+        self.assertEqual(service._split_items(plan, self.rooms()), [])
+
+
+class CooledAnswerTests(unittest.TestCase):
+    def test_a_room_answered_not_cooled_is_not_asked_about_as_cooled(self):
+        # Practice run 2026-11-29: the driveway was still "counted as a cooled room" after Save all set it not cooled.
+        room = {"room_id": "drive", "name": "Driveway", "level": "", "area_m2": 985.8, "kind": "comfort",
+                "included": False, "state": "left_out", "use": {"taxonomy_id": "outdoor"}}
+        asked = service._room_items([room], "final_kw")
+        self.assertTrue(any(row["kind"] == "outdoor_cooled" for row in asked))
+        answered = service._room_items([room], "final_kw", {"drive": False})
+        self.assertFalse(any(row["kind"] in {"outdoor_cooled", "room_not_counted"} for row in answered))
+
 if __name__ == "__main__":
     unittest.main()
