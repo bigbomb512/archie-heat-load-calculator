@@ -80,6 +80,36 @@ manufacturer data from the web), wall-legend U-values, safety-factor, sign-polic
 
 <!-- Autonomous sessions add a dated summary here: done, PRs, blocked, needs a decision. -->
 
+**2026-11-29.** Compact screens, house window and robe work, and a headless practice run. All are open PRs; none
+are merged.
+- [PR #42](https://github.com/bigbomb512/archie-heat-load-calculator/pull/42) (compact screens and the "Things to check"
+  form). The practice run found four problems, all fixed:
+  - Save all didn't say the answers were saved when the load couldn't update.
+  - A room answered "not cooled" was still asked about as cooled.
+  - Separate rooms with numbered names (three ensuites) were offered as one room.
+  - The "Also worth a look" lines hid their detail.
+- [PR #43](https://github.com/bigbomb512/archie-heat-load-calculator/pull/43) (the window check: glass left off the
+  load, by cause) builds on #39.
+- [PR #44](https://github.com/bigbomb512/archie-heat-load-calculator/pull/44): windows taller than their room keep the
+  glass below the ceiling. Turramurra 17.20 → 17.35 kW (+0.9%).
+- [PR #45](https://github.com/bigbomb512/archie-heat-load-calculator/pull/45): offer to join a robe into its bedroom.
+  Turramurra 17.35 → 17.54 kW (+1.1%) once both robes are joined.
+- [PR #46](https://github.com/bigbomb512/archie-heat-load-calculator/pull/46): place a house's windows before every
+  calculation. Found in the practice run: a joined robe's windows never reached the load.
+- [PR #47](https://github.com/bigbomb512/archie-heat-load-calculator/pull/47), from main: faster room joins. A
+  quadratic plan-matching loop hung house16 for hours; a join now takes 8.6 s, was 21–29 s.
+- Stacking and merge order: #39 → #43 → #44 → #45 → #46. #42 and #47 merge independently. #42 and #45 conflict in
+  `job_summary_service.get`; the resolution is in a comment on #45.
+- Research (not committed): `reports/House heat load inputs.md` and its notes. There was no web access, so every
+  outside figure is unverified.
+- Needs a decision:
+  1. Should robes count as cooled? The research says yes; the checked answers leave them out. #45 asks per job, with
+     Join recommended.
+  2. Should voids count at full height? #44 counts the glass only to the ceiling.
+  3. Duct heat gain in the roof space isn't modelled and has no source yet ([needs engineer]).
+  4. A job copied to another folder shows its rooms as "walls not worked out" until it's recalculated. Seen only on
+     scratch copies, and not investigated.
+
 **2026-11-28.** Tasks 6–10 done as open PRs (none merged); task 11 blocked. Each PR passed the smoke gate after its
 last change, and Playwright where frontend files changed (#40: 106 passed).
 - Task 6, [PR #37](https://github.com/bigbomb512/archie-heat-load-calculator/pull/37): PDF-only vs checked 19.6/41.3, 11.2/14.5, 21.5/27.3 kW (−52%, −23%, −22%). All three said

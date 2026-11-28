@@ -5,6 +5,19 @@ questions the build skipped. A person must decide them.
 
 <!-- Newest first. -->
 
+## 2026-11-29: windows in voids, robe joins and the "Things to check" form
+- **Void windows (#44):** a window whose head is above its room's ceiling is placed with its glass cut at the ceiling,
+  and the glass above stays listed as not in the load. This only applies when its tag is within 0.9 m of the wall and
+  its full width fits. A void isn't modelled at full height, because which part of the room is the void isn't on the
+  plan. **Undo:** remove the `cut_at_ceiling` branch in `house_windows_service.apply`.
+- **Robe joins (#45):** a robe sharing a wall with exactly one bedroom is offered as a join with Join recommended, not
+  joined automatically. The research says robes are part of the bedroom, while the checked answers leave them out.
+  A "robe" bigger than its "bedroom" (swapped names) isn't offered. **Undo:** drop `_robe_items` from
+  `job_summary_service.get`.
+- **"Things to check" (#42):** one form with two options per question and the recommended one chosen, and one save
+  followed by one recalculation (user decision, 2026-11-28). Numbered pieces are offered as one room only when their
+  outlines touch. **Undo:** revert the summary.js form commits.
+
 ## 2026-11-28 — Task 9 follow-up: the W/m² band warns, it doesn't block
 - **Choice:** following a review of #40, rooms not counted and windows not placed still keep a result Preliminary,
   because they're concrete gaps. The 39–108 W/m² band is now a warning only: it shows as a "Check:" line under the
