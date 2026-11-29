@@ -57,6 +57,17 @@ class SummaryTests(unittest.TestCase):
         self.assertIn("WIR (28.6 m²)", next(row for row in summary["todos"] if row["id"] == "size:small")["detail"])
         self.assertIn("Bedroom 1 (3.0 m²)", next(row for row in summary["todos"] if row["id"] == "size:robe")["detail"])
 
+    def test_a_step_that_is_not_one_room_is_counted_not_named_as_a_room(self):
+        summary = self.summary([room("office", "Office")], drawing={"unresolved": [
+            {"task": "P0_tenancy_outline", "target": "page-25", "label": "Outlining the tenancy"},
+            {"task": "P0_outline_corners", "target": "room-kitchen-page-9", "label": "Matching outlines"}]})
+        row = next(row for row in summary["todos"] if row["kind"] == "drawing_task")
+        self.assertEqual(row["title"], "Couldn't trace the outline of Kitchen (and 1 other drawing step)")
+        only = self.summary([room("office", "Office")], drawing={"unresolved": [
+            {"task": "P0_tenancy_outline", "target": "page-25", "label": "Outlining the tenancy"}]})
+        self.assertEqual(next(row for row in only["todos"] if row["kind"] == "drawing_task")["title"],
+                         "1 drawing step couldn't finish")
+
     def test_other_sources_all_rules(self):
         summary = self.summary([room("office", "Office")], drawing={"unresolved": [
             {"task": "P0_room_outlines", "target": "room-dining-page-9"},
@@ -146,6 +157,41 @@ class SummaryTests(unittest.TestCase):
 
 
 
+class SplitPiecesTests(unittest.TestCase):
+    """Numbered pieces are offered as one room only when their outlines touch (practice run, 2026-11-29: a house's
+    three ensuites were offered, recommended, as one 23 m² ensuite)."""
+
+    @staticmethod
+    def square(x, y, w, h):
+        return [[x, y], [x + w, y], [x + w, y + h], [x, y + h], [x, y]]
+
+    def rooms(self):
+        return [{"room_id": "e1", "name": "Ensuite (1)", "level": "First Floor", "area_m2": 6},
+                {"room_id": "e2", "name": "Ensuite (2)", "level": "First Floor", "area_m2": 6}]
+
+    def test_touching_pieces_are_offered_as_one_room(self):
+        plan = {"outlines": [{"room_id": "e1", "page": 9, "points": self.square(0, 0, 200, 300)},
+                             {"room_id": "e2", "page": 9, "points": self.square(208, 0, 200, 300)}]}
+        [item] = service._split_items(plan, self.rooms())
+        self.assertEqual(item["actions"][0]["room_ids"], ["e1", "e2"])
+
+    def test_pieces_apart_are_separate_rooms(self):
+        plan = {"outlines": [{"room_id": "e1", "page": 9, "points": self.square(0, 0, 200, 300)},
+                             {"room_id": "e2", "page": 9, "points": self.square(900, 0, 200, 300)}]}
+        self.assertEqual(service._split_items(plan, self.rooms()), [])
+
+
+class CooledAnswerTests(unittest.TestCase):
+    def test_a_room_answered_not_cooled_is_not_asked_about_as_cooled(self):
+        # Practice run 2026-11-29: the driveway was still "counted as a cooled room" after Save all set it not cooled.
+        room = {"room_id": "drive", "name": "Driveway", "level": "", "area_m2": 985.8, "kind": "comfort",
+                "included": False, "state": "left_out", "use": {"taxonomy_id": "outdoor"}}
+        asked = service._room_items([room], "final_kw")
+        self.assertTrue(any(row["kind"] == "outdoor_cooled" for row in asked))
+        answered = service._room_items([room], "final_kw", {"drive": False})
+        self.assertFalse(any(row["kind"] in {"outdoor_cooled", "room_not_counted"} for row in answered))
+
+
 class GlassItemTests(unittest.TestCase):
     def test_windows_left_off_the_load_are_one_item_with_their_glass_and_causes(self):
         import json, tempfile
@@ -162,6 +208,61 @@ class GlassItemTests(unittest.TestCase):
         self.assertTrue(item["detail"].startswith("4 (14.3 m²): no traced room where its tag is"))
         self.assertIn("2 (7.0 m²): it is taller than its room's ceiling", item["detail"])
         self.assertIn("61.1 m² of glass is in the load", item["detail"])
+
+
+class RobeJoinTests(unittest.TestCase):
+    """A robe sharing a wall with exactly one bedroom is offered as a join into it (house research, 2026-11-28)."""
+
+    @staticmethod
+    def square(x, y, w, h):
+        return [[x, y], [x + w, y], [x + w, y + h], [x, y + h], [x, y]]
+
+    def plan(self, robe_at):
+        bedroom = {"taxonomy_id": "house_bedroom"}
+        rooms = [{"room_id": "bed4", "name": "Bedroom 4", "level": "First Floor", "kind": "comfort", "area_m2": 16, "use": bedroom},
+                 {"room_id": "bed3", "name": "Bedroom 3", "level": "First Floor", "kind": "comfort", "area_m2": 16, "use": bedroom},
+                 {"room_id": "wir1", "name": "Walk in robe (1)", "level": "First Floor", "kind": "not_cooled", "area_m2": 3}]
+        outlines = [{"room_id": "bed4", "page": 9, "points": self.square(0, 0, 400, 400)},
+                    {"room_id": "bed3", "page": 9, "points": self.square(1000, 0, 400, 400)},
+                    {"room_id": "wir1", "page": 9, "points": self.square(*robe_at, 150, 200)}]
+        return {"outlines": outlines}, rooms
+
+    def test_a_robe_beside_one_bedroom_is_offered_as_a_join(self):
+        plan, rooms = self.plan((410, 0))            # a 10 px wall between the robe and Bedroom 4
+        [item] = service._robe_items(plan, rooms)
+        self.assertEqual(item["title"], "Walk in robe (1) opens off Bedroom 4")
+        join = item["actions"][0]
+        self.assertEqual((join["type"], join["room_ids"], join["name"]), ("join", ["bed4", "wir1"], "Bedroom 4"))
+        # The joined room keeps the bedroom's use and stays cooled, whichever piece is larger.
+        self.assertEqual((join["use"], join["cooled"]), ("house_bedroom", True))
+
+    def test_a_robe_bigger_than_its_bedroom_is_not_offered(self):
+        # Swapped names (house18: "Wir" 28.6 m² beside a 3.6 m² "Master bedroom"): joining would make the bedroom a robe.
+        plan, rooms = self.plan((410, 0))
+        rooms[2]["area_m2"] = 30
+        self.assertEqual(service._robe_items(plan, rooms), [])
+
+    def test_a_robe_offered_as_a_join_isnt_also_asked_about_its_size(self):
+        plan, rooms = self.plan((410, 0))
+        robes = service._robe_items(plan, rooms)
+        size = {"id": "size:wir1", "kind": "room_size", "room": {"room_id": "wir1"}}
+        other = {"id": "size:bed3", "kind": "room_size", "room": {"room_id": "bed3"}}
+        self.assertEqual(service._without_robe_size_questions([size, other], robes), [other])
+
+    def test_two_robes_off_one_bedroom_are_one_join(self):
+        plan, rooms = self.plan((410, 0))
+        rooms.append({"room_id": "wir2", "name": "Walk in robe (2)", "level": "First Floor", "kind": "not_cooled", "area_m2": 3})
+        plan["outlines"].append({"room_id": "wir2", "page": 9, "points": self.square(410, 210, 150, 190)})
+        [item] = service._robe_items(plan, rooms)
+        self.assertEqual(item["title"], "Walk in robe (1) and Walk in robe (2) open off Bedroom 4")
+        self.assertEqual(item["actions"][0]["room_ids"], ["bed4", "wir1", "wir2"])
+
+    def test_a_robe_touching_no_bedroom_or_two_is_not_offered(self):
+        plan, rooms = self.plan((700, 0))            # in the middle, touching neither
+        self.assertEqual(service._robe_items(plan, rooms), [])
+        plan, rooms = self.plan((410, 0))
+        plan["outlines"][1]["points"] = self.square(570, 0, 400, 400)   # Bedroom 3 now on its other side
+        self.assertEqual(service._robe_items(plan, rooms), [])
 
 if __name__ == "__main__":
     unittest.main()
