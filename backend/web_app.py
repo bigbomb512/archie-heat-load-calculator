@@ -4196,7 +4196,29 @@ def main():
         recover = threading.Timer(5.0, calculation_service.reconcile_finished_reviews, args=(sys.modules[__name__],))
         recover.daemon, recover.name = True, "archie-recover-handoffs"
         recover.start()
+        warm = threading.Timer(8.0, _warm_recent_jobs, args=(sys.modules[__name__],))
+        warm.daemon, warm.name = True, "archie-warm-recent-jobs"
+        warm.start()
     server.serve_forever()
+
+
+def _warm_recent_jobs(web, count=3):
+    """After a restart, work out the room data of the most recently updated jobs in the background, so opening one
+    doesn't wait for it (Turramurra: 5–12 s on the first open after a restart, then under 1 s; 2026-11-29). Read-only
+    apart from the caches the page itself would write; a job that fails is skipped."""
+    from backend import job_plan_service
+    try:
+        projects = load_projects()
+    except (OSError, ValueError):
+        return
+    rows = list(projects.values()) if isinstance(projects, dict) else list(projects or [])
+    rows = [row for row in rows if isinstance(row, dict) and row.get("review_dir") and Path(row["review_dir"]).is_dir()]
+    rows.sort(key=lambda row: str(row.get("updated_at") or row.get("created_at") or ""), reverse=True)
+    for project in rows[:count]:
+        try:
+            job_plan_service.get(web, project)
+        except Exception:
+            continue
 
 
 STACK_DUMP_FILE = ROOT / "output" / "server_stacks.log"

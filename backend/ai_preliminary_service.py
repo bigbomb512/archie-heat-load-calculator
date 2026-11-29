@@ -182,9 +182,37 @@ def _file_fingerprint(path, default, use_saved=False):
             hit = _FILE_FINGERPRINT_MEMO.get(key)
             if hit and hit[0] == version:
                 return hit[1]
-    artifact = _read(path, default)
-    value = ((artifact.get("fingerprint") if use_saved and isinstance(artifact, dict) else None)
-             or ai_preliminary.fingerprint(artifact))
+    # Saved per job folder as well, so the first page after a server restart doesn't hash every big file again
+    # (Turramurra copy: 22 files, 2 s; 2026-11-29). An entry is only used for the same saved version of the file.
+    from backend import job_files
+    disk = job_files.cache_path(path.parent, "file_fingerprints")
+    stored = None
+    if version is not None:
+        try:
+            stored = json.loads(disk.read_text(encoding="utf-8")).get(path.name)
+        except (OSError, ValueError, AttributeError):
+            stored = None
+    if stored and stored[0] == list(version):
+        value = stored[1]
+    else:
+        artifact = _read(path, default)
+        value = ((artifact.get("fingerprint") if use_saved and isinstance(artifact, dict) else None)
+                 or ai_preliminary.fingerprint(artifact))
+        if version is not None:
+            try:
+                with _FILE_FINGERPRINT_MEMO_LOCK:
+                    try:
+                        saved = json.loads(disk.read_text(encoding="utf-8"))
+                    except (OSError, ValueError):
+                        saved = {}
+                    saved = saved if isinstance(saved, dict) else {}
+                    saved[path.name] = [list(version), value]
+                    disk.parent.mkdir(parents=True, exist_ok=True)
+                    temporary = disk.with_name(f".{disk.name}.{os.getpid()}.tmp")
+                    temporary.write_text(json.dumps(saved), encoding="utf-8")
+                    os.replace(temporary, disk)
+            except OSError:
+                pass
     if version is not None:
         with _FILE_FINGERPRINT_MEMO_LOCK:
             _FILE_FINGERPRINT_MEMO.pop(key, None)

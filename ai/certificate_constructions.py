@@ -74,7 +74,9 @@ def read_job(root):
     hit = _READ_JOB_MEMO.get(str(root))
     if hit and hit[0] == key:
         return [dict(row) for row in hit[1]]
-    found = read_job_uncached(root)
+    from backend import job_files
+    found = job_files.disk_memo(root, "certificate_constructions", [list(key[0] or []), list(key[1] or []), list(key[2] or []), str(pdf)],
+                                lambda: read_job_uncached(root))
     _READ_JOB_MEMO[str(root)] = (key, found)
     if len(_READ_JOB_MEMO) > 64:
         _READ_JOB_MEMO.pop(next(iter(_READ_JOB_MEMO)))

@@ -1482,7 +1482,10 @@ def _inferred_room_data(root):
             signature.append((stat.st_mtime_ns, stat.st_ctime_ns, stat.st_size, stat.st_ino))
         except FileNotFoundError:
             signature.append(None)
-    return deepcopy(_cached_inferred_room_data(root, tuple(signature)))
+    from backend import job_files
+    # Saved in the job folder too, so the first page after a server restart doesn't infer the rooms again (2.7 s).
+    return deepcopy(job_files.disk_memo(root, "inferred_rooms", [list(row) if row else None for row in signature],
+                                        lambda: _cached_inferred_room_data(root, tuple(signature))))
 
 
 def _inferred_rooms_for_plan(root, page, rooms=None, plans=None):
