@@ -10,7 +10,7 @@ import time
 import unittest
 from unittest.mock import patch
 
-from backend import job_runner, new_job_service
+from backend import job_runner, job_service, new_job_service
 from backend.job_runner import BackgroundJob, _process_alive, read_json
 from tests.fixtures_job_worker import QUICK_JOB, SLOW_JOB, run_job
 
@@ -54,6 +54,49 @@ class JobWorkerTests(unittest.TestCase):
         record = read_json(QUICK_JOB.path(self.project))
         self.assertNotEqual(record["pid"], os.getpid())
         self.assertEqual(record["ran_in"], record["pid"])
+
+    def test_a_worker_refreshes_the_jobs_list_facts_after_a_run(self):
+        root = Path(self.project["review_dir"])
+        original_popen = subprocess.Popen
+        child_setup = """
+import json
+import sys
+from pathlib import Path
+from tests import fixtures_job_worker as fixture
+from backend.job_worker import main
+
+original_run = fixture.run_job
+def write_result(web, project_id, step, fields):
+    result = original_run(web, project_id, step, fields)
+    (Path(fields["review_dir"]) / "ai_preliminary_input_set.json").write_text(
+        json.dumps({"input_fingerprint": "completed-run"}), encoding="utf-8")
+    return result
+
+fixture.run_job = write_result
+sys.exit(main(sys.argv[1:]))
+"""
+
+        def spawn(command, **kwargs):
+            self.assertEqual(command[1:3], ["-m", "backend.job_worker"])
+            return original_popen([command[0], "-c", child_setup, *command[3:]], **kwargs)
+
+        with patch.object(job_runner.subprocess, "Popen", side_effect=spawn):
+            self._start(QUICK_JOB)
+        cache = root / job_service.RESULT_FACTS_FILE
+        self._until(cache.is_file)
+        saved = json.loads(cache.read_text(encoding="utf-8"))
+        self.assertEqual(saved["facts"]["current_fingerprint"], "completed-run")
+        self.assertEqual(QUICK_JOB.status(self.project)["status"], "done")
+
+    def test_a_finished_worker_still_counts_as_busy_until_it_exits(self):
+        root = Path(self.project["review_dir"])
+        path = root / "calculation_job.json"
+        with subprocess.Popen(["sleep", "30"]) as worker:
+            path.write_text(json.dumps({"status": "done", "worker_pid": worker.pid}), encoding="utf-8")
+            self.assertTrue(job_runner.folder_busy(root))
+            worker.terminate()
+            worker.wait()
+        self.assertFalse(job_runner.folder_busy(root))
 
     def test_a_new_job_whose_record_has_no_folder_yet_runs_in_the_worker(self):
         root = Path(self.project["review_dir"])

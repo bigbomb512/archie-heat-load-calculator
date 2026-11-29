@@ -2805,6 +2805,12 @@ def _view_code_stamp():
     ]).encode("utf-8")).hexdigest()
 
 
+# Traced from _response(..., "workspace", True): its id output, _paths,
+# and equipment_catalogue_service.resolve are the project readers. Add a field
+# here whenever that view or a helper it calls starts reading it.
+_VIEW_PROJECT_FIELDS = ("id", "review_dir")
+
+
 def _view_inputs_key(web, project) -> str:
     """Stamp inputs outside the job folder that can change a workspace view."""
     source_root = Path(__file__).resolve().parents[1]
@@ -2823,13 +2829,22 @@ def _view_inputs_key(web, project) -> str:
 
     current_project = web.project_by_id(project["id"]) if hasattr(web, "project_by_id") else project
     payload = (_view_code_stamp(), [stamp(path) for path in files],
-               json.dumps(current_project, sort_keys=True, default=str))
+               json.dumps({field: current_project.get(field) for field in _VIEW_PROJECT_FIELDS},
+                          sort_keys=True, default=str))
     return hashlib.sha256(json.dumps(payload, sort_keys=True).encode("utf-8")).hexdigest()
+
+
+def _view_signature(root):
+    """Files that can change the checked workspace view."""
+    from backend import job_files
+    return tuple(row for row in job_files.signature(root)
+                 if Path(row[0]).name == "phase1_supervisor_job.json"
+                 or (not Path(row[0]).name.endswith("_job.json")
+                     and Path(row[0]).name != "skill_workflow_control.json"))
 
 
 def _checked_workspace_view(web, project, response_view, check_freshness, while_running="build"):
     if response_view == "workspace" and check_freshness is True:
-        from backend import job_files
         root = _paths(project)["root"]
         try:
             saved = json.loads((root / VIEW_CACHE_NAME).read_text(encoding="utf-8"))
@@ -2844,19 +2859,18 @@ def _checked_workspace_view(web, project, response_view, check_freshness, while_
                 if while_running == "saved":
                     return {**saved["view"], "view_updating": True}
                 return _response(web, project, response_view, check_freshness)
-            if saved.get("signature") == [list(row) for row in job_files.signature(root)]:
+            if saved.get("signature") == [list(row) for row in _view_signature(root)]:
                 return saved["view"]
     return _response(web, project, response_view, check_freshness)
 
 
 def save_workspace_view(web, project) -> bool:
     """Save a checked workspace view only if its input files stayed unchanged while it was built."""
-    from backend import job_files
     root = _paths(project)["root"]
-    signature = job_files.signature(root)
+    signature = _view_signature(root)
     inputs = _view_inputs_key(web, project)
     view = _response(web, project, "workspace", True)
-    if job_files.signature(root) != signature or _view_inputs_key(web, project) != inputs:
+    if _view_signature(root) != signature or _view_inputs_key(web, project) != inputs:
         return False
     staged = None
     try:

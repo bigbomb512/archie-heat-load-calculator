@@ -45,6 +45,25 @@ class SavedModelViewTests(unittest.TestCase):
                              {"rebuilt": True})
         build.assert_called_once_with(FakeWeb, self.project, "workspace", True)
 
+    def test_a_job_file_progress_write_does_not_invalidate_the_saved_view(self):
+        path = self.root / "calculation_job.json"
+        path.write_text('{"status": "queued"}', encoding="utf-8")
+        self.assertTrue(service.save_workspace_view(FakeWeb, self.project))
+        saved = self.cache()["view"]
+        path.write_text('{"status": "done", "step": "finished"}', encoding="utf-8")
+        with patch.object(service, "_response", side_effect=AssertionError("view rebuilt")):
+            self.assertEqual(service.get(FakeWeb, self.project, "workspace", check_freshness=True), saved)
+
+    def test_a_supervisor_result_change_does_invalidate_the_saved_view(self):
+        path = self.root / "phase1_supervisor_job.json"
+        path.write_text('{"status": "running"}', encoding="utf-8")
+        self.assertTrue(service.save_workspace_view(FakeWeb, self.project))
+        path.write_text('{"status": "done", "result_fingerprint": "changed"}', encoding="utf-8")
+        with patch.object(service, "_response", return_value={"rebuilt": True}) as build:
+            self.assertEqual(service.get(FakeWeb, self.project, "workspace", check_freshness=True),
+                             {"rebuilt": True})
+        build.assert_called_once_with(FakeWeb, self.project, "workspace", True)
+
     def test_a_view_saved_by_older_rules_is_ignored(self):
         self.assertTrue(service.save_workspace_view(FakeWeb, self.project))
         saved = self.cache()
@@ -81,6 +100,24 @@ class SavedModelViewTests(unittest.TestCase):
         built = service._response(FakeWeb, self.project, "workspace", True)
         self.assertEqual(json.dumps(saved, sort_keys=True), json.dumps(built, sort_keys=True))
 
+    def test_a_worker_finishes_if_a_post_run_cache_refresh_fails(self):
+        job = BackgroundJob("fixture_job.json", [("work", "Working")], "fixture", "Interrupted")
+        for failed_hook in ("warm", "save_workspace_view", "_saved_result_facts"):
+            with self.subTest(failed_hook=failed_hook):
+                with patch.dict(os.environ, {"ARCHIE_JOB_WORKER": "1"}), \
+                        patch("backend.fingerprint_cache.warm") as warm, \
+                        patch.object(service, "save_workspace_view") as save, \
+                        patch.object(job_service, "_saved_result_facts") as facts, \
+                        patch.object(job_runner.traceback, "print_exc") as log:
+                    {"warm": warm, "save_workspace_view": save,
+                     "_saved_result_facts": facts}[failed_hook].side_effect = RuntimeError("cache failed")
+                    record = job._create(self.project, {})
+                    job._run(FakeWeb, self.project, record["job_id"], {}, lambda *_: {})
+                self.assertEqual(job_runner.read_json(job.path(self.project))["status"], "done")
+                save.assert_called_once_with(FakeWeb, self.project)
+                facts.assert_called_once_with(self.root)
+                log.assert_called_once()
+
     def test_a_changed_equipment_catalogue_is_not_served_from_a_saved_view(self):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
@@ -108,11 +145,26 @@ class SavedModelViewTests(unittest.TestCase):
 
         with patch.object(service, "_response", return_value={"saved": True}):
             self.assertTrue(service.save_workspace_view(ProjectWeb, self.project))
-        ProjectWeb.record = {**self.project, "name": "Changed name"}
+        ProjectWeb.record = {**self.project, "review_dir": str(self.root / "moved")}
         with patch.object(service, "_response", return_value={"rebuilt": True}) as build:
             self.assertEqual(service.get(ProjectWeb, self.project, "workspace", check_freshness=True),
                              {"rebuilt": True})
         build.assert_called_once()
+
+    def test_a_bookkeeping_change_to_the_project_record_keeps_the_saved_view(self):
+        class ProjectWeb(FakeWeb):
+            record = dict(self.project)
+
+            @classmethod
+            def project_by_id(cls, _project_id):
+                return cls.record
+
+        with patch.object(service, "_response", return_value={"saved": True}):
+            self.assertTrue(service.save_workspace_view(ProjectWeb, self.project))
+        ProjectWeb.record = {**self.project, "updated_at": "later"}
+        with patch.object(service, "_response", side_effect=AssertionError("view rebuilt")):
+            self.assertEqual(service.get(ProjectWeb, self.project, "workspace", check_freshness=True),
+                             {"saved": True})
 
     def test_a_code_change_is_not_served_from_a_saved_view(self):
         with patch.object(service, "_view_code_stamp", return_value="original"), \

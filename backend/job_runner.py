@@ -129,8 +129,6 @@ def folder_busy(root: Path) -> bool:
     root = Path(root)
     for path in (*root.glob("*_job.json"), root / "skill_workflow_control.json"):
         job = read_json(path)
-        if job.get("status") not in {"queued", "running", "stopping"}:
-            continue
         if any(pid != os.getpid() and _process_alive(pid)
                for pid in (job.get("pid"), job.get("worker_pid"))):
             return True
@@ -358,9 +356,19 @@ class BackgroundJob:
                                  daemon=True, name=self.thread_name).start()
 
             elif outcome.get("status") == "done" and os.environ.get("ARCHIE_JOB_WORKER") == "1":
+                root = Path(project["review_dir"])
                 try:
-                    from backend import ai_preliminary_service, fingerprint_cache
-                    fingerprint_cache.warm(Path(project["review_dir"]))
+                    from backend import job_service
+                    job_service._saved_result_facts(root)
+                except Exception:
+                    traceback.print_exc()
+                try:
+                    from backend import fingerprint_cache
+                    fingerprint_cache.warm(root)
+                except Exception:
+                    traceback.print_exc()
+                try:
+                    from backend import ai_preliminary_service
                     ai_preliminary_service.save_workspace_view(web, project)
                 except Exception:
                     traceback.print_exc()
