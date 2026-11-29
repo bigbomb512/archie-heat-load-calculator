@@ -3,6 +3,7 @@
 
 import json
 import importlib.util
+from io import BytesIO
 from pathlib import Path
 import subprocess
 import sys
@@ -803,6 +804,55 @@ class AutonomousTaskTests(unittest.TestCase):
                           side_effect=lambda root, task, target: current(root, task, target, answered)):
             self.assertEqual([row[:3] for row in autonomous_tasks_service._corner_subjects(Path("/x"), 33)],
                              [("tenancy-page-33", None, "P0_tenancy_outline"), ("room-dining-page-33", "Dining", "P0_room_outlines")])
+
+    def test_room_corner_packet_region_uses_house_sketch_but_shop_tenancy(self):
+        from PIL import Image
+        from shapely.geometry import box
+        from backend import house_windows_service
+
+        sketch = [[240, 120], [300, 120], [300, 180], [240, 180]]
+        objects = [{"kind": "line", "filled": False, "style": (0.5, 0.0, None), "style_id": "wall",
+                    "points": [(x, y), (x + 20, y)]}
+                   for x in range(0, 600, 30) for y in range(0, 360, 30)]
+        context = {"image": Image.new("RGB", (600, 360)), "viewport": (0, 0, 600, 360), "objects": objects}
+        tenancy = box(0, 0, 600, 360)
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            use = root / "room_use_resolution.json"
+            for dwelling, expected_region in ((True, (210, 90, 330, 210)), (False, (0, 0, 600, 360))):
+                with self.subTest(dwelling=dwelling):
+                    use.write_text(json.dumps({"dwelling_context": {"is_dwelling": dwelling}}))
+                    with patch.object(autonomous_tasks_service, "_p0_main_geometry_pages", return_value=[{"page": 3}]), \
+                            patch.object(autonomous_tasks_service, "_corner_subjects",
+                                         return_value=[("room-kitchen-page-3", "Kitchen", "P0_room_outlines", [sketch])]), \
+                            patch.object(autonomous_tasks_service, "_retire_dropped_corner_outlines"), \
+                            patch.object(autonomous_tasks_service, "_p0_context", return_value=context), \
+                            patch.object(autonomous_tasks_service, "_p0_calibration_ready",
+                                         return_value=({"mm_per_px": 100.0}, None)), \
+                            patch.object(autonomous_tasks_service, "_p0_is_raster", return_value=False), \
+                            patch.object(autonomous_tasks_service, "_page_wall_style_ids", return_value=(["wall"], False)), \
+                            patch.object(autonomous_tasks_service, "_completed_wall_styles",
+                                         return_value=(["wall"], False)), \
+                            patch.object(autonomous_tasks_service, "_current_task", return_value=None), \
+                            patch.object(autonomous_tasks_service, "_tenancy_polygon", return_value=tenancy):
+                        self.assertIs(house_windows_service.is_dwelling(root), dwelling)
+                        packets = autonomous_tasks_service._p0_corner_packets(root)
+                    self.assertEqual(len(packets), 1)
+                    packet = packets[0][2]
+                    self.assertEqual(packet["tenancy_area_px"], tenancy.area)
+                    self.assertEqual(packet["transform"]["offset_px"], list(expected_region[:2]))
+                    self.assertEqual(Image.open(BytesIO(packets[0][4][0])).size,
+                                     (expected_region[2] - expected_region[0], expected_region[3] - expected_region[1]))
+                    self.assertLessEqual(len(packet["corners"]), room_outline.CORNER_LIMIT)
+                    self.assertEqual(len(packet["corner_kinds"]), len(packet["corners"]))
+                    if not dwelling:
+                        # The whole-tenancy view has far more drawn corners than the limit: the ones kept are those
+                        # nearest the room's sketch (none further than the nearest one left out).
+                        self.assertEqual(len(packet["corners"]), room_outline.CORNER_LIMIT)
+                        outline = box(240, 120, 300, 180).exterior
+                        from shapely.geometry import Point
+                        kept = max(outline.distance(Point(point)) for point in packet["corners"])
+                        self.assertLess(kept, 150)
 
     def test_a_room_sketched_by_two_steps_gets_one_corner_question(self):
         # Turramurra (2026-11-18): the outline step and the floor-with-no-room step both sketched "Store" on page 25.
