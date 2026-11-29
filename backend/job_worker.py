@@ -22,7 +22,10 @@ def main(argv: list[str]) -> int:
         project = web.project_by_id(args.project_id)
     except ValueError:
         project = None
-    project = project or {"id": args.project_id, "review_dir": args.review_dir}
+    if project is None:
+        project = {"id": args.project_id, "review_dir": args.review_dir}
+    elif not project.get("review_dir"):
+        project = {**project, "review_dir": args.review_dir}
     if read_json(job.path(project)).get("job_id") != args.job_id:
         return 1
     return 0 if job.run_in_this_process(web, project, args.job_id) else 1

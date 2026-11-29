@@ -1,13 +1,16 @@
 """Jobs can run, recover and chain across process boundaries."""
 
+import json
 import os
 from pathlib import Path
 import signal
+import subprocess
 import tempfile
 import time
 import unittest
 from unittest.mock import patch
 
+from backend import job_runner, new_job_service
 from backend.job_runner import BackgroundJob, _process_alive, read_json
 from tests.fixtures_job_worker import QUICK_JOB, SLOW_JOB, run_job
 
@@ -51,6 +54,43 @@ class JobWorkerTests(unittest.TestCase):
         record = read_json(QUICK_JOB.path(self.project))
         self.assertNotEqual(record["pid"], os.getpid())
         self.assertEqual(record["ran_in"], record["pid"])
+
+    def test_a_new_job_whose_record_has_no_folder_yet_runs_in_the_worker(self):
+        root = Path(self.project["review_dir"])
+        review_dir = root / "new-upload"
+        review_dir.mkdir()
+        saved = {"id": "new-upload", "analysed": True, "packet": "packet.json",
+                 "reasoning_packet": "prepared"}
+        projects_file = root / "projects.json"
+        projects_file.write_text(json.dumps({"new-upload": saved}), encoding="utf-8")
+        project = {**saved, "review_dir": str(review_dir)}
+        def stop_worker():
+            pid = read_json(new_job_service._JOB.path(project)).get("worker_pid")
+            if pid and _process_alive(pid):
+                os.kill(pid, signal.SIGKILL)
+        self.addCleanup(stop_worker)
+        original_popen = subprocess.Popen
+        child_setup = (
+            "import os, sys; from pathlib import Path; from backend import web_app; "
+            "web_app.PROJECTS_FILE = Path(os.environ['ARCHIE_TEST_PROJECTS_FILE']); "
+            "web_app.WEB_REVIEW = Path(os.environ['ARCHIE_TEST_REVIEW_BASE']); "
+            "from backend.job_worker import main; sys.exit(main(sys.argv[1:]))"
+        )
+
+        def spawn(command, **kwargs):
+            self.assertEqual(command[1:3], ["-m", "backend.job_worker"])
+            return original_popen([command[0], "-c", child_setup, *command[3:]], **kwargs)
+
+        with patch.dict(os.environ, {"ARCHIE_TEST_PROJECTS_FILE": str(projects_file),
+                                  "ARCHIE_TEST_REVIEW_BASE": str(root)}), \
+             patch.object(job_runner.subprocess, "Popen", side_effect=spawn):
+            new_job_service._JOB.start(None, project, {"requested_by": "New job"}, lambda *_: {})
+        final_status = self._until(lambda: (state if state["status"] not in {"running", "queued"} else None)
+                                   if (state := new_job_service._JOB.status(project)) else None)
+        self.assertEqual(final_status["status"], "done")
+        record = read_json(new_job_service._JOB.path(project))
+        self.assertNotEqual(record["pid"], os.getpid())
+        self.assertEqual(record["status"], "done")
 
     def test_a_killed_worker_shows_interrupted_with_try_again(self):
         self._start(SLOW_JOB, kind="slow")

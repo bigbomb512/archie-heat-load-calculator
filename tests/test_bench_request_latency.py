@@ -2,7 +2,9 @@
 
 import os
 import sys
+import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 from backend import web_app
@@ -15,9 +17,11 @@ class BenchRequestLatencyTests(unittest.TestCase):
                          {"n": 100, "p50": 50.5, "p95": 95.05, "max": 100})
 
     def test_web_app_main_sets_the_switch(self):
-        for initial, expected in ((None, "1"), ("0", "0")):
-            with self.subTest(initial=initial):
-                with patch.dict(os.environ, {"ARCHIE_RECOVER_HANDOFFS": "off"}), \
+        with tempfile.TemporaryDirectory() as folder:
+            for initial, expected in ((None, "1"), ("0", "0")):
+                with self.subTest(initial=initial), \
+                     patch.object(web_app, "STACK_DUMP_FILE", Path(folder) / "server_stacks.log"), \
+                     patch.dict(os.environ, {"ARCHIE_RECOVER_HANDOFFS": "off"}), \
                      patch.object(web_app.security, "config") as config, \
                      patch.object(web_app, "_register_stack_dump"), \
                      patch.object(web_app, "ArchieHTTPServer") as server, \
