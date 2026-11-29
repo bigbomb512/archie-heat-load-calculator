@@ -333,8 +333,9 @@ class BackgroundJob:
 
             elif outcome.get("status") == "done" and os.environ.get("ARCHIE_JOB_WORKER") == "1":
                 try:
-                    from backend import fingerprint_cache
+                    from backend import ai_preliminary_service, fingerprint_cache
                     fingerprint_cache.warm(Path(project["review_dir"]))
+                    ai_preliminary_service.save_workspace_view(web, project)
                 except Exception:
                     traceback.print_exc()
 
