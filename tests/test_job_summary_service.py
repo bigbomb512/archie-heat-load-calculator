@@ -57,6 +57,17 @@ class SummaryTests(unittest.TestCase):
         self.assertIn("WIR (28.6 m²)", next(row for row in summary["todos"] if row["id"] == "size:small")["detail"])
         self.assertIn("Bedroom 1 (3.0 m²)", next(row for row in summary["todos"] if row["id"] == "size:robe")["detail"])
 
+    def test_a_step_that_is_not_one_room_is_counted_not_named_as_a_room(self):
+        summary = self.summary([room("office", "Office")], drawing={"unresolved": [
+            {"task": "P0_tenancy_outline", "target": "page-25", "label": "Outlining the tenancy"},
+            {"task": "P0_outline_corners", "target": "room-kitchen-page-9", "label": "Matching outlines"}]})
+        row = next(row for row in summary["todos"] if row["kind"] == "drawing_task")
+        self.assertEqual(row["title"], "Couldn't trace the outline of Kitchen (and 1 other drawing step)")
+        only = self.summary([room("office", "Office")], drawing={"unresolved": [
+            {"task": "P0_tenancy_outline", "target": "page-25", "label": "Outlining the tenancy"}]})
+        self.assertEqual(next(row for row in only["todos"] if row["kind"] == "drawing_task")["title"],
+                         "1 drawing step couldn't finish")
+
     def test_other_sources_all_rules(self):
         summary = self.summary([room("office", "Office")], drawing={"unresolved": [
             {"task": "P0_room_outlines", "target": "room-dining-page-9"},
@@ -144,6 +155,41 @@ class SummaryTests(unittest.TestCase):
         self.assertEqual(len(split), 1)
         self.assertIn("11.4 m² together", split[0]["title"])
 
+
+
+class SplitPiecesTests(unittest.TestCase):
+    """Numbered pieces are offered as one room only when their outlines touch (practice run, 2026-11-29: a house's
+    three ensuites were offered, recommended, as one 23 m² ensuite)."""
+
+    @staticmethod
+    def square(x, y, w, h):
+        return [[x, y], [x + w, y], [x + w, y + h], [x, y + h], [x, y]]
+
+    def rooms(self):
+        return [{"room_id": "e1", "name": "Ensuite (1)", "level": "First Floor", "area_m2": 6},
+                {"room_id": "e2", "name": "Ensuite (2)", "level": "First Floor", "area_m2": 6}]
+
+    def test_touching_pieces_are_offered_as_one_room(self):
+        plan = {"outlines": [{"room_id": "e1", "page": 9, "points": self.square(0, 0, 200, 300)},
+                             {"room_id": "e2", "page": 9, "points": self.square(208, 0, 200, 300)}]}
+        [item] = service._split_items(plan, self.rooms())
+        self.assertEqual(item["actions"][0]["room_ids"], ["e1", "e2"])
+
+    def test_pieces_apart_are_separate_rooms(self):
+        plan = {"outlines": [{"room_id": "e1", "page": 9, "points": self.square(0, 0, 200, 300)},
+                             {"room_id": "e2", "page": 9, "points": self.square(900, 0, 200, 300)}]}
+        self.assertEqual(service._split_items(plan, self.rooms()), [])
+
+
+class CooledAnswerTests(unittest.TestCase):
+    def test_a_room_answered_not_cooled_is_not_asked_about_as_cooled(self):
+        # Practice run 2026-11-29: the driveway was still "counted as a cooled room" after Save all set it not cooled.
+        room = {"room_id": "drive", "name": "Driveway", "level": "", "area_m2": 985.8, "kind": "comfort",
+                "included": False, "state": "left_out", "use": {"taxonomy_id": "outdoor"}}
+        asked = service._room_items([room], "final_kw")
+        self.assertTrue(any(row["kind"] == "outdoor_cooled" for row in asked))
+        answered = service._room_items([room], "final_kw", {"drive": False})
+        self.assertFalse(any(row["kind"] in {"outdoor_cooled", "room_not_counted"} for row in answered))
 
 
 class GlassItemTests(unittest.TestCase):
