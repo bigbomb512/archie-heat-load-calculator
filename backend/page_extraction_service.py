@@ -38,7 +38,8 @@ TRANSIENT_READ_RETRIES = 2
 TRANSIENT_RETRY_DELAYS = (1, 3)
 STEPS = [("pages", "Choosing the pages"), ("read", "Reading values"), ("merge", "Merging across pages")]
 _JOB = BackgroundJob(JOB_FILE, STEPS, "archie-page-extraction",
-                     "Reading values stopped before it finished (the server was restarted). Retry to read the rest.")
+                     "Reading values stopped before it finished (the server was restarted). Retry to read the rest.",
+                     entry="backend.page_extraction_service:_JOB")
 _RUNNING = _JOB.running
 
 

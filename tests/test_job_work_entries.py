@@ -1,6 +1,7 @@
 """Job work entries can be called from a fresh worker process."""
 
 import json
+import importlib
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
@@ -8,10 +9,23 @@ from unittest.mock import patch
 
 from backend import (calculation_service, drawing_tasks_service, new_job_service,
                      page_extraction_service, page_inventory_service,
-                     page_preparation_service, phase1_supervisor_service)
+                     page_preparation_service, phase1_supervisor_service,
+                     skill_workflow_service)
 
 
 class JobWorkEntryTests(unittest.TestCase):
+    def test_every_job_names_its_entry(self):
+        modules = (calculation_service, phase1_supervisor_service, drawing_tasks_service,
+                   new_job_service, page_preparation_service, page_inventory_service,
+                   page_extraction_service, skill_workflow_service)
+        for module in modules:
+            attribute = "_CONTROL" if module is skill_workflow_service else "_JOB"
+            job = getattr(module, attribute)
+            with self.subTest(module=module.__name__):
+                self.assertEqual(job.entry, f"{module.__name__}:{attribute}")
+                imported = importlib.import_module(job.entry.split(":", 1)[0])
+                self.assertIs(getattr(imported, attribute), job)
+
     def test_no_job_stores_the_project_record_in_its_fields(self):
         with TemporaryDirectory() as folder:
             root = Path(folder)

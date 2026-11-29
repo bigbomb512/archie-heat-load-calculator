@@ -34,7 +34,8 @@ TRANSIENT_READ_RETRIES = 2
 TRANSIENT_RETRY_DELAYS = (1, 3)
 STEPS = [("render", "Preparing page images"), ("read", "Reading pages")]
 _JOB = BackgroundJob(JOB_FILE, STEPS, "archie-page-inventory",
-                     "Reading the pages stopped before it finished (the server was restarted). Retry to read the rest.")
+                     "Reading the pages stopped before it finished (the server was restarted). Retry to read the rest.",
+                     entry="backend.page_inventory_service:_JOB")
 _RUNNING = _JOB.running
 # Tests replace this with a fake provider: factory() -> object with propose(prompt, image_paths) -> (reply dict, raw record).
 PROVIDER_FACTORY = None

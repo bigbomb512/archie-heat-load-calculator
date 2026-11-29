@@ -43,7 +43,8 @@ MAX_ATTEMPTS = 2        # a refused reply is tried once more, told why it was re
 # 2026-10-17, all 24 calls failed the same way): the run stops calling instead of spending a call on every task.
 MAX_CONNECTION_FAILURES_IN_A_ROW = 3
 _JOB = BackgroundJob(JOB_FILE, STEPS, "archie-drawing-tasks",
-                     "The drawing tasks stopped before they finished (the server was restarted). Retry to finish them.")
+                     "The drawing tasks stopped before they finished (the server was restarted). Retry to finish them.",
+                     entry="backend.drawing_tasks_service:_JOB")
 
 
 # What each drawing task is doing, in the words the Drawings screen shows.

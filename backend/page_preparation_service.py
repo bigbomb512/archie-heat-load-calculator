@@ -18,7 +18,8 @@ STEPS = [("pages", "Saving the page choice and reading the pages"),
          ("drawings", "Preparing the drawings"),
          ("checks", "Setting up the drawing checks")]
 _JOB = BackgroundJob(JOB_FILE, STEPS, "archie-page-preparation",
-                     "Preparing the pages stopped before it finished (the server was restarted). Start it again.")
+                     "Preparing the pages stopped before it finished (the server was restarted). Start it again.",
+                     entry="backend.page_preparation_service:_JOB")
 _RUNNING = _JOB.running
 
 

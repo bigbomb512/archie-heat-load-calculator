@@ -20,7 +20,8 @@ MAX_CYCLES = 3
 MAX_ATTEMPTS = 3
 _JOB = BackgroundJob(JOB_FILE, [("audit", "Checking the empty-room model"),
     ("investigate", "Checking the drawings"), ("rebuild", "Updating the empty-room model")],
-    "archie-phase1-supervisor", "Checking the empty-room model was interrupted. Resume to keep the saved drawing answers.")
+    "archie-phase1-supervisor", "Checking the empty-room model was interrupted. Resume to keep the saved drawing answers.",
+    entry="backend.phase1_supervisor_service:_JOB")
 COMFORT = {"comfort_hvac", "comfort_hvac_with_process_exception"}
 SUCCESS = {"applied", "applied_fallback", "below_accuracy_bar"}
 PHASE1_TASKS = {"P0_room_outlines", "P0_room_sizes", "P3_boundaries", "P3_surroundings", "P4_storefront_wall", "P4_openings", "P5_roof", "P7_ceiling_heights"}

@@ -23,7 +23,8 @@ STEPS = [("answers", "Applying available project information"),
          ("inputs", "Resolving calculation inputs and assumptions"),
          ("calculate", "Calculating the room load")]
 _JOB = BackgroundJob(JOB_FILE, STEPS, "archie-calculation",
-                     "The calculation stopped before it finished (the server was restarted). Press Calculate again.")
+                     "The calculation stopped before it finished (the server was restarted). Press Calculate again.",
+                     entry="backend.calculation_service:_JOB")
 _RUNNING = _JOB.running
 NEEDS_INPUTS = re.compile(r"missing required|out of date|resolve model inputs|stale", re.IGNORECASE)
 WORKFLOW_TIMEOUT_S = 600

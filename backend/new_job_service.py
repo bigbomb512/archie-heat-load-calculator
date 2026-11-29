@@ -16,7 +16,8 @@ JOB_FILE = "new_job_job.json"
 STEPS = [("analyse", "Reading the PDF: page titles, drawing types and previews"),
          ("pages", "Choosing the drawing pages")]
 _JOB = BackgroundJob(JOB_FILE, STEPS, "archie-new-job",
-                     "Reading the PDF stopped before it finished (the server was restarted). Start it again.")
+                     "Reading the PDF stopped before it finished (the server was restarted). Start it again.",
+                     entry="backend.new_job_service:_JOB")
 
 
 def _with_folder(web, project):
