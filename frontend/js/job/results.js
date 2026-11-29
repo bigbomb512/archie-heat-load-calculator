@@ -476,6 +476,8 @@ function resultsContent({ plan, report, gaps, resultLabel, projectId, stale, can
         roomPeak?.design_kw,
     );
   });
+  // Rooms the final load includes (as the report counts them): a cooled room without a load yet isn't counted.
+  const countedRooms = rooms.filter((room, index) => isNumber(room.final_kw) || Number.isFinite(historicalLoads[index])).length;
   const maxLoad = Math.max(
     0.001,
     ...rooms.map((room) => (isNumber(room.final_kw) ? room.final_kw : 0)),
@@ -488,7 +490,7 @@ function resultsContent({ plan, report, gaps, resultLabel, projectId, stale, can
   const assumptions = gaps.assumptions || gaps.items || gaps.open_items || [];
   const statusSentence = stale
     ? `The previous result covered ${peaks.length} rooms${peak.display_hour == null ? "" : ` at hour ${escapeHtml(peak.display_hour)}`}. Room-by-room loads are out of date.${allowanceText}`
-    : `<span data-rooms-counted>${rooms.length} rooms counted</span>${peak.display_hour == null ? "" : `, peak at ${escapeHtml(String(peak.display_hour).padStart(2, "0"))}:00`}.${allowanceText} Refrigeration is sized separately.`;
+    : `<span data-rooms-counted>${countedRooms} rooms counted</span>${peak.display_hour == null ? "" : `, peak at ${escapeHtml(String(peak.display_hour).padStart(2, "0"))}:00`}.${allowanceText} Refrigeration is sized separately.`;
   return `${outOfDate}
     <section class="job-panel job-result-summary ${stale ? "stale" : ""}">
       <div><h1>${resultLabel.status === "design" ? "Design" : "Preliminary"} cooling load for the ${plan.status?.dwelling ? "house" : "tenancy"}</h1>
