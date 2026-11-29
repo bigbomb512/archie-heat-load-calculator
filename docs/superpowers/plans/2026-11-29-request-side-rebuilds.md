@@ -116,3 +116,23 @@ Test: `tests/test_saved_model_view.py` (extend).
 - [ ] **Step 1:** `tools/bench_request_latency.py` on Turramurra and Mosman copies, with the server on this branch. Pass when `/api/job-status` max ≤ 1 s and `/api/projects` max ≤ 1 s during the calculation.
 - [ ] **Step 2:** Turramurra recalculated on a copy: **14.481 kW, 16 of 22 rooms**. Smoke gate and full Playwright suite pass.
 - [ ] **Step 3:** Open the PR, based on `fix/jobs-out-of-process` (#55), with the before and after table.
+
+## Results (29 Nov 2026)
+
+Tasks 1, 2 and 2c are done, plus four fixes found by measuring. Each was coded by Codex and reviewed, measured and checked by Claude:
+liveness-based busy check, a signature without job-progress files, a view key on only the project fields the view reads, and jobs-list
+facts refreshed first and used while a job runs. Measured with `tools/bench_request_latency.py`, two full calculations per job on copies:
+
+| Job, run | `/api/projects` p95 / max | `/api/job-status` p95 / max |
+|---|---|---|
+| Turramurra, main (threads) | — / 4.8 s (Mosman) | — / 7.1–11.3 s |
+| Turramurra, #55 only | 0.051 / 1.857 s | 1.219 / 11.299 s |
+| Turramurra, this branch, run 1 | 0.074 / 0.524 s | 0.056 / 10.367 s |
+| Turramurra, this branch, run 2 | 0.081 / 0.539 s | 0.033 / **0.060 s** |
+| Mosman, this branch, run 1 | 0.097 / 0.551 s | 0.386 / 5.217 s |
+| Mosman, this branch, run 2 | 0.100 / 0.681 s | 0.088 / **0.090 s** |
+
+- **Target met on run 2** (normal use with a saved view): every request under 1 s during a full calculation.
+- **Run 1 is slow once per job after a code update.** The saved view's key includes a stamp of the code, so a view built by older code is
+  never served; the first poll rebuilds it. This is deliberate (correct over fast) and happens once per job per update.
+- Turramurra: **14.481 kW, 16 of 22 rooms**, unchanged. Smoke gate: 239 checks passed.
