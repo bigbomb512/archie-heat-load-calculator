@@ -4203,6 +4203,8 @@ def main():
     global SERVER_HOST
     SERVER_HOST = args.host
     _register_stack_dump()
+    # Background work in server threads held the interpreter lock, making requests take seconds; =0 restores threads.
+    os.environ.setdefault("ARCHIE_JOBS_OUT_OF_PROCESS", "1")
     server = ArchieHTTPServer((args.host, args.port), Handler)
     print(f"Open http://{args.host}:{args.port}")
     if os.environ.get("ARCHIE_RECOVER_HANDOFFS", "").lower() != "off" and os.environ.get("ARCHIE_ENV") != "test":

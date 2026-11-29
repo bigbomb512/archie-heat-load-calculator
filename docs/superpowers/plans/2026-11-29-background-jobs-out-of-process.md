@@ -149,3 +149,25 @@
 - [ ] **Step 4: Calculation check (Claude).** Recalculate a Turramurra copy on the branch server: **14.481 kW, 16 of 22 rooms**. Run the smoke gate and the full Playwright suite: both pass.
 - [ ] **Step 5: End-to-end (Claude).** On a fresh copy of the Mosman PDF with `ARCHIE_AI_PROVIDER=codex_cli`, run the whole job as on 29 Nov. Every stage must start and finish by itself, each job file's `pid` must differ from the server's, and no request may take over 1 s at any point. This run also checks PR #53's corner change with real AI calls: report the corner-call count and refusals against 29 Nov (33 calls, 7 rooms refused twice).
 - [ ] **Step 6: Commit and open the PR** `Run background jobs in a child process`, with the before/after latency table, the Turramurra figure and the Mosman run summary.
+
+## Results (29 Nov 2026)
+
+Tasks 1–5 and Task 6 Steps 1–4 are done (each coded by Codex, then reviewed and checked by Claude). Measured with
+`tools/bench_request_latency.py` during a full recalculation, with no AI calls, on copies of the jobs:
+
+| Job | Server | `/api/projects` p50 / p95 / max | `/api/job-status` p50 / p95 / max |
+|---|---|---|---|
+| Mosman | main (threads) | 0.047 / 2.162 / 4.783 s | 0.727 / 3.884 / 7.089 s |
+| Mosman | branch, run 1 | 0.021 / 1.124 / 1.796 s | 0.341 / 2.415 / 5.260 s |
+| Mosman | branch, run 2 | 0.025 / 0.072 / 1.632 s | 0.408 / 0.592 / 2.773 s |
+| Turramurra | branch | 0.018 / 0.051 / 1.857 s | 0.251 / 1.219 / 11.299 s |
+
+- The calculation ran in its own process (Mosman: job pid 18335, server pid 18323).
+- Turramurra on the branch: **14.481 kW, 16 of 22 rooms**, the same as main.
+- Smoke gate: 236 checks passed. Playwright: 105 passed.
+- **Target not fully met.** `/api/projects` p95 is now ≤ 0.3 s, but the max is still 1.6–1.9 s, and `/api/job-status` reached 11.3 s on
+  Turramurra. Stack samples put the remaining time in the request handlers themselves: after the child rewrites the job's files, the server
+  rebuilds its model view on the next request (`equipment_catalogue.candidates → normalise`,
+  `ai_preliminary_service._stale_reasons → job_files.signature`, `value_resolution.validate_value_resolution`), and those rebuilds compete
+  for the server's interpreter lock with other requests. A follow-up plan handles that; it isn't caused by background threads.
+- Step 5 (an end-to-end Mosman run with AI) is still to do.
