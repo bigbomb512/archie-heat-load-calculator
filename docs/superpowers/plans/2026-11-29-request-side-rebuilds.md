@@ -85,6 +85,32 @@
 - [ ] **Step 4: Run the tests and the smoke gate (Claude).**
 - [ ] **Step 5: Commit** `The workspace view is saved by the worker and reused while nothing changed`.
 
+### Task 2c: Read-only screens don't rebuild the view while a job runs (added 29 Nov after the end-to-end run)
+
+**Why:** in the end-to-end Mosman run (#52–#55 combined), a `/api/job-status` took **22.65 s**, and others 0.3–2.3 s, while the building-model
+check ran in its child. Stack samples showed each poll rebuilding the view (`_response → _stale_reasons → _current_sources`). Tasks 1–2
+warm the caches only when a run ends, but a long run rewrites files many times along the way.
+
+**Files:** `backend/ai_preliminary_service.py`, `backend/job_service.py` (`status`), `backend/job_plan_service.py` (`_get`), `backend/job_runner.py`;
+Test: `tests/test_saved_model_view.py` (extend).
+
+**Interfaces:**
+- `ai_preliminary_service.get(web, project, response_view, check_freshness, while_running="build")`. With `while_running="saved"`: when
+  `job_runner.folder_busy(root)` is true and a saved view exists (inputs key matching, any signature), return it with `"view_updating": True`
+  added. Otherwise behave as before. Only `job_service.status` and `job_plan_service._get` pass `"saved"`. POST and action paths keep the
+  default, so they always build.
+- `job_runner.folder_busy(root: Path) -> bool` is true when any `*_job.json` or `skill_workflow_control.json` in the folder has status
+  queued/running/stopping with a live `pid` or `worker_pid` that isn't this process.
+- In a worker, `BackgroundJob.step()` refreshes the saved view (and warms fingerprints) when the step changes, at most once every 30 s per
+  run, never failing the run if the save fails.
+
+- [ ] Tests:
+  - `test_status_returns_the_saved_view_marked_updating_while_another_process_runs_a_job` (assert `_response` isn't called)
+  - `test_actions_still_build_the_view_while_a_job_runs`
+  - `test_no_saved_view_while_a_job_runs_builds_as_before`
+  - `test_a_worker_step_change_refreshes_the_saved_view_at_most_every_30_s`
+- [ ] Run them and see them fail, implement, run them and the smoke gate (Claude), then commit.
+
 ### Task 3: Measure and check (Claude)
 
 - [ ] **Step 1:** `tools/bench_request_latency.py` on Turramurra and Mosman copies, with the server on this branch. Pass when `/api/job-status` max ≤ 1 s and `/api/projects` max ≤ 1 s during the calculation.
