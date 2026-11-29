@@ -2,8 +2,13 @@
 
 import json
 from pathlib import Path
+import subprocess
+import sys
 import tempfile
+import threading
+import time
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from unittest import mock
 
 from ai import construction_u_values
@@ -89,6 +94,71 @@ class OpenUnknownsTests(Job):
 
 
 class RunTests(Job):
+    def test_two_processes_never_run_ranges_at_once(self):
+        events = Path(self.temp.name) / "range-events.txt"
+        ready = [Path(self.temp.name) / f"ready-{index}" for index in range(2)]
+        script = """
+import os
+from pathlib import Path
+import sys
+import time
+from backend.assumption_range_service import _one_range_at_a_time
+
+events, own_ready, other_ready = map(Path, sys.argv[1:])
+own_ready.touch()
+deadline = time.monotonic() + 10
+while not other_ready.exists():
+    if time.monotonic() > deadline:
+        raise TimeoutError("Other process did not become ready")
+    time.sleep(0.01)
+with _one_range_at_a_time():
+    with events.open("a", encoding="utf-8") as log:
+        log.write(f"start {os.getpid()} {time.monotonic()}\\n")
+    time.sleep(0.5)
+    with events.open("a", encoding="utf-8") as log:
+        log.write(f"end {os.getpid()} {time.monotonic()}\\n")
+"""
+
+        def run_child(index):
+            return subprocess.run([sys.executable, "-c", script, str(events),
+                                   str(ready[index]), str(ready[1 - index])],
+                                  capture_output=True, text=True, timeout=30)
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(run_child, range(2)))
+        for result in results:
+            self.assertEqual(result.returncode, 0, result.stderr)
+        intervals = {}
+        for line in events.read_text(encoding="utf-8").splitlines():
+            event, pid, timestamp = line.split()
+            intervals.setdefault(pid, {})[event] = float(timestamp)
+        self.assertEqual(len(intervals), 2)
+        self.assertTrue(all(set(interval) == {"start", "end"} for interval in intervals.values()))
+        first, second = sorted(intervals.values(), key=lambda interval: interval["start"])
+        self.assertLessEqual(first["end"], second["start"])
+
+    def test_range_runs_as_a_background_job_and_refuses_a_second_start(self):
+        release = threading.Event()
+        entered = threading.Event()
+
+        def wait_for_release(_project):
+            entered.set()
+            release.wait(5)
+
+        with mock.patch.dict("os.environ", {"ARCHIE_JOBS_OUT_OF_PROCESS": "0"}), \
+             mock.patch.object(service, "_run_logged", side_effect=wait_for_release):
+            try:
+                self.assertEqual(service._JOB.entry, "backend.assumption_range_service:_JOB")
+                self.assertTrue(service._start(self.project))
+                self.assertTrue(entered.wait(5))
+                self.assertFalse(service._start(self.project))
+            finally:
+                release.set()
+            deadline = time.monotonic() + 5
+            while service._JOB.status(self.project)["status"] != "done" and time.monotonic() < deadline:
+                time.sleep(0.01)
+            self.assertEqual(service._JOB.status(self.project)["status"], "done")
+
     def test_every_case_changes_only_its_copy(self):
         originals = {path.name: path.read_bytes() for path in self.root.iterdir() if path.is_file()}
         cases = {case["id"]: case["change"] for unknown in service.load_cases()["unknowns"]
