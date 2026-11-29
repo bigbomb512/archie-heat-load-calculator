@@ -45,7 +45,7 @@
 - Test: `tests/test_fingerprint_cache.py` (new)
 
 **Interfaces:**
-- `fingerprint_cache.CACHE_NAME = ".fingerprints.json"` in the job folder: `{"version": 1, "entries": {"<file name relative to the job folder>|<use_saved>": [mtime_ns, size, inode, fingerprint]}}`.
+- `fingerprint_cache.CACHE_NAME = ".fingerprints.cache"` in the job folder: `{"version": 1, "entries": {"<file name relative to the job folder>|<use_saved>": [mtime_ns, size, inode, fingerprint]}}`.
 - `fingerprint_cache.lookup(path: Path, use_saved: bool) -> str | None` returns the saved fingerprint only when the stamps match.
 - `fingerprint_cache.store(path: Path, use_saved: bool, fingerprint: str) -> None` does a read-merge-write under an `fcntl` lock on a file in the system temp folder (named from a hash of the job folder path) and an atomic replace. Entries are capped at 2,000.
 - `fingerprint_cache.warm(root: Path) -> int` fingerprints every `*.json` in the folder whose stamps aren't in the cache, through `ai_preliminary_service._file_fingerprint` for both `use_saved` values that the code uses, and returns the count.
@@ -59,7 +59,7 @@
   - `test_a_worker_run_warms_the_fingerprints_of_files_it_changed` (with `ARCHIE_JOB_WORKER=1`, a fixture job writes a JSON file; after the run, `lookup` returns its fingerprint)
 - [ ] **Step 2: Run them and see them fail.** `PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=. python3 -m unittest tests.test_fingerprint_cache`.
 - [ ] **Step 3: Implement.**
-- [ ] **Step 4: Run the tests and the smoke gate (Claude).** Check that no existing test sees `.fingerprints.json` as an unexpected file. If one does, tell Claude; don't change the test.
+- [ ] **Step 4: Run the tests and the smoke gate (Claude).** Check that no existing test sees `.fingerprints.cache` as an unexpected file. If one does, tell Claude; don't change the test.
 - [ ] **Step 5: Commit** `Fingerprints saved beside the job and warmed by the worker`.
 
 ### Task 2: The model view saved by the worker and reused by the server
@@ -70,9 +70,9 @@
 - Test: `tests/test_saved_model_view.py` (new)
 
 **Interfaces:**
-- `ai_preliminary_service.VIEW_CACHE_NAME = ".workspace_view.json"` holds `{"version": 1, "rules": <the module's existing model-rules version constant>, "signature": <job_files.signature(root) as a list>, "view": <the response>}`.
+- `ai_preliminary_service.VIEW_CACHE_NAME = ".workspace_view.cache"` holds `{"version": 1, "rules": <the module's existing model-rules version constant>, "signature": <job_files.signature(root) as a list>, "view": <the response>}`.
 - `ai_preliminary_service.save_workspace_view(web, project) -> bool` builds the view as today and saves it with the signature taken **before** building. If the signature changed while building, it doesn't save.
-- In `get(..., "workspace", check_freshness=True)`: when the saved file's version and rules match and its signature equals `job_files.signature(root)` (which ignores `.fingerprints.json` and `.workspace_view.json`), return the saved `view`. Otherwise compute as today.
+- In `get(..., "workspace", check_freshness=True)`: when the saved file's version and rules match and its signature equals `job_files.signature(root)`, return the saved `view`. Otherwise compute as today.
 
 - [ ] **Step 1: Write the failing tests.**
   - `test_a_saved_view_is_returned_while_no_file_changed` (assert `_response` isn't called)

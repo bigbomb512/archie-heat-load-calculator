@@ -29,7 +29,7 @@ from ai import plant_resolution
 from ai import safety_factor_resolution
 from ai.geometry_resolution import build_geometry_resolution
 from ai.research_cache import empty_research_cache, validate_cache
-from backend import productization, weather_pick_service
+from backend import fingerprint_cache, productization, weather_pick_service
 from backend.room_proposal import room_proposal
 from backend.job_runner import guarded_write
 
@@ -182,9 +182,16 @@ def _file_fingerprint(path, default, use_saved=False):
             hit = _FILE_FINGERPRINT_MEMO.get(key)
             if hit and hit[0] == version:
                 return hit[1]
-    artifact = _read(path, default)
-    value = ((artifact.get("fingerprint") if use_saved and isinstance(artifact, dict) else None)
-             or ai_preliminary.fingerprint(artifact))
+    value = fingerprint_cache.lookup(path, use_saved) if version is not None else None
+    if value is None:
+        artifact = _read(path, default)
+        value = ((artifact.get("fingerprint") if use_saved and isinstance(artifact, dict) else None)
+                 or ai_preliminary.fingerprint(artifact))
+        if version is not None:
+            try:
+                fingerprint_cache.store(path, use_saved, value)
+            except OSError:
+                pass  # The cache is optional; the computed fingerprint is still usable.
     if version is not None:
         with _FILE_FINGERPRINT_MEMO_LOCK:
             _FILE_FINGERPRINT_MEMO.pop(key, None)

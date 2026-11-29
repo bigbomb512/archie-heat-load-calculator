@@ -331,7 +331,14 @@ class BackgroundJob:
                 threading.Thread(target=self._run, args=(web, project, replacement["job_id"], fields, work),
                                  daemon=True, name=self.thread_name).start()
 
-            elif outcome.get("status") == "done" and self.file_name in {
+            elif outcome.get("status") == "done" and os.environ.get("ARCHIE_JOB_WORKER") == "1":
+                try:
+                    from backend import fingerprint_cache
+                    fingerprint_cache.warm(Path(project["review_dir"]))
+                except Exception:
+                    traceback.print_exc()
+
+            if not replacement and outcome.get("status") == "done" and self.file_name in {
                     "new_job_job.json", "page_preparation_job.json", "page_inventory_job.json",
                     "page_extraction_job.json", "drawing_tasks_job.json", "phase1_supervisor_job.json",
                     "calculation_job.json"} and web is not None:
