@@ -3,6 +3,7 @@
 import argparse
 import base64
 from copy import deepcopy
+import fcntl
 import hashlib
 import ipaddress
 import os
@@ -11,8 +12,10 @@ import html
 import json
 import logging
 import re
+import tempfile
 import time
 import threading
+import traceback
 import uuid
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -3973,6 +3976,11 @@ def write_drawing_coverage(path, coverage):
 _PROJECTS_LOCK = threading.RLock()
 
 
+def _projects_lock_path() -> Path:
+    digest = hashlib.sha256(str(PROJECTS_FILE.resolve()).encode()).hexdigest()[:16]
+    return Path(tempfile.gettempdir()) / f"archie-projects-{digest}.lock"
+
+
 def update_project(project, removed=()):
     """Save a job's record by merging into the stored one: a field the caller's copy lacks is kept, not deleted.
 
@@ -3981,13 +3989,19 @@ def update_project(project, removed=()):
     its prepared drawing set, so Phase 1 never started). A field is removed only when the caller names it in
     `removed`."""
     with _PROJECTS_LOCK:
-        projects = load_projects()
-        previous = projects.get(project["id"])
-        merged = {**(previous or {}), **project}
-        for key in removed:
-            merged.pop(key, None)
-        projects[project["id"]] = merged
-        save_projects(projects)
+        PROJECTS_FILE.parent.mkdir(parents=True, exist_ok=True)
+        with _projects_lock_path().open("a+") as lock_file:
+            fcntl.flock(lock_file, fcntl.LOCK_EX)
+            try:
+                projects = load_projects()
+                previous = projects.get(project["id"])
+                merged = {**(previous or {}), **project}
+                for key in removed:
+                    merged.pop(key, None)
+                projects[project["id"]] = merged
+                save_projects(projects)
+            finally:
+                fcntl.flock(lock_file, fcntl.LOCK_UN)
     if merged.get("review_dir") and (previous is None or productization.fingerprint(previous) != productization.fingerprint(merged)):
         productization.append_audit_event(
             merged["review_dir"],
@@ -4203,17 +4217,29 @@ STACK_DUMP_FILE = ROOT / "output" / "server_stacks.log"
 _STACK_DUMP_HANDLE = None
 
 
+def _write_stack_dump(handle) -> None:
+    threads = {thread.ident: thread.name for thread in threading.enumerate()}
+    for thread_id, frame in sys._current_frames().items():
+        handle.write(f"Thread {threads.get(thread_id, 'unknown')} (id={thread_id}):\n")
+        handle.writelines(traceback.format_stack(frame))
+        handle.write("\n")
+
+
 def _register_stack_dump():
     """`kill -USR1 <server pid>` appends every thread's Python stack to output/server_stacks.log, and the server
     carries on. Added 2026-10-24 to find where background steps sat idle for minutes between AI calls."""
     global _STACK_DUMP_HANDLE
-    import faulthandler
     import signal
     if not hasattr(signal, "SIGUSR1"):
         return
     STACK_DUMP_FILE.parent.mkdir(parents=True, exist_ok=True)
     _STACK_DUMP_HANDLE = STACK_DUMP_FILE.open("a", encoding="utf-8")
-    faulthandler.register(signal.SIGUSR1, file=_STACK_DUMP_HANDLE, all_threads=True)
+
+    def handle_stack_dump(_signum, _frame):
+        _write_stack_dump(_STACK_DUMP_HANDLE)
+        _STACK_DUMP_HANDLE.flush()
+
+    signal.signal(signal.SIGUSR1, handle_stack_dump)
 
 
 def is_loopback_bind():
