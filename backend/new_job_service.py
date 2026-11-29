@@ -66,6 +66,24 @@ def status(web, project):
             "recovery": running.get("recovery", recovery(state)) if state == "stopping" else recovery(state)}
 
 
+
+def run_job(web, project_id: str, step, fields: dict, project: dict | None = None) -> dict | None:
+    project = project if project is not None else web.project_by_id(project_id)
+    current = _with_folder(web, project)
+    if not (current.get("analysed") and current.get("packet")):
+        step("analyse")
+        web.analyse_project(current)
+        current = web.project_by_id(project_id)
+    if current.get("reasoning_packet"):
+        return {}
+    step("pages")
+    pages = default_pages(web, current)
+    if not pages:
+        raise RuntimeError("No drawing pages were found in this PDF.")
+    started = page_preparation_service.start(web, current, {"pages": pages, "requested_by": "New job"})
+    return {"preparation_job_id": started.get("job_id", "")}
+
+
 def start(web, project, data=None):
     """Read or safely resume preparation; joins active work unless restart is requested."""
     data = data or {}
@@ -90,20 +108,6 @@ def start(web, project, data=None):
         page_preparation_service.start(web, project, {"pages": default_pages(web, project), "action": data.get("action", "resume")})
         return status(web, project)
 
-    def work(web, project_id, step):
-        current = web.project_by_id(project_id)
-        if not (current.get("analysed") and current.get("packet")):
-            step("analyse")
-            web.analyse_project(current)
-            current = web.project_by_id(project_id)
-        if current.get("reasoning_packet"):
-            return {}
-        step("pages")
-        pages = default_pages(web, current)
-        if not pages:
-            raise RuntimeError("No drawing pages were found in this PDF.")
-        started = page_preparation_service.start(web, current, {"pages": pages, "requested_by": "New job"})
-        return {"preparation_job_id": started.get("job_id", "")}
-
-    started = _JOB.start(web, _with_folder(web, project), {"requested_by": "New job"}, work, action=data.get("action", "start"), expected_run_id=data.get("expected_run_id"))
+    fields = {"requested_by": "New job"}
+    started = _JOB.start(web, _with_folder(web, project), fields, lambda web, project_id, step: run_job(web, project_id, step, fields, project=project), action=data.get("action", "start"), expected_run_id=data.get("expected_run_id"))
     return {**status(web, project), "deduplicated": bool(started.get("deduplicated"))}

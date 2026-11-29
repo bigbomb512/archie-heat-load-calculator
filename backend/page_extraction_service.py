@@ -369,6 +369,67 @@ def status(web, project, kind="equipment_appliances"):
             "equipment_coverage": catalogue_coverage}
 
 
+
+def run_job(web, project_id: str, step, fields: dict, project: dict | None = None) -> dict | None:
+    project = project if project is not None else web.project_by_id(project_id)
+    root = Path(project["review_dir"])
+    pdf = Path(str(project.get("pdf") or ""))
+    kinds = fields["kinds"]
+    provider = pass1._provider("pass2")
+    job_path = _JOB.path(project)
+    problems, totals = [], {}
+    for kind in kinds:
+        extractor = EXTRACTORS[kind]
+        step("pages", f"Choosing the pages for {extractor['label'].lower()}")
+        pages = flagged_pages(project, kind)
+        images = page_images(pdf, root / WORK_DIR / "pages", pages)
+        texts = page_texts(pdf, root / WORK_DIR / "text", pages)
+
+        def progress(done, total):
+            job = read_json(job_path)
+            job.update({"sections_done": done, "section_count": total})
+            write_json(job_path, job)
+
+        step("read", f"Reading {extractor['label'].lower()} from {len(pages)} pages")
+        pass1_pages = read_json(root / pass1.RESULT_FILE).get("pages") or {}
+        recorded = ai_provider.recorded(provider, root, f"pass2:{kind}")
+        cache = root / WORK_DIR / "replies" / kind
+        # The schedule pages are read first; the other pages are then read with the schedule's codes, so a plan
+        # label ("COMBI OVEN") comes back as the scheduled item (E06) instead of a second copy of it.
+        first = set(schedule_pages(pages, pass1_pages)) if kind == "equipment_appliances" else set()
+        ahead = {key: value for key, value in images.items() if key[0] in first}
+        rest = {key: value for key, value in images.items() if key[0] not in first}
+        readings, failures, calls = read_sections(extractor, ahead, cache, recorded,
+                                                  on_done=lambda done, _total: progress(done, len(images))) if ahead else ([], {}, 0)
+        # A schedule printed as text gives every code exactly (the AI's reading of it can miss or misread rows):
+        # the plans are read with that list, and the merge ties readings to its rows.
+        printed = (printed_schedule({page: texts.get(page, "") for page in first})
+                   if kind == "equipment_appliances" else {})
+        codes = {code: row["name"] for code, row in printed.items()} or schedule_codes(readings)
+        more, more_failures, more_calls = read_sections(
+            extractor, rest, cache, recorded, codes=codes or None,
+            on_done=lambda done, _total: progress(len(ahead) + done, len(images))) if rest else ([], {}, 0)
+        readings, calls = sorted(readings + more, key=lambda row: (row[0], row[1])), calls + more_calls
+        failures = {**failures, **more_failures}
+        step("merge")
+        findings = merge(extractor, readings, texts, {int(page): row.get("page_type") for page, row in pass1_pages.items()},
+                         schedule=printed)
+        results = read_json(root / RESULT_FILE)
+        results[kind] = {"schema_version": 1, "extractor": extractor["version"],
+                         "run": run_fingerprint(extractor, project, images), "read_at": now(), "pages": pages,
+                         "sections": len(images), "failures": failures, "findings": findings}
+        write_json(root / RESULT_FILE, results)
+        _auto_accept_clear_findings(root, kind, results[kind])
+        totals[kind] = {"findings": len(findings), "calls": calls}
+        if failures:
+            pages_failed = sorted({int(key.split(".")[0]) for key in failures})
+            problems.append(f"{extractor['label']}: {len(failures)} of {len(images)} page sections couldn't be read "
+                            f"(pages {', '.join(map(str, pages_failed))}). First reason: {failures[min(failures)]}")
+    step("merge")
+    _start_skills(web, project_id)
+    return {"kinds": totals, "partial": bool(problems), "problems": problems}
+
+
 def start(web, project, data=None):
     """Read the values of every kind with an extractor (or data["kinds"]) in one run."""
     data = data or {}
@@ -388,62 +449,8 @@ def start(web, project, data=None):
             write_json(_JOB.path(project), {"schema_version": 1, "status": "blocked", "error": str(error), "finished_at": now()})
         return status(web, project, kinds[0])
 
-    def work(web, project_id, step):
-        provider = pass1._provider("pass2")
-        job_path = _JOB.path(project)
-        problems, totals = [], {}
-        for kind in kinds:
-            extractor = EXTRACTORS[kind]
-            step("pages", f"Choosing the pages for {extractor['label'].lower()}")
-            pages = flagged_pages(project, kind)
-            images = page_images(pdf, root / WORK_DIR / "pages", pages)
-            texts = page_texts(pdf, root / WORK_DIR / "text", pages)
-
-            def progress(done, total):
-                job = read_json(job_path)
-                job.update({"sections_done": done, "section_count": total})
-                write_json(job_path, job)
-
-            step("read", f"Reading {extractor['label'].lower()} from {len(pages)} pages")
-            pass1_pages = read_json(root / pass1.RESULT_FILE).get("pages") or {}
-            recorded = ai_provider.recorded(provider, root, f"pass2:{kind}")
-            cache = root / WORK_DIR / "replies" / kind
-            # The schedule pages are read first; the other pages are then read with the schedule's codes, so a plan
-            # label ("COMBI OVEN") comes back as the scheduled item (E06) instead of a second copy of it.
-            first = set(schedule_pages(pages, pass1_pages)) if kind == "equipment_appliances" else set()
-            ahead = {key: value for key, value in images.items() if key[0] in first}
-            rest = {key: value for key, value in images.items() if key[0] not in first}
-            readings, failures, calls = read_sections(extractor, ahead, cache, recorded,
-                                                      on_done=lambda done, _total: progress(done, len(images))) if ahead else ([], {}, 0)
-            # A schedule printed as text gives every code exactly (the AI's reading of it can miss or misread rows):
-            # the plans are read with that list, and the merge ties readings to its rows.
-            printed = (printed_schedule({page: texts.get(page, "") for page in first})
-                       if kind == "equipment_appliances" else {})
-            codes = {code: row["name"] for code, row in printed.items()} or schedule_codes(readings)
-            more, more_failures, more_calls = read_sections(
-                extractor, rest, cache, recorded, codes=codes or None,
-                on_done=lambda done, _total: progress(len(ahead) + done, len(images))) if rest else ([], {}, 0)
-            readings, calls = sorted(readings + more, key=lambda row: (row[0], row[1])), calls + more_calls
-            failures = {**failures, **more_failures}
-            step("merge")
-            findings = merge(extractor, readings, texts, {int(page): row.get("page_type") for page, row in pass1_pages.items()},
-                             schedule=printed)
-            results = read_json(root / RESULT_FILE)
-            results[kind] = {"schema_version": 1, "extractor": extractor["version"],
-                             "run": run_fingerprint(extractor, project, images), "read_at": now(), "pages": pages,
-                             "sections": len(images), "failures": failures, "findings": findings}
-            write_json(root / RESULT_FILE, results)
-            _auto_accept_clear_findings(root, kind, results[kind])
-            totals[kind] = {"findings": len(findings), "calls": calls}
-            if failures:
-                pages_failed = sorted({int(key.split(".")[0]) for key in failures})
-                problems.append(f"{extractor['label']}: {len(failures)} of {len(images)} page sections couldn't be read "
-                                f"(pages {', '.join(map(str, pages_failed))}). First reason: {failures[min(failures)]}")
-        step("merge")
-        _start_skills(web, project_id)
-        return {"kinds": totals, "partial": bool(problems), "problems": problems}
-
-    started = _JOB.start(web, project, {"kinds": kinds, "sections_done": 0, "section_count": 0}, work, action=data.get("action", "start"), expected_run_id=data.get("expected_run_id"))
+    fields = {"kinds": kinds, "sections_done": 0, "section_count": 0}
+    started = _JOB.start(web, project, fields, lambda web, project_id, step: run_job(web, project_id, step, fields, project=project), action=data.get("action", "start"), expected_run_id=data.get("expected_run_id"))
     return {**status(web, project, kinds[0]), "deduplicated": bool(started.get("deduplicated"))}
 
 

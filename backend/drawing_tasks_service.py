@@ -148,41 +148,48 @@ def status(web, project):
     return job
 
 
+
+def run_job(web, project_id: str, step, fields: dict, project: dict | None = None) -> dict | None:
+    project = project if project is not None else web.project_by_id(project_id)
+    action = fields["action"]
+    then_skills = fields["then_skills"]
+    current = web.project_by_id(project_id) if web is not None else project
+    try:
+        result = answer_all(web, current, step, retry_not_answered=action == "retry")
+    except ai_provider.UsageLimitReached as error:
+        # Stop further provider calls, but let the independent skill review
+        # continue from page readings, vectors, and saved drawing evidence.
+        result = {"answered": 0, "refused": len(_waiting(Path(current["review_dir"]))),
+                  "rounds": 0, "calls": 0, "provider_limited": True,
+                  "warning": str(error)[:500]}
+    checkpoint()
+    if not result.get("provider_limited"):
+        # Phase 1 runs without a person: when nobody has chosen the weather location, the AI picks it from the
+        # site details (one small text call, labelled in the result; user decision 2026-10-15).
+        from backend import weather_pick_service
+        try:
+            weather_pick_service.pick(web, current)
+        except Exception:  # the generic design day (labelled) is used instead
+            pass
+    if then_skills and web is not None:
+        step("skills")
+        from backend import skill_workflow_service
+        try:
+            skill_workflow_service.start_after_reading(web, current)
+        except ValueError:
+            pass
+    return result
+
+
 def start(web, project, then_skills=True, action="start", expected_run_id=None):
     """Start the drawing tasks (or join the run already going). Raises ValueError when no AI provider is set up."""
     if not ai_provider.configured():
         raise ValueError("No AI provider is set up on this server, so the drawing tasks can't run.")
 
-    def work(web, project_id, step):
-        current = web.project_by_id(project_id) if web is not None else project
-        try:
-            result = answer_all(web, current, step, retry_not_answered=action == "retry")
-        except ai_provider.UsageLimitReached as error:
-            # Stop further provider calls, but let the independent skill review
-            # continue from page readings, vectors, and saved drawing evidence.
-            result = {"answered": 0, "refused": len(_waiting(Path(current["review_dir"]))),
-                      "rounds": 0, "calls": 0, "provider_limited": True,
-                      "warning": str(error)[:500]}
-        checkpoint()
-        if not result.get("provider_limited"):
-            # Phase 1 runs without a person: when nobody has chosen the weather location, the AI picks it from the
-            # site details (one small text call, labelled in the result; user decision 2026-10-15).
-            from backend import weather_pick_service
-            try:
-                weather_pick_service.pick(web, current)
-            except Exception:  # the generic design day (labelled) is used instead
-                pass
-        if then_skills and web is not None:
-            step("skills")
-            from backend import skill_workflow_service
-            try:
-                skill_workflow_service.start_after_reading(web, current)
-            except ValueError:
-                pass
-        return result
-
-    return _JOB.start(web, project, {"answered": 0, "refused": 0, "rounds": 0, "last_progress_at": now(),
-                                     "request_limit_s": ai_provider.drawing_timeout_s()}, work, action=action, expected_run_id=expected_run_id)
+    fields = {"answered": 0, "refused": 0, "rounds": 0, "last_progress_at": now(),
+                                     "action": action, "then_skills": then_skills,
+                                     "request_limit_s": ai_provider.drawing_timeout_s()}
+    return _JOB.start(web, project, fields, lambda web, project_id, step: run_job(web, project_id, step, fields, project=project), action=action, expected_run_id=expected_run_id)
 
 
 def _waiting(root, retry_not_answered=False):

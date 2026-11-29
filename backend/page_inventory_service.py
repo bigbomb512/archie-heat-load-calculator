@@ -263,6 +263,44 @@ def set_enabled(web, project, data):
     return status(web, project)
 
 
+
+def run_job(web, project_id: str, step, fields: dict, project: dict | None = None) -> dict | None:
+    project = project if project is not None else web.project_by_id(project_id)
+    root = Path(project["review_dir"])
+    pdf = Path(str(project.get("pdf") or ""))
+    provider = ai_provider.recorded(_provider(), root, "pass1")
+    step("render")
+    images = render_pages(pdf, root / WORK_DIR / "pages")
+    job_path = _JOB.path(project)
+
+    def progress(done, total):
+        job = read_json(job_path)
+        job.update({"pages_done": done, "page_count": total})
+        write_json(job_path, job)
+
+    step("read", f"Reading {len(images)} pages")
+    readings, failures, calls = read_pages(images, root / WORK_DIR / "replies", provider, on_page=progress)
+    write_json(root / RESULT_FILE, {
+        "schema_version": 1, "prompt_version": PROMPT_VERSION, "model": getattr(provider, "model", "") or "default",
+        "pdf_signature": pdf_signature(pdf), "read_at": now(), "page_count": len(images),
+        "pages": {str(page): row for page, row in sorted(readings.items())},
+        "failures": {str(page): reason for page, reason in sorted(failures.items())},
+        "packet": packet_from_readings(readings, len(images)),
+    })
+    if readings:
+        # Pass 2 and drawing review can use successful pages; one unreadable sheet must not
+        # discard independent evidence from the rest of the drawing set.
+        from backend import page_extraction_service
+        page_extraction_service.start_after_pass1(web, web.project_by_id(project_id) if web else project)
+    if failures and not readings:
+        pages = ", ".join(str(page) for page in sorted(failures))
+        first = failures[min(failures)]
+        raise RuntimeError(f"None of {len(images)} pages could be read (pages {pages}). "
+                           f"First reason: {first} Retry to read them.")
+    return {"pages_read": len(readings), "calls": calls, "partial": bool(failures),
+            "failed_pages": sorted(failures), "failure_reasons": failures}
+
+
 def start(web, project, data=None):
     data = data or {}
     root = Path(project["review_dir"])
@@ -279,40 +317,7 @@ def start(web, project, data=None):
         return status(web, project)
     fields = {"requested_by": " ".join(str(data.get("requested_by") or "").split())[:80], "pages_done": 0, "page_count": 0}
 
-    def work(web, project_id, step):
-        provider = ai_provider.recorded(_provider(), root, "pass1")
-        step("render")
-        images = render_pages(pdf, root / WORK_DIR / "pages")
-        job_path = _JOB.path(project)
-
-        def progress(done, total):
-            job = read_json(job_path)
-            job.update({"pages_done": done, "page_count": total})
-            write_json(job_path, job)
-
-        step("read", f"Reading {len(images)} pages")
-        readings, failures, calls = read_pages(images, root / WORK_DIR / "replies", provider, on_page=progress)
-        write_json(root / RESULT_FILE, {
-            "schema_version": 1, "prompt_version": PROMPT_VERSION, "model": getattr(provider, "model", "") or "default",
-            "pdf_signature": pdf_signature(pdf), "read_at": now(), "page_count": len(images),
-            "pages": {str(page): row for page, row in sorted(readings.items())},
-            "failures": {str(page): reason for page, reason in sorted(failures.items())},
-            "packet": packet_from_readings(readings, len(images)),
-        })
-        if readings:
-            # Pass 2 and drawing review can use successful pages; one unreadable sheet must not
-            # discard independent evidence from the rest of the drawing set.
-            from backend import page_extraction_service
-            page_extraction_service.start_after_pass1(web, web.project_by_id(project_id) if web else project)
-        if failures and not readings:
-            pages = ", ".join(str(page) for page in sorted(failures))
-            first = failures[min(failures)]
-            raise RuntimeError(f"None of {len(images)} pages could be read (pages {pages}). "
-                               f"First reason: {first} Retry to read them.")
-        return {"pages_read": len(readings), "calls": calls, "partial": bool(failures),
-                "failed_pages": sorted(failures), "failure_reasons": failures}
-
-    started = _JOB.start(web, project, fields, work, action=data.get("action", "start"), expected_run_id=data.get("expected_run_id"))
+    started = _JOB.start(web, project, fields, lambda web, project_id, step: run_job(web, project_id, step, fields, project=project), action=data.get("action", "start"), expected_run_id=data.get("expected_run_id"))
     return {**status(web, project), "deduplicated": bool(started.get("deduplicated"))}
 
 

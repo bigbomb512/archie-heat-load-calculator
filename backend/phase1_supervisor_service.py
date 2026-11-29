@@ -911,6 +911,15 @@ def ai_unavailable(project):
     return ""
 
 
+
+def run_job(web, project_id: str, step, fields: dict, project: dict | None = None) -> dict | None:
+    project = project if project is not None else web.project_by_id(project_id)
+    current = web.project_by_id(project_id) if web is not None else project
+    result = run(web, current, step)
+    result["source_fingerprint"] = source_fingerprint(current)
+    return result
+
+
 def start(web, project, action="start", expected_run_id=None):
     from backend.job_progress import stage_blocker, blocked_status
     if action == "restart":
@@ -929,11 +938,4 @@ def start(web, project, action="start", expected_run_id=None):
     if previous.get("status") == "done" and previous.get("source_fingerprint") != source_fingerprint(project):
         fields = {}
     fields.setdefault("supervision_id", uuid.uuid4().hex)
-
-    def work(web, project_id, step):
-        current = web.project_by_id(project_id) if web is not None else project
-        result = run(web, current, step)
-        result["source_fingerprint"] = source_fingerprint(current)
-        return result
-
-    return _JOB.start(web, project, fields, work, action=action, expected_run_id=expected_run_id)
+    return _JOB.start(web, project, fields, lambda web, project_id, step: run_job(web, project_id, step, fields, project=project), action=action, expected_run_id=expected_run_id)

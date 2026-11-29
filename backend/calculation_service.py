@@ -274,91 +274,96 @@ def _resolve_inputs(web, project_id):
     model_input_resolution_service.post(web, web.project_by_id(project_id), {"action": "resolve"})
 
 
+
+def run_job(web, project_id: str, step, fields: dict, project: dict | None = None) -> dict | None:
+    phase = fields["phase"]
+    include = fields["include"]
+    reviewer = fields["reviewer"]
+    from backend import ai_preliminary_service, job_service, skill_workflow_service
+    project = project if project is not None else web.project_by_id(project_id)
+    paths = ai_preliminary_service._paths(project)
+    step("answers")
+    if job_service.job_setup(project).get("above"):
+        job_service.apply_roof_answer(web, project)
+
+    phase1_note = ""
+    if phase == "phase1_base_room":
+        step("evidence")
+        readiness = phase1_readiness(web, project)
+        if not readiness["ready"]:
+            raise ValueError(" ".join(readiness["reasons"]))
+        if readiness["exceptions"]:
+            phase1_note = "Unresolved or excluded rooms: " + ", ".join(readiness["exceptions"]) + "."
+
+    if phase == "full":
+        from backend import equipment_catalogue_service
+        proposal = ai_preliminary_service._proposal_for_resolution(paths, equipment=False)
+        names = [room["label"] for room in proposal.get("rooms", []) if room.get("label")]
+        coverage = equipment_catalogue_service.assess_for_calculation(project, names)
+
+    def model_and_calculate():
+        step("model")
+        input_set = ai_preliminary_service._read(paths["current_set"], {})
+        if not input_set or ai_preliminary_service._stale_reasons(paths, input_set):
+            ai_preliminary_service._assemble(web, web.project_by_id(project_id))
+        step("rooms")
+        input_set = ai_preliminary_service._read(paths["current_set"], {})
+        scope = ai_preliminary_service._room_scope_state(paths, input_set)
+        if phase == "full":
+            # Rooms marked cooled or not on the quick-fix screen, unless this request chooses them itself.
+            from backend import quick_fix_service
+            rows = _rows(scope, {**quick_fix_service.cooled_choices(paths["root"]), **include})
+            if not any(row["include"] for row in rows):
+                raise ValueError("No room has an area yet. The AI could not resolve a room area from the drawings.")
+            ai_preliminary_service._confirm_room_scope(paths, {"reviewer": reviewer, "rows": rows,
+                                                                "candidate_fingerprint": scope.get("candidate_fingerprint", "")})
+        step("calculate")
+        ai_preliminary_service._calculate(web, web.project_by_id(project_id), scope=phase)
+
+    # The review whose results this calculation uses (the evidence step above may have run a new one).
+    review_run = ai_preliminary_service._read(paths["root"] / "skill_workflow_run.json", {}).get("run_id")
+    resolved = False
+    try:
+        try:
+            model_and_calculate()
+        except ValueError as error:
+            if not NEEDS_INPUTS.search(str(error)):
+                raise
+            step("inputs")
+            _resolve_inputs(web, project_id)
+            resolved = True
+            model_and_calculate()
+    except BaseException:
+        # The model was (re)assembled from the review's results before the calculation stopped: those rewritten
+        # files are still downstream of the review, so a failed calculation mustn't make it look out of date
+        # (Turramurra, 2026-11-18: "Missing required artifacts: hourly load model" after the rebuild).
+        try:
+            skill_workflow_service.take_in_downstream(web.project_by_id(project_id), review_run)
+        except BaseException:          # e.g. the job was cancelled meanwhile: the original error is what counts
+            logging.getLogger(__name__).debug("Could not record the review as taken in after a stopped calculation", exc_info=True)
+        raise
+    project = web.project_by_id(project_id)
+    project["updated_at"] = __import__("ai.ai_preliminary", fromlist=["now"]).now()
+    web.update_project(project)
+    # The files this calculation just rewrote come from the review's own results: the review is still current
+    # (only for the review run that was current when the calculation started).
+    skill_workflow_service.take_in_downstream(project, review_run)
+    report = ai_preliminary_service._read(paths["base_report"] if phase == "phase1_base_room" else paths["report"], {})
+    if phase1_note and phase == "phase1_base_room":
+        # Added to Phase 1's own note (e.g. why a fully internal room is 0 kW), not written over it.
+        report["phase1_automation_note"] = " ".join(filter(None, [phase1_note, str(report.get("phase1_automation_note") or "")]))
+        ai_preliminary_service._write(paths["base_report"], report)
+    peak = report.get("included_scope_peak") or {}
+    return {"phase": phase, "total_kw": peak.get("final_design_total_kw", peak.get("design_total_kw")),
+            "inputs_resolved": resolved, "excluded_rooms": report.get("excluded_spaces", [])}
+
+
 def start(web, project, data):
     include = _include_map(data)
     reviewer = " ".join(str(data.get("reviewer") or "").split())[:80] or "Operator"
     phase = data.get("phase", "full")
     if phase not in {"phase1_base_room", "full"}:
         raise ValueError("Calculation phase must be phase1_base_room or full.")
-
-    def work(web, project_id, step):
-        from backend import ai_preliminary_service, job_service, skill_workflow_service
-        project = web.project_by_id(project_id)
-        paths = ai_preliminary_service._paths(project)
-        step("answers")
-        if job_service.job_setup(project).get("above"):
-            job_service.apply_roof_answer(web, project)
-
-        phase1_note = ""
-        if phase == "phase1_base_room":
-            step("evidence")
-            readiness = phase1_readiness(web, project)
-            if not readiness["ready"]:
-                raise ValueError(" ".join(readiness["reasons"]))
-            if readiness["exceptions"]:
-                phase1_note = "Unresolved or excluded rooms: " + ", ".join(readiness["exceptions"]) + "."
-
-        if phase == "full":
-            from backend import equipment_catalogue_service
-            proposal = ai_preliminary_service._proposal_for_resolution(paths, equipment=False)
-            names = [room["label"] for room in proposal.get("rooms", []) if room.get("label")]
-            coverage = equipment_catalogue_service.assess_for_calculation(project, names)
-
-        def model_and_calculate():
-            step("model")
-            input_set = ai_preliminary_service._read(paths["current_set"], {})
-            if not input_set or ai_preliminary_service._stale_reasons(paths, input_set):
-                ai_preliminary_service._assemble(web, web.project_by_id(project_id))
-            step("rooms")
-            input_set = ai_preliminary_service._read(paths["current_set"], {})
-            scope = ai_preliminary_service._room_scope_state(paths, input_set)
-            if phase == "full":
-                # Rooms marked cooled or not on the quick-fix screen, unless this request chooses them itself.
-                from backend import quick_fix_service
-                rows = _rows(scope, {**quick_fix_service.cooled_choices(paths["root"]), **include})
-                if not any(row["include"] for row in rows):
-                    raise ValueError("No room has an area yet. The AI could not resolve a room area from the drawings.")
-                ai_preliminary_service._confirm_room_scope(paths, {"reviewer": reviewer, "rows": rows,
-                                                                    "candidate_fingerprint": scope.get("candidate_fingerprint", "")})
-            step("calculate")
-            ai_preliminary_service._calculate(web, web.project_by_id(project_id), scope=phase)
-
-        # The review whose results this calculation uses (the evidence step above may have run a new one).
-        review_run = ai_preliminary_service._read(paths["root"] / "skill_workflow_run.json", {}).get("run_id")
-        resolved = False
-        try:
-            try:
-                model_and_calculate()
-            except ValueError as error:
-                if not NEEDS_INPUTS.search(str(error)):
-                    raise
-                step("inputs")
-                _resolve_inputs(web, project_id)
-                resolved = True
-                model_and_calculate()
-        except BaseException:
-            # The model was (re)assembled from the review's results before the calculation stopped: those rewritten
-            # files are still downstream of the review, so a failed calculation mustn't make it look out of date
-            # (Turramurra, 2026-11-18: "Missing required artifacts: hourly load model" after the rebuild).
-            try:
-                skill_workflow_service.take_in_downstream(web.project_by_id(project_id), review_run)
-            except BaseException:          # e.g. the job was cancelled meanwhile: the original error is what counts
-                logging.getLogger(__name__).debug("Could not record the review as taken in after a stopped calculation", exc_info=True)
-            raise
-        project = web.project_by_id(project_id)
-        project["updated_at"] = __import__("ai.ai_preliminary", fromlist=["now"]).now()
-        web.update_project(project)
-        # The files this calculation just rewrote come from the review's own results: the review is still current
-        # (only for the review run that was current when the calculation started).
-        skill_workflow_service.take_in_downstream(project, review_run)
-        report = ai_preliminary_service._read(paths["base_report"] if phase == "phase1_base_room" else paths["report"], {})
-        if phase1_note and phase == "phase1_base_room":
-            # Added to Phase 1's own note (e.g. why a fully internal room is 0 kW), not written over it.
-            report["phase1_automation_note"] = " ".join(filter(None, [phase1_note, str(report.get("phase1_automation_note") or "")]))
-            ai_preliminary_service._write(paths["base_report"], report)
-        peak = report.get("included_scope_peak") or {}
-        return {"phase": phase, "total_kw": peak.get("final_design_total_kw", peak.get("design_total_kw")),
-                "inputs_resolved": resolved, "excluded_rooms": report.get("excluded_spaces", [])}
 
     with _JOB.mutation_lock(project):
         if phase == "phase1_base_room" and _JOB.status(project).get("status") not in {"running", "queued", "stopping"}:
@@ -371,5 +376,6 @@ def start(web, project, data):
             if base.get("status") not in {None, "", "not_calculated", "blocked"} and not model.get("phase1_base_room_load_report_stale"):
                 from backend.job_runner import recovery
                 return {**_JOB.status(project), "status": "done", "phase": phase, "deduplicated": True, "recovery": recovery("done")}
-        return _JOB.start(web, project, {"requested_by": reviewer, "phase": phase}, work,
+        fields = {"requested_by": reviewer, "phase": phase, "include": include, "reviewer": reviewer}
+        return _JOB.start(web, project, fields, lambda web, project_id, step: run_job(web, project_id, step, fields, project=project),
                           action=data.get("action", "start"), expected_run_id=data.get("expected_run_id"))
