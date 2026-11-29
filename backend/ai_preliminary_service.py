@@ -2766,6 +2766,16 @@ def _phase2_room_inputs(input_set):
 
 
 _REQUEST_MEMO = contextvars.ContextVar("ai_preliminary_request_memo", default=None)
+_STATUS_POLL = contextvars.ContextVar("ai_preliminary_status_poll", default=False)
+
+
+@contextmanager
+def status_poll():
+    token = _STATUS_POLL.set(True)
+    try:
+        yield
+    finally:
+        _STATUS_POLL.reset(token)
 
 
 @contextmanager
@@ -2817,7 +2827,7 @@ def _view_inputs_key(web, project) -> str:
     return hashlib.sha256(json.dumps(payload, sort_keys=True).encode("utf-8")).hexdigest()
 
 
-def _checked_workspace_view(web, project, response_view, check_freshness):
+def _checked_workspace_view(web, project, response_view, check_freshness, while_running="build"):
     if response_view == "workspace" and check_freshness is True:
         from backend import job_files
         root = _paths(project)["root"]
@@ -2827,10 +2837,15 @@ def _checked_workspace_view(web, project, response_view, check_freshness):
             saved = None
         if (isinstance(saved, dict) and saved.get("version") == 1
                 and saved.get("rules") == MODEL_RULES_VERSION
-                and saved.get("signature") == [list(row) for row in job_files.signature(root)]
                 and saved.get("inputs") == _view_inputs_key(web, project)
                 and isinstance(saved.get("view"), dict)):
-            return saved["view"]
+            from backend import job_runner
+            if job_runner.folder_busy(root):
+                if while_running == "saved":
+                    return {**saved["view"], "view_updating": True}
+                return _response(web, project, response_view, check_freshness)
+            if saved.get("signature") == [list(row) for row in job_files.signature(root)]:
+                return saved["view"]
     return _response(web, project, response_view, check_freshness)
 
 
@@ -2859,13 +2874,15 @@ def save_workspace_view(web, project) -> bool:
     return True
 
 
-def get(web, project, response_view="full", check_freshness=None):
+def get(web, project, response_view="full", check_freshness=None, while_running="build"):
+    if while_running == "build" and _STATUS_POLL.get():
+        while_running = "saved"
     memo = _REQUEST_MEMO.get()
     if memo is None:
-        return _checked_workspace_view(web, project, response_view, check_freshness)
-    key = (str(project.get("review_dir") or project.get("id")), response_view, check_freshness)
+        return _checked_workspace_view(web, project, response_view, check_freshness, while_running)
+    key = (str(project.get("review_dir") or project.get("id")), response_view, check_freshness, while_running)
     if key not in memo:
-        memo[key] = _packed(_checked_workspace_view(web, project, response_view, check_freshness))
+        memo[key] = _packed(_checked_workspace_view(web, project, response_view, check_freshness, while_running))
     return _unpacked(memo[key])
 
 

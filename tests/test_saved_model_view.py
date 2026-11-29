@@ -7,7 +7,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from backend import ai_preliminary_service as service, job_files
+from backend import ai_preliminary_service as service, job_files, job_plan_service, job_runner, job_service
 from backend.job_runner import BackgroundJob
 
 
@@ -123,6 +123,83 @@ class SavedModelViewTests(unittest.TestCase):
             self.assertEqual(service.get(FakeWeb, self.project, "workspace", check_freshness=True),
                              {"rebuilt": True})
         build.assert_called_once()
+
+    def test_status_returns_the_saved_view_marked_updating_while_another_process_runs_a_job(self):
+        project = {**self.project, "reasoning_packet": "confirmed"}
+        self.assertTrue(service.save_workspace_view(FakeWeb, project))
+        saved = self.cache()["view"]
+        (self.root / "calculation_job.json").write_text(
+            json.dumps({"status": "running", "worker_pid": os.getpid() + 1}), encoding="utf-8")
+        with patch.object(job_runner, "_process_alive", return_value=True), \
+                patch.object(service, "_response", side_effect=AssertionError("view rebuilt")):
+            self.assertEqual(service.get(FakeWeb, project, "workspace", check_freshness=True,
+                                         while_running="saved"), {**saved, "view_updating": True})
+            with service.status_poll():
+                self.assertIn("rooms", job_service.status(FakeWeb, project))
+
+    def test_a_report_built_while_a_job_runs_uses_a_fresh_view(self):
+        project = {**self.project, "reasoning_packet": "confirmed"}
+        (self.root / "calculation_job.json").write_text(
+            json.dumps({"status": "running", "worker_pid": os.getpid() + 1}), encoding="utf-8")
+        with patch.object(job_runner, "_process_alive", return_value=True):
+            self.assertTrue(service.save_workspace_view(FakeWeb, project))
+        with patch.object(job_runner, "_process_alive", return_value=True), \
+                patch.object(service, "_response", return_value={"room_scope": {}}) as build:
+            job_plan_service.get(FakeWeb, project)
+        build.assert_called_once_with(FakeWeb, project, "workspace", True)
+
+    def test_the_status_poll_returns_the_saved_view_while_a_job_runs(self):
+        project = {**self.project, "reasoning_packet": "confirmed"}
+        self.assertTrue(service.save_workspace_view(FakeWeb, project))
+        saved = self.cache()["view"]
+        (self.root / "calculation_job.json").write_text(
+            json.dumps({"status": "running", "worker_pid": os.getpid() + 1}), encoding="utf-8")
+        with patch.object(job_runner, "_process_alive", return_value=True), \
+                patch.object(service, "_response", side_effect=AssertionError("view rebuilt")) as build:
+            with service.status_poll():
+                view = service.get(FakeWeb, project, "workspace", check_freshness=True)
+        self.assertEqual(view, {**saved, "view_updating": True})
+        build.assert_not_called()
+
+    def test_actions_still_build_the_view_while_a_job_runs(self):
+        self.assertTrue(service.save_workspace_view(FakeWeb, self.project))
+        (self.root / "calculation_job.json").write_text(
+            json.dumps({"status": "running", "worker_pid": os.getpid() + 1}), encoding="utf-8")
+        with patch.object(job_runner, "_process_alive", return_value=True), \
+                patch.object(service, "_response", return_value={"rebuilt": True}) as build:
+            self.assertEqual(service.get(FakeWeb, self.project, "workspace", check_freshness=True),
+                             {"rebuilt": True})
+        build.assert_called_once_with(FakeWeb, self.project, "workspace", True)
+
+    def test_no_saved_view_while_a_job_runs_builds_as_before(self):
+        (self.root / "calculation_job.json").write_text(
+            json.dumps({"status": "running", "worker_pid": os.getpid() + 1}), encoding="utf-8")
+        with patch.object(job_runner, "_process_alive", return_value=True), \
+                patch.object(service, "_response", return_value={"rebuilt": True}) as build:
+            self.assertEqual(service.get(FakeWeb, self.project, "workspace", check_freshness=True,
+                                         while_running="saved"), {"rebuilt": True})
+        build.assert_called_once_with(FakeWeb, self.project, "workspace", True)
+
+    def test_a_worker_step_change_refreshes_the_saved_view_at_most_every_30_s(self):
+        job = BackgroundJob("fixture_job.json", [(key, key) for key in ("one", "two", "three", "four")],
+                            "fixture", "Interrupted")
+        clock = [0]
+        refreshes = []
+
+        def work(_web, _project_id, step):
+            for second, key in ((10, "two"), (20, "three"), (41, "four"), (42, "four")):
+                clock[0] = second
+                step(key)
+                refreshes.append((warm.call_count, save.call_count))
+            return {}
+
+        with patch.dict(os.environ, {"ARCHIE_JOB_WORKER": "1"}), \
+                patch.object(job_runner.time, "monotonic", side_effect=lambda: clock[0]), \
+                patch("backend.fingerprint_cache.warm", return_value=0) as warm, \
+                patch.object(service, "save_workspace_view", return_value=True) as save:
+            record = job._create(self.project, {})
+            job._run(FakeWeb, self.project, record["job_id"], {}, work)
+        self.assertEqual(refreshes, [(1, 1), (1, 1), (2, 2), (2, 2)])
 
 
 if __name__ == "__main__":

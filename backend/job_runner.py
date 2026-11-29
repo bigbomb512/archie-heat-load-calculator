@@ -124,6 +124,19 @@ def _process_alive(pid):
     return True
 
 
+def folder_busy(root: Path) -> bool:
+    """A job in this folder is still running in another process."""
+    root = Path(root)
+    for path in (*root.glob("*_job.json"), root / "skill_workflow_control.json"):
+        job = read_json(path)
+        if job.get("status") not in {"queued", "running", "stopping"}:
+            continue
+        if any(pid != os.getpid() and _process_alive(pid)
+               for pid in (job.get("pid"), job.get("worker_pid"))):
+            return True
+    return False
+
+
 class BackgroundJob:
     """One job file per project; at most one run per folder across local server processes."""
 
@@ -284,6 +297,7 @@ class BackgroundJob:
                 yield
 
         timing, current = {}, [self.steps[0][0], started]  # seconds per finished step, in run order
+        last_view_refresh = None
 
         def close_step():
             key, since = current
@@ -291,12 +305,24 @@ class BackgroundJob:
                 timing[key] = round(timing.get(key, 0) + time.monotonic() - since, 1)
 
         def step(key, label=None):
+            nonlocal last_view_refresh
             with guard():
+                changed = key != current[0]
                 close_step()
                 current[:] = [key, time.monotonic()]
                 job = read_json(path)
                 job.update(step=key, step_label=label or self.labels[key], timing=dict(timing))
                 _write_json(path, job)
+            if changed and os.environ.get("ARCHIE_JOB_WORKER") == "1":
+                refreshed_at = time.monotonic()
+                if last_view_refresh is None or refreshed_at - last_view_refresh >= 30:
+                    last_view_refresh = refreshed_at
+                    try:
+                        from backend import ai_preliminary_service, fingerprint_cache
+                        fingerprint_cache.warm(Path(project["review_dir"]))
+                        ai_preliminary_service.save_workspace_view(web, project)
+                    except Exception:
+                        traceback.print_exc()
 
         _context.check, _context.guard = check, guard
         outcome = {}
