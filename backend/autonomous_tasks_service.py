@@ -3748,6 +3748,15 @@ def _apply_p0_room_names(web, project, root, record, validated, *, defer=False):
     walls, areas, segments = _p0_walls_areas(root, packet["page"], context, packet["calibration"],
                                              packet.get("wall_style_ids", []), packet.get("raster_mode", False))
     names, splits = validated["names"], validated["splits"]
+    # The areas are found again here, and the names already saved for the plan steer how walls are found; answers
+    # applied earlier in the same round can change them. Then the reply's numbers no longer point at the areas the
+    # question showed: an all-luna Mosman run (2026-11-30) asked about 31 areas, found fewer here, and the whole
+    # drawing-questions job crashed. The reply is refused instead, like any reply that doesn't fit the plan.
+    shown = packet.get("area_count")
+    used = [index for index in names] + [split["area_index"] for split in splits]
+    if (isinstance(shown, int) and shown != len(areas)) or any(not 0 <= int(index) < len(areas) for index in used):
+        raise ValueError(f"The plan's enclosed areas changed after the question was asked ({shown} then, {len(areas)} "
+                         "now); the question needs asking again.")
     from backend import house_windows_service
     if house_windows_service.is_dwelling(root):
         names, numbered_bedrooms = _number_repeated_house_bedrooms(
