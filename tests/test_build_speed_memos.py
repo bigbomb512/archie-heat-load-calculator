@@ -66,6 +66,13 @@ class GeometryMemoTests(unittest.TestCase):
                     geometry.current_records(paths)
                     self.assertEqual(build.call_count, count, name)
 
+    def test_paths_without_an_ai_input_entry_still_work(self):
+        with TemporaryDirectory() as folder:
+            root, _paths = self.job(folder)
+            with patch.object(geometry, "_current_records", return_value=[]) as build:
+                geometry.current_records({"root": root, "artifact": root / "reviewer_room_geometry.json"})
+                self.assertEqual(build.call_count, 1)
+
     def test_a_trace_list_passed_in_is_never_taken_from_the_memo(self):
         with TemporaryDirectory() as folder:
             _root, paths = self.job(folder)

@@ -111,9 +111,11 @@ _CURRENT_RECORDS_LOCK = threading.Lock()
 # Turramurra and a shop, 2026-11-30); the source PDF is stamped separately. Their memos are keyed on these alone, so
 # the other files an Assemble saves along the way (internal gains, airflow, value resolution ...) don't throw the
 # traces away. A file these start reading must be added here.
+# page_inventory.json: whether the job is a house can be read from it (house_windows_service.is_dwelling's fallback),
+# and the outline checks that run on these records depend on that.
 GEOMETRY_READ_FILES = ("ai_input.json", "ai_named_rooms.json", "ai_preliminary_run.json", "building_evidence.json",
-                       "geometry_resolution.json", "reviewer_room_geometry.json", "room_use_resolution.json",
-                       "vector_geometry.json")
+                       "geometry_resolution.json", "page_inventory.json", "reviewer_room_geometry.json",
+                       "room_use_resolution.json", "vector_geometry.json")
 
 
 def _geometry_inputs_stamp(paths):
@@ -126,7 +128,8 @@ def _geometry_inputs_stamp(paths):
             stamps.append((name, stat.st_mtime_ns, stat.st_size, stat.st_ino))
         except OSError:
             stamps.append((name, None))
-    source = str(_read(paths["ai_input"], {}).get("source_pdf", ""))
+    ai_input = paths.get("ai_input") or root / "ai_input.json"
+    source = str(_read(ai_input, {}).get("source_pdf", ""))
     try:
         stat = Path(source).stat() if source else None
         stamps.append(("source_pdf", source, stat.st_mtime_ns, stat.st_size, stat.st_ino) if stat else ("source_pdf", source))
