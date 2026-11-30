@@ -783,13 +783,23 @@ def _p0_plan_names(root, page_number):
             # The saved inference can predate a better text-layer reading. In
             # particular, letter-spaced labels on house plans (BEDROOM 2,
             # ENSUITE, WIR) were omitted while their walls were already found.
-            from ai import room_inference
-            spatial = next((row for row in _read(Path(root) / "spatial_ocr.json", {}).get("pages", [])
-                            if row.get("page") == page_number), {})
-            names.update(label for label, _area in room_inference._spatial_label_items(spatial))
+            names.update(_spatial_plan_names(root, page_number))
     except PACKET_ERRORS:
         return set()
     return {str(name) for name in names if str(name).strip()}
+
+
+def _spatial_plan_names(root, page_number):
+    """The room labels in one page's text layer, worked out once while spatial_ocr.json is unchanged.
+
+    A round of drawing questions asks for each plan's names about 30 times; parsing the page's text items each time
+    took 5 s of every round on Mosman (2026-11-30)."""
+    def compute():
+        from ai import room_inference
+        spatial = next((row for row in _read(Path(root) / "spatial_ocr.json", {}).get("pages", [])
+                        if row.get("page") == page_number), {})
+        return sorted({label for label, _area in room_inference._spatial_label_items(spatial)})
+    return _memo_by_files("spatial_plan_names", root, ("spatial_ocr.json",), compute, page_number)
 
 
 def _p0_label_points(root, page_number, context):

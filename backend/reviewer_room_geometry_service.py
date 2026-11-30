@@ -103,7 +103,58 @@ def _vector_page_fingerprints(paths):
     return _vector_page_index(paths)[0]
 
 
+_CURRENT_RECORDS_MEMO = OrderedDict()
+_CURRENT_RECORDS_LOCK = threading.Lock()
+
+
+# Every file current_records and _build_artifact_input read, found by tracing their file reads on three jobs (a house,
+# Turramurra and a shop, 2026-11-30); the source PDF is stamped separately. Their memos are keyed on these alone, so
+# the other files an Assemble saves along the way (internal gains, airflow, value resolution ...) don't throw the
+# traces away. A file these start reading must be added here.
+GEOMETRY_READ_FILES = ("ai_input.json", "ai_named_rooms.json", "ai_preliminary_run.json", "building_evidence.json",
+                       "geometry_resolution.json", "reviewer_room_geometry.json", "room_use_resolution.json",
+                       "vector_geometry.json")
+
+
+def _geometry_inputs_stamp(paths):
+    """Size, modification time and inode of GEOMETRY_READ_FILES and of the source PDF."""
+    root = Path(paths["root"])
+    stamps = []
+    for name in GEOMETRY_READ_FILES:
+        try:
+            stat = (root / name).stat()
+            stamps.append((name, stat.st_mtime_ns, stat.st_size, stat.st_ino))
+        except OSError:
+            stamps.append((name, None))
+    source = str(_read(paths["ai_input"], {}).get("source_pdf", ""))
+    try:
+        stat = Path(source).stat() if source else None
+        stamps.append(("source_pdf", source, stat.st_mtime_ns, stat.st_size, stat.st_ino) if stat else ("source_pdf", source))
+    except OSError:
+        stamps.append(("source_pdf", source, None))
+    return tuple(stamps)
+
+
 def current_records(paths, artifact=None):
+    """The active traces with their current rooms. Without an artifact passed in, worked out once while the job folder's
+    GEOMETRY_READ_FILES and the PDF are unchanged: a round of drawing questions asked for them ten times (5 s on
+    Mosman, 2026-11-30). Callers get their own copy."""
+    if isinstance(artifact, dict):
+        return _current_records(paths, artifact)
+    key = (str(Path(paths["root"]).resolve()), _geometry_inputs_stamp(paths))
+    with _CURRENT_RECORDS_LOCK:
+        if key in _CURRENT_RECORDS_MEMO:
+            _CURRENT_RECORDS_MEMO.move_to_end(key)
+            return deepcopy(_CURRENT_RECORDS_MEMO[key])
+    value = _current_records(paths, None)
+    with _CURRENT_RECORDS_LOCK:
+        _CURRENT_RECORDS_MEMO[key] = value
+        while len(_CURRENT_RECORDS_MEMO) > 16:
+            _CURRENT_RECORDS_MEMO.popitem(last=False)
+    return deepcopy(value)
+
+
+def _current_records(paths, artifact=None):
     artifact = artifact if isinstance(artifact, dict) else _read(paths["artifact"], reviewer_room_geometry.empty_artifact())
     checked = reviewer_room_geometry.validate_artifact(artifact)
     active = reviewer_room_geometry.active_records(checked, _source_pdf_fingerprint(paths), [],
@@ -261,14 +312,12 @@ def current_artifact_input(root):
     """The current traces and their source fingerprints, worked out once per set of saved job files.
 
     Building it re-reads and fingerprints the vector geometry (about a second on a 38-page set), and the job
-    status, job plan and calculation each ask for it. The cached value is reused only while every JSON file in
-    the job folder and the source PDF are unchanged; callers always get their own copy.
+    status, job plan and calculation each ask for it. The cached value is reused only while the files it reads
+    (GEOMETRY_READ_FILES) and the source PDF are unchanged; callers always get their own copy.
     """
-    from backend import job_files
     paths = _paths({"review_dir": str(root)})
-    source_pdf = str(_read(paths["ai_input"], {}).get("source_pdf") or "")
     key = str(Path(root).resolve())
-    signature = job_files.signature(root, [source_pdf])
+    signature = _geometry_inputs_stamp(paths)
     with _ARTIFACT_INPUT_MEMO_LOCK:
         hit = _ARTIFACT_INPUT_MEMO.get(key)
         if hit and hit[0] == signature:
