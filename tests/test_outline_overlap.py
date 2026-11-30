@@ -119,7 +119,9 @@ class OverlapRuleTests(unittest.TestCase):
 
 class LeftOutOfTheLoadTests(unittest.TestCase):
     def records(self, rows, house):
-        paths = {"root": "/x", "artifact": "/x/a.json"}
+        # A separate job root per case: with the geometry memo (#57) one root's result would be reused.
+        root = f"/x-{'house' if house else 'other'}"
+        paths = {"root": root, "artifact": f"{root}/a.json"}
         with patch.object(reviewer_room_geometry_service, "_read", return_value={"records": rows}), \
                 patch.object(reviewer_room_geometry_service.reviewer_room_geometry, "validate_artifact", side_effect=lambda value: value), \
                 patch.object(reviewer_room_geometry_service.reviewer_room_geometry, "active_records", side_effect=lambda value, *_a, **_k: value["records"]), \
