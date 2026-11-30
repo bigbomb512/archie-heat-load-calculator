@@ -403,22 +403,70 @@ def active_records(artifact, source_pdf_fingerprint, vector_pages, page_fingerpr
     return rows
 
 
-# Overlapping AI outlines (user decision 2026-11-30, from repeated runs on the Mosman house: a fast model's outlines
-# overlapped other rooms in 54-74 % of cases, e.g. a 249 m² "Office" that alone gave 9.4 kW). Rooms on one plan don't
-# overlap, so an AI outline that does is left out of the load and the room is asked to be checked:
-# - it contains CONTAINS_ROOMS_LIMIT or more other rooms (each at least CONTAINED_SHARE inside it), or
-# - after those containers are set aside, more than OVERLAP_SHARE_LIMIT of it lies over other rooms.
-# Parts of one room are not "other rooms". A reviewer's own outline is never flagged, but counts as a neighbour.
+# AI room outlines that can't be right are left out of the load, and the engineer is asked to check them (user decisions
+# 2026-11-30, from repeated runs on the Mosman house: one run's 249 m² "Office" alone gave 9.4 kW, another's ground floor
+# held 1,330 m² of "rooms" on a ~170 m² floor). A reviewer's own outline is never left out. In order:
+# 1. Too big for its room type, in a house (HOUSE_ROOM_LIMITS_M2; a name with several uses, "Living / Dining / Kitchen",
+#    gets the sum of their limits). Checked against seven jobs: every oversized AI outline in the two worst runs, and no
+#    hand-corrected Turramurra room, is over.
+# 2. With those set aside: takes in CONTAINS_ROOMS_LIMIT or more other rooms (each at least CONTAINED_SHARE inside it).
+# 3. With those set aside too: two rooms overlapping by more than OVERLAP_SHARE_LIMIT of the smaller one. Of a pair of
+#    similar size (one space read twice: "Toilet" and "Powder room") the bigger outline is left out; a much smaller one
+#    (under SUB_AREA_RATIO of the bigger: a "Bar" in a kitchen, a "Dining" nook in a living room) is a part of that room
+#    and is the one left out. The AI one is left out when the other is a reviewer's.
+# Parts of one room are not "other rooms". A building outline was tried as a reference and rejected: on Turramurra it
+# left 11 hand-corrected rooms mostly "outside" it.
 OVERLAP_SHARE_LIMIT = 0.3
 CONTAINED_SHARE = 0.8
 CONTAINS_ROOMS_LIMIT = 2
+SUB_AREA_RATIO = 0.25
 AI_DECLARATION_SOURCES = frozenset({"ai_determined", "ai_fallback"})
+HOUSE_ROOM_LIMITS_M2 = (
+    (r"\b(?:bed(?:room)?|master)\b|^bed", 40.0),
+    (r"\b(?:ens(?:uite)?|bath(?:room)?|wc|toilet|powder|pdr|laundry|l'?dry|shower)\b", 20.0),
+    (r"\b(?:wir|walk[- ]in robe|robe)\b", 30.0),
+    (r"\b(?:pantry|pty)\b", 25.0),
+    (r"\b(?:store|storage|cellar)\b", 50.0),
+    (r"\b(?:kitchen|scullery)\b", 40.0),
+    (r"\bdining\b", 50.0),
+    (r"\b(?:living|family|lounge|media|rumpus|theatre|gym|sitting|games)\b", 80.0),
+    (r"\b(?:entry|corridor|hall(?:way)?|foyer|stairs?|staircase|lobby|landing)\b", 40.0),
+    (r"\b(?:office|study)\b", 30.0),
+    (r"\b(?:balcony|terrace|deck|courtyard)\b", 50.0),
+    (r"\b(?:garage|carport)\b", 80.0),
+)
+OTHER_HOUSE_ROOM_LIMIT_M2 = 120.0
+# An open-plan room named for several uses ("Living / Dining / Kitchen") may be as big as those rooms together.
+OPEN_PLAN_LIMITS_M2 = {"living": 80.0, "family": 80.0, "lounge": 80.0, "dining": 50.0, "kitchen": 40.0}
 
 
-def overlapping_outlines(records):
-    """{trace_id: {"reason", "share", "contains", "page", "room_id", "room_label"}} for the AI outlines to leave out."""
+def house_room_limit_m2(label):
+    """The largest plausible floor area of a house room with this name."""
+    import re
+    text = " ".join(str(label or "").lower().replace("/", " ").replace("&", " ").split())
+    uses = {word for word in OPEN_PLAN_LIMITS_M2 if re.search(rf"\b{word}\b", text)}
+    if len(uses) >= 2:
+        return sum(OPEN_PLAN_LIMITS_M2[word] for word in uses)
+    for pattern, limit in HOUSE_ROOM_LIMITS_M2:
+        if re.search(pattern, text):
+            return limit
+    return OTHER_HOUSE_ROOM_LIMIT_M2
+
+
+def outline_area_m2(row, shape=None):
+    """The outline's floor area from its own calibration, or None when it has no scale."""
+    scale = (row.get("calibration") or {}).get("mm_per_px")
+    if isinstance(scale, bool) or not isinstance(scale, (int, float)) or not math.isfinite(scale) or scale <= 0:
+        return None
+    if shape is None:
+        from shapely.geometry import Polygon
+        shape = Polygon([tuple(point) for point in row.get("points_image_px") or []]).buffer(0)
+    return shape.area * (scale / 1000.0) ** 2
+
+
+def outlines_to_leave_out(records, house=False):
+    """{trace_id: {"reason": "too_big" | "contains" | "overlaps", ...}} for the AI outlines to leave out of the load."""
     from shapely.geometry import Polygon
-    from shapely.ops import unary_union
     flagged = {}
     by_page = {}
     for row in records or []:
@@ -430,39 +478,64 @@ def overlapping_outlines(records):
                 continue
             if not shape.is_empty and shape.area > 0:
                 by_page.setdefault(row["page"], []).append((row, shape))
+
+    def is_ai(row):
+        return row.get("declaration_source") in AI_DECLARATION_SOURCES
+
+    def room_of(row):
+        return str(row.get("room_id") or row.get("trace_id"))
+
     for page, rows in by_page.items():
-        def room_of(row):
-            return str(row.get("room_id") or row.get("trace_id"))
+        if house:
+            for row, shape in rows:
+                area = outline_area_m2(row, shape)
+                limit = house_room_limit_m2(row.get("room_label"))
+                if is_ai(row) and area is not None and area > limit:
+                    flagged[row["trace_id"]] = {"reason": "too_big", "area_m2": round(area, 1), "limit_m2": limit}
+        rest = [(row, shape) for row, shape in rows if row["trace_id"] not in flagged]
         containers = set()
-        for row, shape in rows:
-            inside = {room_of(other) for other, other_shape in rows
+        for row, shape in rest:
+            inside = {room_of(other) for other, other_shape in rest
                       if room_of(other) != room_of(row)
                       and other_shape.intersection(shape).area >= CONTAINED_SHARE * other_shape.area}
             if len(inside) >= CONTAINS_ROOMS_LIMIT:
                 containers.add(row["trace_id"])
-                if row.get("declaration_source") in AI_DECLARATION_SOURCES:
-                    flagged[row["trace_id"]] = {"reason": "contains", "contains": len(inside), "share": None}
-        for row, shape in rows:
-            if row["trace_id"] in containers or row.get("declaration_source") not in AI_DECLARATION_SOURCES:
-                continue
-            neighbours = [other_shape for other, other_shape in rows
-                          if room_of(other) != room_of(row) and other["trace_id"] not in containers]
-            if not neighbours:
-                continue
-            share = shape.intersection(unary_union(neighbours)).area / shape.area
-            if share > OVERLAP_SHARE_LIMIT:
-                flagged[row["trace_id"]] = {"reason": "overlaps", "share": round(share, 3), "contains": 0}
+                if is_ai(row):
+                    flagged[row["trace_id"]] = {"reason": "contains", "contains": len(inside)}
+        rest = [(row, shape) for row, shape in rest if row["trace_id"] not in containers]
+        for index, (row, shape) in enumerate(rest):
+            for other, other_shape in rest[index + 1:]:
+                if room_of(other) == room_of(row):
+                    continue
+                smaller = min(shape.area, other_shape.area)
+                share = shape.intersection(other_shape).area / smaller
+                if share <= OVERLAP_SHARE_LIMIT:
+                    continue
+                bigger, small = ((row, other) if shape.area >= other_shape.area else (other, row))
+                part_of_bigger = smaller < SUB_AREA_RATIO * max(shape.area, other_shape.area)
+                first, second = (small, bigger) if part_of_bigger else (bigger, small)
+                loser = first if is_ai(first) else second if is_ai(second) else None
+                if loser is not None and loser["trace_id"] not in flagged:
+                    flagged[loser["trace_id"]] = {"reason": "overlaps", "share": round(share, 3),
+                                                  "with": (small if loser is bigger else bigger).get("room_label"),
+                                                  "part_of": loser is small}
         for row, _shape in rows:
             if row["trace_id"] in flagged:
                 flagged[row["trace_id"]].update(page=page, room_id=row.get("room_id"), room_label=row.get("room_label"))
     return flagged
 
 
-def overlap_sentence(conflict):
+def leave_out_sentence(conflict):
     """Plain words for why an outline was left out of the load."""
     label = conflict.get("room_label") or "this room"
+    where = f"The AI's outline of {label} on page {conflict.get('page')}"
+    if conflict.get("reason") == "too_big":
+        return (f"{where} measures {round(conflict.get('area_m2') or 0)} m², over the {round(conflict.get('limit_m2') or 0)} m² "
+                f"limit for a room named {label}, so it is left out of the load. Check the outline.")
     if conflict.get("reason") == "contains":
-        return (f"The AI's outline of {label} on page {conflict.get('page')} takes in {conflict.get('contains')} other rooms, "
-                "so it is left out of the load. Check the outline.")
-    return (f"The AI's outline of {label} on page {conflict.get('page')} lies {round((conflict.get('share') or 0) * 100)} % over "
-            "other rooms, so it is left out of the load. Check the outline.")
+        return f"{where} takes in {conflict.get('contains')} other rooms, so it is left out of the load. Check the outline."
+    if conflict.get("part_of"):
+        return (f"{where} lies inside {conflict.get('with') or 'another room'}, so it is taken as part of that room and "
+                "left out of the load. Check the outline.")
+    return (f"{where} overlaps {conflict.get('with') or 'another room'} by {round((conflict.get('share') or 0) * 100)} % "
+            "of the smaller room, so it is left out of the load. Check the outline.")

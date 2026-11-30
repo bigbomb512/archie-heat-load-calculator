@@ -110,10 +110,19 @@ def current_records(paths, artifact=None):
                                                    page_fingerprints=_vector_page_fingerprints(paths))
     rooms = _rooms(paths)
     resolved_rows = [resolved for row in active if (resolved := _trace_with_current_room(row, paths, rooms))]
-    # An AI outline lying over other rooms is left out of every calculation input (user decision 2026-11-30);
-    # outline_overlaps() lists them for the engineer.
-    flagged = reviewer_room_geometry.overlapping_outlines(resolved_rows)
+    # An AI outline too big for its room or lying over other rooms is left out of every calculation input (user
+    # decisions 2026-11-30); outline_overlaps() lists them for the engineer.
+    flagged = reviewer_room_geometry.outlines_to_leave_out(resolved_rows, house=_is_house(paths))
     return [row for row in resolved_rows if row.get("trace_id") not in flagged]
+
+
+def _is_house(paths):
+    """Whether the job is a house (the room size limits apply only there); False when it can't be told."""
+    try:
+        from backend import house_windows_service
+        return house_windows_service.is_dwelling(paths["root"])
+    except Exception:
+        return False
 
 
 def outline_overlaps(root):
@@ -124,8 +133,8 @@ def outline_overlaps(root):
                                                    page_fingerprints=_vector_page_fingerprints(paths))
     rooms = _rooms(paths)
     resolved_rows = [resolved for row in active if (resolved := _trace_with_current_room(row, paths, rooms))]
-    flagged = reviewer_room_geometry.overlapping_outlines(resolved_rows)
-    return [{**conflict, "trace_id": trace_id, "message": reviewer_room_geometry.overlap_sentence(conflict)}
+    flagged = reviewer_room_geometry.outlines_to_leave_out(resolved_rows, house=_is_house(paths))
+    return [{**conflict, "trace_id": trace_id, "message": reviewer_room_geometry.leave_out_sentence(conflict)}
             for trace_id, conflict in sorted(flagged.items(), key=lambda item: (item[1].get("page") or 0, str(item[1].get("room_label"))))]
 
 
