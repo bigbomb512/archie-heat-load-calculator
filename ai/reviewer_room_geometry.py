@@ -401,3 +401,68 @@ def active_records(artifact, source_pdf_fingerprint, vector_pages, page_fingerpr
         if trace_is_current(row, source_pdf_fingerprint, page_fingerprints.get(row.get("page"), missing)):
             rows.append(deepcopy(row))
     return rows
+
+
+# Overlapping AI outlines (user decision 2026-11-30, from repeated runs on the Mosman house: a fast model's outlines
+# overlapped other rooms in 54-74 % of cases, e.g. a 249 m² "Office" that alone gave 9.4 kW). Rooms on one plan don't
+# overlap, so an AI outline that does is left out of the load and the room is asked to be checked:
+# - it contains CONTAINS_ROOMS_LIMIT or more other rooms (each at least CONTAINED_SHARE inside it), or
+# - after those containers are set aside, more than OVERLAP_SHARE_LIMIT of it lies over other rooms.
+# Parts of one room are not "other rooms". A reviewer's own outline is never flagged, but counts as a neighbour.
+OVERLAP_SHARE_LIMIT = 0.3
+CONTAINED_SHARE = 0.8
+CONTAINS_ROOMS_LIMIT = 2
+AI_DECLARATION_SOURCES = frozenset({"ai_determined", "ai_fallback"})
+
+
+def overlapping_outlines(records):
+    """{trace_id: {"reason", "share", "contains", "page", "room_id", "room_label"}} for the AI outlines to leave out."""
+    from shapely.geometry import Polygon
+    from shapely.ops import unary_union
+    flagged = {}
+    by_page = {}
+    for row in records or []:
+        points = row.get("points_image_px") or []
+        if row.get("trace_id") and isinstance(row.get("page"), int) and len(points) >= 4:
+            try:
+                shape = Polygon([tuple(point) for point in points]).buffer(0)
+            except (TypeError, ValueError):
+                continue
+            if not shape.is_empty and shape.area > 0:
+                by_page.setdefault(row["page"], []).append((row, shape))
+    for page, rows in by_page.items():
+        def room_of(row):
+            return str(row.get("room_id") or row.get("trace_id"))
+        containers = set()
+        for row, shape in rows:
+            inside = {room_of(other) for other, other_shape in rows
+                      if room_of(other) != room_of(row)
+                      and other_shape.intersection(shape).area >= CONTAINED_SHARE * other_shape.area}
+            if len(inside) >= CONTAINS_ROOMS_LIMIT:
+                containers.add(row["trace_id"])
+                if row.get("declaration_source") in AI_DECLARATION_SOURCES:
+                    flagged[row["trace_id"]] = {"reason": "contains", "contains": len(inside), "share": None}
+        for row, shape in rows:
+            if row["trace_id"] in containers or row.get("declaration_source") not in AI_DECLARATION_SOURCES:
+                continue
+            neighbours = [other_shape for other, other_shape in rows
+                          if room_of(other) != room_of(row) and other["trace_id"] not in containers]
+            if not neighbours:
+                continue
+            share = shape.intersection(unary_union(neighbours)).area / shape.area
+            if share > OVERLAP_SHARE_LIMIT:
+                flagged[row["trace_id"]] = {"reason": "overlaps", "share": round(share, 3), "contains": 0}
+        for row, _shape in rows:
+            if row["trace_id"] in flagged:
+                flagged[row["trace_id"]].update(page=page, room_id=row.get("room_id"), room_label=row.get("room_label"))
+    return flagged
+
+
+def overlap_sentence(conflict):
+    """Plain words for why an outline was left out of the load."""
+    label = conflict.get("room_label") or "this room"
+    if conflict.get("reason") == "contains":
+        return (f"The AI's outline of {label} on page {conflict.get('page')} takes in {conflict.get('contains')} other rooms, "
+                "so it is left out of the load. Check the outline.")
+    return (f"The AI's outline of {label} on page {conflict.get('page')} lies {round((conflict.get('share') or 0) * 100)} % over "
+            "other rooms, so it is left out of the load. Check the outline.")
