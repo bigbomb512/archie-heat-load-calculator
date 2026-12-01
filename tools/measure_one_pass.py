@@ -49,10 +49,9 @@ def measure_page(root, page):
     if not wall_style_ids:
         return {"skipped": "no wall styles chosen"}
     wall_style_ids, _added = tasks._completed_wall_styles(root, page, context, calibration, wall_style_ids)
-    walls, _areas, segments = tasks._p0_walls_areas(root, page, context, calibration, wall_style_ids, False)
     mm_per_px = context.get("declared_mm_per_px") or calibration["mm_per_px"]
+    walls, segments = one_pass_outlines.page_walls(context["objects"], wall_style_ids, context["viewport"], mm_per_px)
     labels = tasks._p0_label_points(root, page, context)
-    segments = [tuple(getattr(line, "coords", line)) for line in segments]
     result = one_pass_outlines.trace_page(walls, context["viewport"], mm_per_px, labels, segments)
     area = lambda polygon: round(room_outline.area_m2(polygon, calibration["mm_per_px"]), 2)
     every = [area(room.polygon) for room in result.rooms] + [area(polygon) for polygon in result.unnamed] + \
