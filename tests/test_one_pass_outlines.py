@@ -8,6 +8,7 @@ from shapely import to_wkb
 from ai import one_pass_outlines as op
 from ai import room_outline as ro
 from tests.test_room_outline import MM_PER_PX, VIEWPORT, WALL, filled, two_room_plan
+from tests.test_room_outline import line as ro_line
 
 
 def walls_of(objects):
@@ -70,6 +71,16 @@ class OnePassTraceTests(unittest.TestCase):
         first, second = trace(open_plan(), labels), trace(open_plan(), list(reversed(labels)))
         self.assertEqual([(room.name, to_wkb(room.polygon)) for room in first.rooms],
                          [(room.name, to_wkb(room.polygon)) for room in second.rooms])
+
+    def test_walls_drawn_as_two_lines_in_an_unchosen_pen_still_enclose_the_room(self):
+        double = (0.3, 0.0, None)
+        outer = [(100, 100), (600, 100), (600, 500), (100, 500)]
+        inner = [(115, 115), (585, 115), (585, 485), (115, 485)]
+        objects = [ro_line(a, b, double) for ring in (outer, inner) for a, b in zip(ring, ring[1:] + ring[:1])]
+        walls, segments = op.page_walls(objects, [], VIEWPORT, MM_PER_PX)
+        result = op.trace_page(walls, VIEWPORT, MM_PER_PX, [("STUDY", (350, 300))], segments)
+        self.assertEqual([room.name for room in result.rooms], ["STUDY"])
+        self.assertAlmostEqual(ro.area_m2(result.rooms[0].polygon, MM_PER_PX), 17.4, delta=1.0)
 
     def test_no_walls_means_nothing_traced(self):
         result = op.trace_page(None, VIEWPORT, MM_PER_PX, [("BED 1", (350, 400))], [])

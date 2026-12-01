@@ -61,6 +61,25 @@ def _numbered(rooms):
     return result
 
 
+def page_walls(objects, wall_style_ids, viewport, mm_per_px):
+    """(walls, segments) for trace_page: the chosen wall pens plus walls found by their shape (two parallel faces a
+    wall's thickness apart), always. _p0_walls_areas adds the paired walls only when the pens enclose fewer areas than
+    the plan has names; on the Turramurra ground floor they enclose 15 areas for 15 names, but the main rooms (Media,
+    Entry, Study, Living, Dining, Sitting) sat 3-7 m from any of them; with paired walls 12 of 15 names are placed
+    (Gate 1, 2026-12-01). segments are the drawn straight lines an open-plan cut may follow, as _split_open_plan_areas
+    gathers them."""
+    from shapely.ops import unary_union
+    pens = room_outline.wall_geometry(objects, wall_style_ids or [], viewport, mm_per_px=mm_per_px)
+    paired = room_outline.paired_wall_geometry(objects, viewport, mm_per_px)
+    parts = [geometry for geometry in (pens, paired) if geometry is not None and not geometry.is_empty]
+    walls = unary_union(parts) if parts else None
+    segments = room_outline._straight_segments(objects, mm_per_px, room_outline.PAIRED_WALL_MIN_RUN_MM,
+                                               room_outline.hatch_styles(objects))
+    if walls is not None:
+        segments += [tuple(line.coords) for line in room_outline.wall_face_segments(walls, mm_per_px)]
+    return walls, segments
+
+
 def trace_page(walls, viewport, mm_per_px, labels, segments):
     """The page's rooms from its walls and printed room names.
 
