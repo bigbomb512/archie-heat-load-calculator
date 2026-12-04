@@ -87,5 +87,66 @@ class OnePassTraceTests(unittest.TestCase):
         self.assertEqual((result.rooms, result.unnamed, result.ambiguous, result.unplaced), ([], [], [], ["BED 1"]))
 
 
+def text_page(*rows):
+    """A spatial_ocr page from (text, x0, top, x1, bottom) rows; a letter-spaced name is several rows on one line."""
+    return {"standalone_text_items": [{"text": text, "bbox": [x0, top, x1, bottom]} for text, x0, top, x1, bottom in rows]}
+
+
+class PrintedLabelTests(unittest.TestCase):
+    """Room names read straight from the text layer with a fixed list of house room words, whichever model read the
+    page (Gate 1, 2026-12-01: the luna runs' page reading missed GYM, HOME THEATRE and WINE CELLAR on Mosman's lower
+    ground floor, all printed in its text layer)."""
+
+    def test_room_words_are_found_and_other_text_is_not(self):
+        labels, _markers = op.printed_labels(text_page(
+            ("GYM", 100, 100, 130, 110), ("HOME THEATRE", 300, 100, 380, 110), ("WINE CELLAR", 500, 100, 570, 110),
+            ("BEDROOM 5", 100, 300, 160, 310), ("L'DRY", 300, 300, 330, 310), ("LIVING 00", 500, 300, 560, 310),
+            ("SHOWER", 100, 500, 140, 510), ("CHILLED CELLAR STORAGE", 300, 500, 420, 510), ("W 06", 500, 500, 520, 510),
+            ("DINCEL WALL", 600, 500, 680, 510)))
+        self.assertEqual([name for name, _point in labels],
+                         ["Bedroom 5", "Gym", "Home Theatre", "Laundry", "Living", "Wine Cellar"])
+
+    def test_letter_spaced_names_are_rejoined(self):
+        labels, markers = op.printed_labels(text_page(
+            ("W", 100, 100, 108, 110), ("IR", 110, 100, 124, 110),
+            ("BE", 300, 100, 312, 110), ("D R", 314, 100, 330, 110), ("OOM 2", 332, 100, 360, 110),
+            ("L I", 500, 100, 512, 110), ("F T", 514, 100, 526, 110)))
+        self.assertEqual([name for name, _point in labels], ["Bedroom 2", "WIR"])
+        self.assertEqual([word for word, _point in markers], ["lift"])
+
+    def test_a_line_of_two_phrases_gives_both_at_their_own_places(self):
+        labels, markers = op.printed_labels(text_page(("STAIR HOME OFFICE", 100, 100, 270, 110)))
+        self.assertEqual([name for name, _point in labels], ["Home Office"])
+        self.assertEqual([word for word, _point in markers], ["stair"])
+        self.assertGreater(labels[0][1][0], markers[0][1][0])
+
+    def test_points_are_scaled_to_the_page_image(self):
+        labels, _markers = op.printed_labels(text_page(("STUDY", 100, 100, 140, 110)), scale=2.0)
+        self.assertEqual(labels, [("Study", (240.0, 210.0))])
+
+
+class SetAsideTests(unittest.TestCase):
+    """Unnamed areas that obviously aren't rooms are set aside instead of being asked about: Mosman's floors print
+    4-10 names but enclose 11-35 unnamed areas, mostly stairs, lift shafts, voids and cupboards."""
+
+    def test_an_area_holding_a_stair_or_lift_word_is_set_aside(self):
+        result = op.trace_page(walls_of(two_room_plan()), VIEWPORT, MM_PER_PX, [("BED 1", (350, 400))], [],
+                               markers=[("stair", (850, 400))])
+        self.assertEqual((result.unnamed, [reason for reason, _polygon in result.set_aside]), ([], ["stair"]))
+
+    def test_a_tiny_area_is_set_aside(self):
+        objects = two_room_plan()
+        # A 1.05 m square cupboard inside the left room.
+        objects += [filled([(300, 300), (435, 300), (435, 315), (300, 315)]), filled([(300, 420), (435, 420), (435, 435), (300, 435)]),
+                    filled([(300, 300), (315, 300), (315, 435), (300, 435)]), filled([(420, 300), (435, 300), (435, 435), (420, 435)])]
+        result = trace(objects, [("BED 1", (200, 600)), ("BATH", (850, 400))])
+        self.assertEqual([reason for reason, _polygon in result.set_aside], ["small"])
+        self.assertEqual(result.unnamed, [])
+
+    def test_an_unnamed_room_sized_area_is_still_asked_about(self):
+        result = trace(two_room_plan(), [("BED 1", (350, 400))])
+        self.assertEqual((len(result.unnamed), result.set_aside), (1, []))
+
+
 if __name__ == "__main__":
     unittest.main()
