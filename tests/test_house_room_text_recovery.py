@@ -53,6 +53,52 @@ class HouseRoomTextRecovery(unittest.TestCase):
         self.assertEqual(names, ['Bedroom 2', 'Bedroom 3'])
         self.assertEqual(missing, ['Bedroom 2', 'Bedroom 3'])
 
+    def printed(self, items, dwelling=True, ai_names=()):
+        """Patches for one house page whose text layer holds `items`; the AI's names are `ai_names`."""
+        from contextlib import ExitStack
+        spatial = {'pages': [{'page': 2, 'width': 1000, 'height': 1000, 'standalone_text_items': items}]}
+        stack = ExitStack()
+        stack.enter_context(patch.object(tasks, '_inferred_rooms_for_plan', return_value=[]))
+        stack.enter_context(patch.object(tasks, '_reading_room_names', return_value=list(ai_names)))
+        stack.enter_context(patch.object(tasks, '_read', return_value=spatial))
+        stack.enter_context(patch.object(tasks, '_memo_by_files', side_effect=lambda _n, _r, _f, compute, *_a: compute()))
+        stack.enter_context(patch('backend.house_windows_service.is_dwelling', return_value=dwelling))
+        return stack
+
+    GYM_THEATRE = [{'text': 'GYM', 'bbox': [100, 100, 130, 110]},
+                   {'text': 'HOME', 'bbox': [300, 100, 330, 110]}, {'text': 'THEATRE', 'bbox': [332, 100, 380, 110]}]
+
+    def test_printed_names_reach_a_house_plan(self):
+        # Mosman's lower ground floor, 2026-12-01: the luna page reading listed neither name.
+        with self.printed(self.GYM_THEATRE):
+            names = tasks._p0_plan_names(Path('/tmp/example'), 2)
+            labels = tasks._p0_label_points(Path('/tmp/example'), 2, {'image_scale': 2.0})
+        self.assertTrue({'Gym', 'Home Theatre'} <= names)
+        self.assertEqual(sorted(labels), [('Gym', (230.0, 210.0)), ('Home Theatre', (680.0, 210.0))])
+
+    def test_a_name_already_placed_on_the_line_keeps_its_spelling(self):
+        # "ENS" listed as "Ens" stays one label: a second name on the same line would split the room in two.
+        with self.printed([{'text': 'ENS', 'bbox': [100, 100, 124, 110]}], ai_names=['Ens']):
+            names = tasks._p0_plan_names(Path('/tmp/example'), 2)
+            labels = tasks._p0_label_points(Path('/tmp/example'), 2, {'image_scale': 1.0})
+        self.assertEqual(labels, [('Ens', (112.0, 105.0))])
+        self.assertNotIn('Ensuite', names)
+
+    def test_a_printed_spelling_the_names_dont_match_is_added_at_its_place(self):
+        with self.printed([{'text': "L'DRY", 'bbox': [100, 100, 130, 110]}]):
+            labels = tasks._p0_label_points(Path('/tmp/example'), 2, {'image_scale': 1.0})
+        self.assertEqual(labels, [('Laundry', (115.0, 105.0))])
+
+    def test_a_shop_plan_gets_no_printed_names(self):
+        with self.printed(self.GYM_THEATRE, dwelling=False):
+            self.assertEqual(tasks._p0_plan_names(Path('/tmp/example'), 2), set())
+            self.assertEqual(tasks._p0_label_points(Path('/tmp/example'), 2, {'image_scale': 1.0}), [])
+
+    def test_a_page_without_text_adds_nothing(self):
+        with self.printed([], ai_names=['Study']):
+            self.assertEqual(tasks._p0_plan_names(Path('/tmp/example'), 2), {'Study'})
+            self.assertEqual(tasks._p0_label_points(Path('/tmp/example'), 2, {'image_scale': 1.0}), [])
+
 
 if __name__ == '__main__':
     unittest.main()

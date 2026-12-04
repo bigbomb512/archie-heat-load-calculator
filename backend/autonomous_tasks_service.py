@@ -784,9 +784,44 @@ def _p0_plan_names(root, page_number):
             # particular, letter-spaced labels on house plans (BEDROOM 2,
             # ENSUITE, WIR) were omitted while their walls were already found.
             names.update(_spatial_plan_names(root, page_number))
+            names.update(name for name, _point in _new_printed_labels(root, page_number, names))
     except PACKET_ERRORS:
         return set()
     return {str(name) for name in names if str(name).strip()}
+
+
+def _printed_house_labels(root, page_number):
+    """[(room name, (x, y))] printed on a house plan page, in text-layer units, read with a fixed list of house room
+    words (ai/printed_room_names.py), worked out once while spatial_ocr.json is unchanged."""
+    def compute():
+        from ai import printed_room_names
+        spatial = next((row for row in _read(Path(root) / "spatial_ocr.json", {}).get("pages", [])
+                        if row.get("page") == page_number), {})
+        return printed_room_names.house_room_labels(spatial)
+    return _memo_by_files("printed_house_labels", root, ("spatial_ocr.json",), compute, page_number)
+
+
+PRINTED_SAME_LINE = 2.0   # text-layer units: a printed label this close to a placed one is that label
+
+
+def _new_printed_labels(root, page_number, names):
+    """The printed house room labels (_printed_house_labels) on a line none of `names` already matches.
+
+    The AI page reading decides which names the naming steps look for, so a name it missed was never placed (Mosman's
+    lower ground floor, 2026-12-01: the luna runs missed GYM, HOME THEATRE and WINE CELLAR). A line a name already
+    matches keeps that name's spelling, so "ENS" listed as "Ens" stays one label and isn't also read as "Ensuite"."""
+    printed = _printed_house_labels(root, page_number)
+    if not printed:
+        return []
+    from ai import room_inference
+    spatial = next((row for row in _read(Path(root) / "spatial_ocr.json", {}).get("pages", [])
+                    if row.get("page") == page_number), {})
+    wanted = {"".join(str(name).casefold().split()) for name in names}
+    placed = [((bbox[0] + bbox[2]) / 2.0, (bbox[1] + bbox[3]) / 2.0)
+              for text, bbox in room_inference._text_item_lines(spatial.get("standalone_text_items") or [])
+              if "".join(str(text).casefold().split()) in wanted]
+    return [(name, point) for name, point in printed
+            if not any(abs(point[0] - x) <= PRINTED_SAME_LINE and abs(point[1] - y) <= PRINTED_SAME_LINE for x, y in placed)]
 
 
 def _spatial_plan_names(root, page_number):
@@ -821,6 +856,9 @@ def _p0_label_points(root, page_number, context):
         if not name or in_title({"bbox": bbox}):
             continue
         found.append((name, ((bbox[0] + bbox[2]) / 2.0 * scale, (bbox[1] + bbox[3]) / 2.0 * scale)))
+    from backend import house_windows_service
+    if house_windows_service.is_dwelling(root):
+        found += [(name, (x * scale, y * scale)) for name, (x, y) in _new_printed_labels(root, page_number, names)]
     return sorted(found)
 
 
