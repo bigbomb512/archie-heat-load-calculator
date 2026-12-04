@@ -99,6 +99,20 @@ class HouseRoomTextRecovery(unittest.TestCase):
             self.assertEqual(tasks._p0_plan_names(Path('/tmp/example'), 2), {'Study'})
             self.assertEqual(tasks._p0_label_points(Path('/tmp/example'), 2, {'image_scale': 1.0}), [])
 
+    def test_a_printed_name_takes_the_existing_spelling(self):
+        # Mosman's first floor: the page reading listed "Home office"; "STAIR HOME OFFICE" must not add "Home Office".
+        with self.printed([{'text': 'STAIR HOME OFFICE', 'bbox': [100, 100, 270, 110]}], ai_names=['Home office']):
+            names = tasks._p0_plan_names(Path('/tmp/example'), 2)
+            labels = tasks._p0_label_points(Path('/tmp/example'), 2, {'image_scale': 1.0})
+        self.assertEqual(names, {'Home office'})
+        self.assertEqual([name for name, _point in labels], ['Home office'])
+
+    def test_two_spellings_of_one_name_place_the_same_one_every_run(self):
+        # "Wir" and "WIR" both listed: the line took whichever the set gave first, so runs differed (2026-12-05).
+        with self.printed([{'text': 'WIR', 'bbox': [100, 100, 124, 110]}], ai_names=['Wir', 'WIR']):
+            labels = tasks._p0_label_points(Path('/tmp/example'), 2, {'image_scale': 1.0})
+        self.assertEqual(labels, [('WIR', (112.0, 105.0))])
+
 
 if __name__ == '__main__':
     unittest.main()

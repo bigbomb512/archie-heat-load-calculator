@@ -816,11 +816,15 @@ def _new_printed_labels(root, page_number, names):
     from ai import room_inference
     spatial = next((row for row in _read(Path(root) / "spatial_ocr.json", {}).get("pages", [])
                     if row.get("page") == page_number), {})
-    wanted = {"".join(str(name).casefold().split()) for name in names}
+    spelling = {}
+    for name in sorted(str(name) for name in names):
+        spelling.setdefault("".join(name.casefold().split()), name)
     placed = [((bbox[0] + bbox[2]) / 2.0, (bbox[1] + bbox[3]) / 2.0)
               for text, bbox in room_inference._text_item_lines(spatial.get("standalone_text_items") or [])
-              if "".join(str(text).casefold().split()) in wanted]
-    return [(name, point) for name, point in printed
+              if "".join(str(text).casefold().split()) in spelling]
+    # A printed name the names already hold in another case or spacing ("Home Office", "Home office") takes their
+    # spelling, so it can't become a second room.
+    return [(spelling.get("".join(name.casefold().split()), name), point) for name, point in printed
             if not any(abs(point[0] - x) <= PRINTED_SAME_LINE and abs(point[1] - y) <= PRINTED_SAME_LINE for x, y in placed)]
 
 
@@ -847,7 +851,9 @@ def _p0_label_points(root, page_number, context):
     if not items:
         return []
     names = _p0_plan_names(root, page_number)
-    wanted = {"".join(name.casefold().split()): name for name in names}
+    wanted = {}
+    for name in sorted(names):   # two spellings of one name ("WIR", "Wir"): the same one every run, not the set's order
+        wanted.setdefault("".join(name.casefold().split()), name)
     in_title = room_inference.title_block_test(spatial, items)
     scale = float(context.get("image_scale") or 1.0)   # the text layer is measured from the page box, as the shapes are
     found = []
