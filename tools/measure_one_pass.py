@@ -2,7 +2,8 @@
 """Measure the one-pass room trace on a saved job copy, without asking the AI (plan
 docs/superpowers/plans/2026-11-30-one-pass-room-outlines.md, Task 2: Gate 1).
 
-Each main plan page is traced with the job's own saved wall-style answer, and the rooms are reported; with --scope,
+Each main plan page is traced with the job's own saved wall-style answer and the room names printed in its text layer
+(one_pass_outlines.printed_labels), and the rooms are reported; with --scope,
 they are scored against an approved room scope (room_scope_confirmation.json rows with include: true).
 
 Usage:
@@ -51,14 +52,18 @@ def measure_page(root, page):
     wall_style_ids, _added = tasks._completed_wall_styles(root, page, context, calibration, wall_style_ids)
     mm_per_px = context.get("declared_mm_per_px") or calibration["mm_per_px"]
     walls, segments = one_pass_outlines.page_walls(context["objects"], wall_style_ids, context["viewport"], mm_per_px)
-    labels = tasks._p0_label_points(root, page, context)
-    result = one_pass_outlines.trace_page(walls, context["viewport"], mm_per_px, labels, segments)
+    spatial = next((row for row in json.loads((root / "spatial_ocr.json").read_text()).get("pages", [])
+                    if row.get("page") == page), {})
+    labels, markers = one_pass_outlines.printed_labels(spatial, float(context.get("image_scale") or 1.0))
+    result = one_pass_outlines.trace_page(walls, context["viewport"], mm_per_px, labels, segments, markers)
     area = lambda polygon: round(room_outline.area_m2(polygon, calibration["mm_per_px"]), 2)
     every = [area(room.polygon) for room in result.rooms] + [area(polygon) for polygon in result.unnamed] + \
+            [area(polygon) for _reason, polygon in result.set_aside] + \
             [area(polygon) for _names, polygon in result.ambiguous]
     return {"level": tasks._page_level(root, page),
             "rooms": [{"name": room.name, "area_m2": area(room.polygon), "source": room.source} for room in result.rooms],
             "unnamed": [area(polygon) for polygon in result.unnamed],
+            "set_aside": [{"reason": reason, "area_m2": area(polygon)} for reason, polygon in result.set_aside],
             "ambiguous": [{"names": names, "area_m2": area(polygon)} for names, polygon in result.ambiguous],
             "unplaced": result.unplaced, "printed_names": sorted({name for name, _point in labels}),
             "oversized": sum(1 for value in every if value > OVERSIZED_M2)}
