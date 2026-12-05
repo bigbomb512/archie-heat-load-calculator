@@ -10,6 +10,9 @@ import { renderFix } from "./fix.js";
 import { renderSystem } from "./system.js";
 import { loadJobSummary } from "./summary.js";
 
+// Every module above loaded: the boot fallback in index.html stands down.
+window.archieStarted = true;
+
 const root = document.querySelector("#jobApp");
 let generation = 0;
 let shownHash = null;
