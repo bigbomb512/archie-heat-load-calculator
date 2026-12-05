@@ -4004,10 +4004,21 @@ def _apply_p0_outlines(web, project, root, record, validated, *, defer=False):
             row["conflict"] = f"Area excludes {', '.join(taken)}, drawn inside it."
     rows = _p0_trace_rows(root, record, polygons)
     trace_kwargs = {"defer": True} if defer else {}
+    # Only rooms this reply outlines again are replaced, with the outlines this step drew before. A room whose sketch
+    # was thrown away (no area, or the same space as a traced room) keeps the outline it has: in an all-luna Mosman run
+    # (2026-11-30) the question was asked before the room names traced Kitchen, Dining, Entry, Laundry and Bedroom, and
+    # replacing every room the reply mentioned deleted their outlines and saved none.
+    drawn = {row["label"] for row in polygons} | {row.get("room_label") for row in rows if row.get("room_label")}
+    try:
+        sketched_before = {str(row.get("room_label", "")).casefold() for row in reviewer_room_geometry_service.current_records(
+                               reviewer_room_geometry_service._paths(project))
+                           if row.get("page") == record["packet"]["page"] and row.get("method") == "ai_outline_snapped"}
+    except (OSError, ValueError, TypeError, KeyError):
+        sketched_before = set()
+    replace = sorted(drawn | {row["room"] for row in validated if str(row["room"]).casefold() in sketched_before})
     prepared = reviewer_room_geometry_service.persist_ai_determined_traces(web, project, rows,
         record["run_id"], record["quality_label"], replace_pages=[record["packet"]["page"]],
-        replace_room_labels=[*{row["room"] for row in validated},
-                             *{row.get("room_label") for row in rows if row.get("room_label")}], **trace_kwargs)
+        replace_room_labels=replace, **trace_kwargs)
     record.update({"status":"below_accuracy_bar" if reviews else _status_for_accuracy("ai_determined",record["accuracy"]),"source":"ai_determined",
         "applied_value":{"rooms":_p0_result_rooms(prepared),"label":record["quality_label"],
                          **({"needs_review": reviews} if reviews else {})},
