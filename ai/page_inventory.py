@@ -115,7 +115,15 @@ def level_key(level):
     """Group spellings of one level together: "Ground Floor", "GF" and "ground" are one level."""
     text = re.sub(r"[^a-z0-9 ]", " ", str(level or "").lower())
     text = re.sub(r"\b(floor|level|plan|lvl)\b", " ", text)
+    text = re.sub(r"\b(?:fl|flr)\s*$", " ", text)
     text = " ".join(text.split())
+    aliases = {
+        "lgf": "lower ground", "l g f": "lower ground",
+        "ugf": "upper ground",
+        "b": "basement", "bsmt": "basement",
+        "1st": "first", "2nd": "second", "3rd": "third",
+    }
+    text = aliases.get(text, text)
     if text in {"", "gf", "g", "ground", "00", "0"}:
         return "ground" if text else ""
     if text in {"mezz", "mezzanine", "mz"}:
