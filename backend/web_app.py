@@ -2,6 +2,7 @@
 
 import argparse
 import base64
+from contextlib import nullcontext
 from copy import deepcopy
 import fcntl
 import hashlib
@@ -423,7 +424,8 @@ class Handler(SimpleHTTPRequestHandler):
                 return self.send_json(product_error(error), 400)
         if urlparse(self.path).path == "/api/job-status":
             try:
-                return self.send_json(api_job_status(self))
+                with ai_preliminary_service.status_poll():
+                    return self.send_json(api_job_status(self))
             except security.SecurityError as error:
                 return self._send_security_error(error, 403)
             except Exception as error:
@@ -437,7 +439,8 @@ class Handler(SimpleHTTPRequestHandler):
                 return self.send_json(product_error(error), 400)
         if urlparse(self.path).path == "/api/job-plan":
             try:
-                return self.send_json(api_job_plan(self))
+                with ai_preliminary_service.status_poll():
+                    return self.send_json(api_job_plan(self))
             except security.SecurityError as error:
                 return self._send_security_error(error, 403)
             except Exception as error:
@@ -449,7 +452,9 @@ class Handler(SimpleHTTPRequestHandler):
                            "/api/job-summary": api_job_summary, "/api/result-label": api_result_label, "/api/ac-design-input": api_ac_design_input,
                            "/api/assumption-range": api_assumption_range,
                            "/api/architect-questions": api_architect_questions}[urlparse(self.path).path]
-                return self.send_json(handler(self))
+                poll = urlparse(self.path).path in {"/api/job-summary", "/api/result-label"}
+                with ai_preliminary_service.status_poll() if poll else nullcontext():
+                    return self.send_json(handler(self))
             except security.SecurityError as error:
                 return self._send_security_error(error, 403)
             except Exception as error:

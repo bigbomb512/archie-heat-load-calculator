@@ -124,6 +124,17 @@ def _process_alive(pid):
     return True
 
 
+def folder_busy(root: Path) -> bool:
+    """A job in this folder is still running in another process."""
+    root = Path(root)
+    for path in (*root.glob("*_job.json"), root / "skill_workflow_control.json"):
+        job = read_json(path)
+        if any(pid != os.getpid() and _process_alive(pid)
+               for pid in (job.get("pid"), job.get("worker_pid"))):
+            return True
+    return False
+
+
 class BackgroundJob:
     """One job file per project; at most one run per folder across local server processes."""
 
@@ -284,6 +295,7 @@ class BackgroundJob:
                 yield
 
         timing, current = {}, [self.steps[0][0], started]  # seconds per finished step, in run order
+        last_view_refresh = None
 
         def close_step():
             key, since = current
@@ -291,12 +303,24 @@ class BackgroundJob:
                 timing[key] = round(timing.get(key, 0) + time.monotonic() - since, 1)
 
         def step(key, label=None):
+            nonlocal last_view_refresh
             with guard():
+                changed = key != current[0]
                 close_step()
                 current[:] = [key, time.monotonic()]
                 job = read_json(path)
                 job.update(step=key, step_label=label or self.labels[key], timing=dict(timing))
                 _write_json(path, job)
+            if changed and os.environ.get("ARCHIE_JOB_WORKER") == "1":
+                refreshed_at = time.monotonic()
+                if last_view_refresh is None or refreshed_at - last_view_refresh >= 30:
+                    last_view_refresh = refreshed_at
+                    try:
+                        from backend import ai_preliminary_service, fingerprint_cache
+                        fingerprint_cache.warm(Path(project["review_dir"]))
+                        ai_preliminary_service.save_workspace_view(web, project)
+                    except Exception:
+                        traceback.print_exc()
 
         _context.check, _context.guard = check, guard
         outcome = {}
@@ -331,7 +355,25 @@ class BackgroundJob:
                 threading.Thread(target=self._run, args=(web, project, replacement["job_id"], fields, work),
                                  daemon=True, name=self.thread_name).start()
 
-            elif outcome.get("status") == "done" and self.file_name in {
+            elif outcome.get("status") == "done" and os.environ.get("ARCHIE_JOB_WORKER") == "1":
+                root = Path(project["review_dir"])
+                try:
+                    from backend import job_service
+                    job_service._saved_result_facts(root)
+                except Exception:
+                    traceback.print_exc()
+                try:
+                    from backend import fingerprint_cache
+                    fingerprint_cache.warm(root)
+                except Exception:
+                    traceback.print_exc()
+                try:
+                    from backend import ai_preliminary_service
+                    ai_preliminary_service.save_workspace_view(web, project)
+                except Exception:
+                    traceback.print_exc()
+
+            if not replacement and outcome.get("status") == "done" and self.file_name in {
                     "new_job_job.json", "page_preparation_job.json", "page_inventory_job.json",
                     "page_extraction_job.json", "drawing_tasks_job.json", "phase1_supervisor_job.json",
                     "calculation_job.json"} and web is not None:
