@@ -4659,8 +4659,23 @@ def _add_main_plan_linework(root):
     unsized = {row.get("page") for row in rows if isinstance(row, dict) and row.get("evidence_bucket") == "page_reading_main_plan"
                and not ((row.get("coordinate_systems") or {}).get("image_px") or {}).get("image_width")}
     have = {row.get("page") for row in rows if isinstance(row, dict)} - unsized
-    missing = sorted(page for page in {page for pages in page_inventory.main_plan_pages(readings).values() for page in pages} - have
-                     if vector_geometry.screenshot_for_page(screenshots, page))
+    wanted = sorted({page for pages in page_inventory.main_plan_pages(readings).values() for page in pages} - have)
+    # A main plan the first PDF analysis didn't pick has no page image, so its linework was never read and every room
+    # outline on it was refused ("does not reference a current room and plan page"): Mosman's second floor in two
+    # runs, 2026-11-30. Such a page is rendered the way the packet renders the others, then read like them.
+    ai_input = None
+    # Only once preparation has finished writing (and clearing) the packet's images, so a render isn't wiped.
+    prepared = _read(root / "page_preparation_job.json", {}).get("status") == "done"
+    for page in wanted:
+        if not prepared or not screenshots.exists() or vector_geometry.screenshot_for_page(screenshots, page):
+            continue
+        from ai import chatgpt_packet
+        ai_input = ai_input if ai_input is not None else _read(root / "ai_input.json", {})
+        target = screenshots / f"page_{int(page):03d}_floor_plan.png"
+        status = chatgpt_packet.render_high_res_page(ai_input, {"page": page}, target, chatgpt_packet.DEFAULT_DPI)
+        if not status.get("ok"):
+            print(f"Couldn't render main plan page {page}: {status.get('reason') or status.get('status')}", flush=True)
+    missing = [page for page in wanted if vector_geometry.screenshot_for_page(screenshots, page)]
     if not missing:
         return []
     refs = [{"page": page, "title": str(readings[page].get("title") or ""), "plan_role": "main_floor_plan",
