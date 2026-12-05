@@ -2004,3 +2004,26 @@ test("rooms that aren't cooled are greyed and labelled on the plan", async ({ pa
   await expect(page.locator(".job-plan polygon.not-cooled")).toHaveCount(1);
   await expect(page.locator(".job-legend").first()).toContainText("Not cooled");
 });
+
+test("the weather dropdown names the AI's pick, its distance from the site and why", async ({ page }) => {
+  await preview(page);
+  const status = { ...plan.status, id: project.id, name: project.name, stage: "drawings",
+    weather_locations: ["Melbourne", "Sydney"], weather_location: "", weather_ai_pick: "Sydney",
+    weather_ai_distance_km: 18, weather_ai_far: false };
+  await page.route("**/api/job-status**", (route) => route.fulfill({ json: status }));
+  await page.goto("/?preview=1#/job/job-1/details");
+  const choice = page.locator('select[name="weather_location"] option[value=""]');
+  await expect(choice).toHaveText("Use the AI selection: Sydney (18 km from the site)");
+  await expect(page.getByText("Why the AI picked Sydney: Melrose Park site text")).toBeVisible();
+  await expect(page.getByText("more than 50 km from the site")).toHaveCount(0);
+
+  status.weather_ai_distance_km = 120;
+  status.weather_ai_far = true;
+  await page.reload();
+  await expect(choice).toHaveText("Use the AI selection: Sydney (120 km from the site)");
+  await expect(page.getByText("Sydney is more than 50 km from the site; check it suits the site's climate.")).toBeVisible();
+
+  Object.assign(status, { weather_ai_pick: "", weather_ai_why: "", weather_ai_distance_km: null, weather_ai_far: false });
+  await page.reload();
+  await expect(choice).toHaveText("Use the AI selection (not picked yet)");
+});

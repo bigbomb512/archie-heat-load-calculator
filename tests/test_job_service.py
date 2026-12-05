@@ -96,6 +96,36 @@ class JobServiceTests(unittest.TestCase):
         self.assertTrue(summary["results_ready"])
 
 
+    def test_weather_choice_gives_the_ai_picks_distance_only_for_a_confirmed_site_position(self):
+        from ai import design_weather
+        from backend import weather_pick_service
+        table = {"source": "test", "locations": {"Sydney": {"db": 32}, "Melbourne": {"db": 34}}}
+        with TemporaryDirectory() as folder, \
+                patch.object(design_weather, "load_table", return_value=table), \
+                patch.object(weather_pick_service, "effective", return_value=("Sydney", "picked by the AI")):
+            root = Path(folder)
+            turramurra = {"confirmed_address": "Turramurra NSW", "location": {"latitude_deg": -33.733, "longitude_deg": 151.129}}
+            (root / "site_location_resolution.json").write_text(json.dumps(turramurra), encoding="utf-8")
+            near = job_service._weather_choice(root, {}, "")
+            self.assertEqual(near["weather_ai_pick"], "Sydney")
+            self.assertTrue(14 <= near["weather_ai_distance_km"] <= 18, near["weather_ai_distance_km"])
+            self.assertFalse(near["weather_ai_far"])
+            # Albury is far from the Sydney point, so the pick is flagged.
+            albury = {"confirmed_address": "Albury NSW", "location": {"latitude_deg": -36.08, "longitude_deg": 146.92}}
+            (root / "site_location_resolution.json").write_text(json.dumps(albury), encoding="utf-8")
+            self.assertTrue(job_service._weather_choice(root, {}, "")["weather_ai_far"])
+            # An unconfirmed site has no distance.
+            (root / "site_location_resolution.json").write_text(json.dumps({**turramurra, "confirmed_address": ""}), encoding="utf-8")
+            unconfirmed = job_service._weather_choice(root, {}, "")
+            self.assertIsNone(unconfirmed["weather_ai_distance_km"])
+            self.assertFalse(unconfirmed["weather_ai_far"])
+        with TemporaryDirectory() as folder, \
+                patch.object(design_weather, "load_table", return_value=table), \
+                patch.object(weather_pick_service, "effective", return_value=("Melbourne", "")):
+            (Path(folder) / "site_location_resolution.json").write_text(json.dumps(turramurra), encoding="utf-8")
+            chosen = job_service._weather_choice(Path(folder), {"weather_location": "Melbourne"}, "")
+            self.assertEqual((chosen["weather_ai_pick"], chosen["weather_ai_distance_km"]), ("", None))
+
     def test_job_setup_saves_known_fields_and_refuses_unknown_choices(self):
         saved = job_service.save_job_setup(self.project, {"name": "  Corner   cafe ", "address": "1 Main St, Ryde NSW",
                                                           "building_type": "food_tenancy", "above": "floor", "edited_by": "Sam"})
