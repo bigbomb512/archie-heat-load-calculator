@@ -4711,8 +4711,38 @@ def _add_main_plan_linework(root):
     return [row["page"] for row in added]
 
 
+def _add_main_plan_text(root):
+    """The text layer of the page reading's main plans that don't have one. Like their linework (_add_main_plan_linework),
+    it is read before the AI reads the pages, from a shortlist; Mosman's second floor (2026-11-30) wasn't on it, so the
+    plan had no printed room names to place and its rooms could only be named by asking. Read the way the first pass
+    reads a page (spatial_ocr.analyse_page), once page preparation has finished writing. Needs no AI. A failure leaves
+    the job as it was. Returns the pages added."""
+    from ai import page_inventory
+    readings = {int(number): row for number, row in (_read(root / "page_inventory.json", {}).get("pages") or {}).items()
+                if str(number).isdigit() and isinstance(row, dict)}
+    spatial = _read(root / "spatial_ocr.json", {})
+    rows = spatial.get("pages") if isinstance(spatial, dict) else None
+    if not isinstance(rows, list) or _read(root / "page_preparation_job.json", {}).get("status") != "done":
+        return []
+    have = {row.get("page") for row in rows if isinstance(row, dict)}
+    missing = sorted({page for pages in page_inventory.main_plan_pages(readings).values() for page in pages} - have)
+    source = str(_read(root / "ai_input.json", {}).get("source_pdf") or "")
+    if not missing or not source or not Path(source).is_file():
+        return []
+    try:
+        from pdf_pipeline import page_pool, spatial_ocr
+        added = page_pool.map_pdf_pages(spatial_ocr.analyse_page, source, [
+            {"page": page, "type": "floor_plan", "title": str(readings[page].get("title") or "")} for page in missing])
+    except Exception as error:      # any PDF library failure: the plan is still named by asking
+        print(f"Couldn't read the text of main plans {missing}: {error}", flush=True)
+        return []
+    _write(root / "spatial_ocr.json", {**spatial, "pages": sorted([*rows, *added], key=lambda row: row.get("page") or 0)})
+    return [row["page"] for row in added]
+
+
 def _run_all(web, project, root):
     _add_main_plan_linework(root)
+    _add_main_plan_text(root)
     _settle_unselected_pages(root)
     _finish_north(web, project, root)
     _refresh_site_tasks(root)
