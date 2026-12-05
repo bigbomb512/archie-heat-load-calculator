@@ -18,7 +18,8 @@ STEPS = [("pages", "Saving the page choice and reading the pages"),
          ("drawings", "Preparing the drawings"),
          ("checks", "Setting up the drawing checks")]
 _JOB = BackgroundJob(JOB_FILE, STEPS, "archie-page-preparation",
-                     "Preparing the pages stopped before it finished (the server was restarted). Start it again.")
+                     "Preparing the pages stopped before it finished (the server was restarted). Start it again.",
+                     entry="backend.page_preparation_service:_JOB")
 _RUNNING = _JOB.running
 
 
@@ -42,33 +43,37 @@ def status(web, project):
     return _JOB.status(project)
 
 
+
+def run_job(web, project_id: str, step, fields: dict, project: dict | None = None) -> dict | None:
+    pages = fields["page_rows"]
+    run_checks = fields["run_checks"]
+    from backend import autonomous_tasks_service
+    project = project if project is not None else web.project_by_id(project_id)
+    if run_checks:
+        # The checks' slowest part (the survey bearings) needs only the PDF: start it now, beside the page steps.
+        threading.Thread(target=_warm_survey_bearings, args=(project,), daemon=True,
+                         name="archie-survey-bearings").start()
+    step("pages")
+    web.save_page_decisions(web.project_by_id(project_id),
+                            {"source_pdf": project.get("name", ""), "reviewed_at": now(), "pages": pages})
+    step("drawings")
+    prepared = web.start_without_ai_evidence(web.project_by_id(project_id))
+    if not prepared.get("has_reasoning_packet"):
+        raise RuntimeError("The drawings could not be prepared from these pages.")
+    if run_checks:
+        step("checks")
+        autonomous_tasks_service.run_all(web, web.project_by_id(project_id))
+    return {}
+
+
 def start(web, project, data):
     pages = _pages(data)
     run_checks = data.get("run_checks", True) is not False
     fields = {"steps": [key for key, _ in STEPS if run_checks or key != "checks"],
-              "pages": [row["page"] for row in pages],
+              "pages": [row["page"] for row in pages], "page_rows": pages, "run_checks": run_checks,
               "requested_by": " ".join(str(data.get("requested_by") or "").split())[:80]}
 
-    def work(web, project_id, step):
-        from backend import autonomous_tasks_service
-        project = web.project_by_id(project_id)
-        if run_checks:
-            # The checks' slowest part (the survey bearings) needs only the PDF: start it now, beside the page steps.
-            threading.Thread(target=_warm_survey_bearings, args=(project,), daemon=True,
-                             name="archie-survey-bearings").start()
-        step("pages")
-        web.save_page_decisions(web.project_by_id(project_id),
-                                {"source_pdf": project.get("name", ""), "reviewed_at": now(), "pages": pages})
-        step("drawings")
-        prepared = web.start_without_ai_evidence(web.project_by_id(project_id))
-        if not prepared.get("has_reasoning_packet"):
-            raise RuntimeError("The drawings could not be prepared from these pages.")
-        if run_checks:
-            step("checks")
-            autonomous_tasks_service.run_all(web, web.project_by_id(project_id))
-        return {}
-
-    return _JOB.start(web, project, fields, work, action=data.get("action", "start"), expected_run_id=data.get("expected_run_id"))
+    return _JOB.start(web, project, fields, lambda web, project_id, step: run_job(web, project_id, step, fields, project=project), action=data.get("action", "start"), expected_run_id=data.get("expected_run_id"))
 
 
 def _warm_survey_bearings(project):
