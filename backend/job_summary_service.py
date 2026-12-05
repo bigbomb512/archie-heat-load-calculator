@@ -295,6 +295,21 @@ def _other_items(drawing, supervisor, result, rooms, status, overlaps=()):
                            f"Check the outline of {label}", str(conflict.get("message") or ""), "rooms",
                            room_by_label.get(label.casefold()), actions=(_link("rooms", "Check the outline"),)))
     unresolved = drawing.get("unresolved") or []
+    # A plan whose room names couldn't be read leaves that whole floor's rooms out of the load (Mosman run C,
+    # 2026-11-30: three of four floors, 2.4 kW, reported only as "Couldn't trace the outline of Finding the room names").
+    unnamed_pages = sorted({int(match.group(1)) for row in unresolved if row.get("task") == "P0_room_names"
+                            for match in [re.fullmatch(r"page-(\d+)", str(row.get("target") or ""))] if match})
+    if unnamed_pages:
+        action = (drawing.get("recovery") or {}).get("action") or "resume"
+        pages = _join([str(page) for page in unnamed_pages])
+        items.append(_item("unnamed-floors", "unnamed_floor", "blocks",
+                           f"The rooms on plan page{'s' if len(unnamed_pages) > 1 else ''} {pages} weren't named",
+                           "The AI's room names for " + ("these plans" if len(unnamed_pages) > 1 else "this plan")
+                           + " didn't pass the drawing checks, so the load leaves out every room on "
+                           + ("them" if len(unnamed_pages) > 1 else "it") + ". Try again, or name the rooms on the Rooms step.",
+                           "drawings",
+                           actions=({"type": "retry", "endpoint": "/api/drawing-tasks", "body": {"action": action}, "label": "Try again"},)))
+    unresolved = [row for row in unresolved if row.get("task") != "P0_room_names"]
     if unresolved:
         names = []
         for row in unresolved:
