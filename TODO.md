@@ -24,6 +24,137 @@ tools/evaluate_portfolio.py to track stage coverage, blockers and change across
 permitted project cases. Coverage is not an accuracy or engineering-validation
 claim.
 
+## Build queue
+
+Autonomous sessions work this list from the top, one task per `auto/<name>` branch (rules: `CLAUDE.md`). Status
+markers: `[ ]` to do, `[x]` done (add the PR link), `[blocked]` (add the error), `[needs engineer]` (add the question;
+details go in `DECISIONS.md`). Only put tasks here that can be finished without paid AI calls, a browser, the web,
+or new calculation values. Order is priority; a person reorders it.
+
+1. [x] (open PR, not merged: [PR #30](https://github.com/bigbomb512/archie-heat-load-calculator/pull/30)) Results page: show the unit sizes and the design-day chart that `backend/contractor_report.py` already puts in
+   the report, using the existing Results styles; add a headless Playwright test for them and for the "Create the
+   report" button. (From "The report to send".)
+2. [x] (open PRs, not merged: [PR #31](https://github.com/bigbomb512/archie-heat-load-calculator/pull/31); Cancel guard follow-up [PR #33](https://github.com/bigbomb512/archie-heat-load-calculator/pull/33)) Quick-fix screen: add a headless Playwright test of its save flow, and fix what it finds. (From set 17 fixes.)
+3. [x] (open PR, not merged: [PR #32](https://github.com/bigbomb512/archie-heat-load-calculator/pull/32)) What-we-need-to-find page: show the wall-legend notes (Dincel, brick cavity, stud) that
+   `construction_u_values.plan_wall_legend` already records, labelled "for review, not used in the calculation". The
+   U-value question stays [needs engineer]. (From set 17 fixes.)
+4. [x] (on main: `84e129d` bedrooms, `1b2a40a` other names; no PR needed) Rooms that print the same name twice on one level (two "Bedroom" labels) become separate rooms (Bedroom (1),
+   Bedroom (2)) when each has its own enclosed outline; run the Turramurra calculation check. (From set 17 fixes.)
+5. [x] (open PR, not merged: [PR #35](https://github.com/bigbomb512/archie-heat-load-calculator/pull/35)) Fix the tests that fail now and then in full runs
+   (`job-preview.spec.mjs:296`, `room-joins.spec.mjs`). Cause: the web server's listen queue of 5 dropped some of a
+   page load's ~20 connections on a busy machine; raised to 128, with a regression test.
+6. [x] (open PR, not merged: [PR #37](https://github.com/bigbomb512/archie-heat-load-calculator/pull/37); sets 16, 17, 18 scored; 15, 19, 20 have no checked job here) House scoreboard baseline: run `tools/score_house_pdf_only.py` on copies of the saved jobs for sets 15–20
+   (cases file under `output/`, never the saved jobs themselves) with today's code, no AI calls. Record a table in
+   `docs/` with neutral labels (house15…house20), not addresses: PDF-only kW vs checked kW, whether PDF-only said
+   complete, checked floor covered, PDF-only floor outside, rooms missed, glass by facing. Where a set has no checked
+   job, say so instead of scoring it. This is the number later tasks must beat.
+7. [x] (open PR, not merged: [PR #38](https://github.com/bigbomb512/archie-heat-load-calculator/pull/38)) Building-feature coverage map: for each permitted case (sets 15–20, Butcher Buffet, Global Exchange,
+   mini-split), record from its saved job and drawings which building features it has: storeys and split levels,
+   basement or lower ground, voids and double-height rooms, raked/skillion/cathedral ceilings, attached garage, granny
+   flat or second dwelling, duplex or townhouse, alterations and additions (existing + new), large glazing or
+   courtyards, eaves and pergolas, rotated or non-north sheets, scanned vs CAD drawings, several buildings on one site.
+   Then list, per feature, which cases cover it and how the scoreboard (task 6) did on them. Output: a table in
+   `evaluations/README.md` and a "features we have no permitted case for" list. This decides which new training PDFs
+   to ask for. Don't add handling for any one feature in this task.
+8. [x] (re-scoped; open PR, not merged: [PR #39](https://github.com/bigbomb512/archie-heat-load-calculator/pull/39): tags printed up the page were never read, so windows on walls running up the sheet were missed; label-only windows are rare, 0–4 per job. **Moves the Turramurra reference 14.48 → 17.20 kW** once its windows are re-placed) Place windows on a wall: windows given a room only by the nearest printed label have no wall or facing, so their
+   sun is averaged (17 of set 17's 28 on the old traces). Assign each to the nearest edge of its room's outline when
+   the window lies within a set distance of it, and take the facing from that edge and the page's north; keep the
+   averaged, labelled fallback when no edge is close. Report how many windows got a facing per set (task 6 copies).
+   This changes loads: run the Turramurra check and explain any change over 1%.
+9. [x] (open PR, not merged: [PR #40](https://github.com/bigbomb512/archie-heat-load-calculator/pull/40); rooms not counted, windows placed, W/m²; the printed-total-floor-area check isn't done: no reader for it yet) Self-checks, so a PDF-only result never says "complete" when it isn't: mark it incomplete, with the reason, when
+   the cooled floor falls well short of a printed total floor area, a cooled room has no outline, a plan level was
+   never read, or the load per m² is outside the range of the checked houses (from task 6). The limits must come from
+   task 6's table and are recorded in DECISIONS.md. This changes labels only, never a load value.
+10. [x] (re-scoped; open PR, not merged: [PR #41](https://github.com/bigbomb512/archie-heat-load-calculator/pull/41): the three editors no longer exist; the one stale path was a weather pick from an earlier address) Stale-value checks for the safety-factor, site-location and design-weather editors (from "Open implementation
+    and validation work"): after an input changes, each must show its saved value as out of date, not current. Add a
+    test for each.
+11. [blocked] (posting PR comments was refused by the session's permission settings; installing the new versions needs a download, which these runs don't do. Findings below) Dependency update PRs: run both checks on the branches of #21 (Playwright 1.65), #13 (cryptography), #15 (pvlib)
+    and #16 (shapely), in their own worktrees. Comment the result on each PR. Don't merge. pvlib feeds sun angles: if
+    it changes any load, report the Turramurra kW and mark it [needs engineer] rather than accepting it.
+
+Not for autonomous runs: live set 17/19/20 re-runs (paid AI), other brands' unit ranges and capacity tables (need
+manufacturer data from the web), wall-legend U-values, safety-factor, sign-policy and radiant-fraction decisions
+(engineering judgment), and anything under "Deferred".
+
+### Session summaries
+
+<!-- Autonomous sessions add a dated summary here: done, PRs, blocked, needs a decision. -->
+
+**2026-11-29.** Compact screens, house window and robe work, and a headless practice run. All are open PRs; none
+are merged.
+- [PR #42](https://github.com/bigbomb512/archie-heat-load-calculator/pull/42) (compact screens and the "Things to check"
+  form). The practice run found four problems, all fixed:
+  - Save all didn't say the answers were saved when the load couldn't update.
+  - A room answered "not cooled" was still asked about as cooled.
+  - Separate rooms with numbered names (three ensuites) were offered as one room.
+  - The "Also worth a look" lines hid their detail.
+- [PR #43](https://github.com/bigbomb512/archie-heat-load-calculator/pull/43) (the window check: glass left off the
+  load, by cause) builds on #39.
+- [PR #44](https://github.com/bigbomb512/archie-heat-load-calculator/pull/44): windows taller than their room keep the
+  glass below the ceiling. Turramurra 17.20 → 17.35 kW (+0.9%).
+- [PR #45](https://github.com/bigbomb512/archie-heat-load-calculator/pull/45): offer to join a robe into its bedroom.
+  Turramurra 17.35 → 17.54 kW (+1.1%) once both robes are joined.
+- [PR #46](https://github.com/bigbomb512/archie-heat-load-calculator/pull/46): place a house's windows before every
+  calculation. Found in the practice run: a joined robe's windows never reached the load.
+- [PR #47](https://github.com/bigbomb512/archie-heat-load-calculator/pull/47), from main: faster room joins. A
+  quadratic plan-matching loop hung house16 for hours; a join now takes 8.6 s, was 21–29 s.
+- Stacking and merge order: #39 → #43 → #44 → #45 → #46. #42 and #47 merge independently. #42 and #45 conflict in
+  `job_summary_service.get`; the resolution is in a comment on #45.
+- Research (not committed): `reports/House heat load inputs.md` and its notes. There was no web access, so every
+  outside figure is unverified.
+- Needs a decision:
+  1. Should robes count as cooled? The research says yes; the checked answers leave them out. #45 asks per job, with
+     Join recommended.
+  2. Should voids count at full height? #44 counts the glass only to the ceiling.
+  3. Duct heat gain in the roof space isn't modelled and has no source yet ([needs engineer]).
+  4. A job copied to another folder shows its rooms as "walls not worked out" until it's recalculated. Seen only on
+     scratch copies, and not investigated.
+
+**2026-11-28.** Tasks 6–10 done as open PRs (none merged); task 11 blocked. Each PR passed the smoke gate after its
+last change, and Playwright where frontend files changed (#40: 106 passed).
+- Task 6, [PR #37](https://github.com/bigbomb512/archie-heat-load-calculator/pull/37): PDF-only vs checked 19.6/41.3, 11.2/14.5, 21.5/27.3 kW (−52%, −23%, −22%). All three said
+  complete. Glass found is 9–41% of checked. Set 18's north is 95° out. The scoreboard tool now takes a stand-in PDF
+  (same SHA-256), records jobs it can't calculate, and doesn't count zero-load rooms as cooled floor. Set 15's
+  checked job isn't on this machine.
+- Task 7, [PR #38](https://github.com/bigbomb512/archie-heat-load-calculator/pull/38): `tools/building_features.py`, a text-layer coverage map. All six houses are large
+  multi-storey CAD sets with a basement. No case is single-storey, split-level, attached, scanned or names a raked
+  ceiling. The list of PDFs to ask for is in `evaluations/README.md`.
+- Task 8, [PR #39](https://github.com/bigbomb512/archie-heat-load-calculator/pull/39): window tags printed up the page are now read (set 16: 9 of 28 windows were missed).
+  **The Turramurra reference becomes 17.20 kW (+18.8%)** once its windows are re-placed: 7 real windows that the
+  reference also missed. Update `CLAUDE.md`'s 14.48 kW when it merges.
+- Task 9, [PR #40](https://github.com/bigbomb512/archie-heat-load-calculator/pull/40): self-checks keep a result Preliminary and say why (rooms not counted, under 75% of
+  scheduled windows placed). For houses, a load outside 39–108 W/m² shows as a warning but doesn't hold the label. The limits are provisional (DECISIONS.md).
+- Task 10, [PR #41](https://github.com/bigbomb512/archie-heat-load-calculator/pull/41): the editors are gone. A weather pick made from an earlier address is now labelled out of
+  date. Noticed: one Butcher Buffet job (`…1792650630`) has its weather picked as Adelaide (Melrose Park, SA).
+- Task 11, blocked. From CI on each branch: #13 (cryptography) and #15 (pvlib) passed the smoke gate on 26 Nov;
+  #21 (Playwright 1.65) passed it on 25 Nov, but CI doesn't run Playwright; #16 (shapely) last ran on 14 Oct and
+  failed on a missing `pdfplumber`, from before that was a requirement, so it needs a rebase (`@dependabot rebase`).
+  Before merging, run the Turramurra check with pvlib 0.16.1 and the Playwright suite with 1.65.1.
+- Needs a decision: (1) the self-check limits; (2) the new Turramurra reference figure; (3) the Butcher Buffet weather
+  location. The Build queue has no tasks left.
+
+**2026-11-27.** All four queue tasks closed. Each PR was branched from main and passed both checks after its last change
+(smoke gate; headless `npx playwright test`). None is merged.
+- Task 1, [PR #30](https://github.com/bigbomb512/archie-heat-load-calculator/pull/30): Results shows the report's unit
+  sizes (new read-only `/api/unit-sizes`), with tests for them and for "Create the report". The design-day chart was
+  already on Results.
+- Task 2, [PR #31](https://github.com/bigbomb512/archie-heat-load-calculator/pull/31): headless test of the quick-fix
+  save flow. It found and fixed two faults: a failed update after a good save said "Not saved", and empty number boxes
+  were sent as 0.
+- Task 3, [PR #32](https://github.com/bigbomb512/archie-heat-load-calculator/pull/32): wall-legend notes are shown in
+  the Operating loads questions panel, labelled "for review, not used in the calculation".
+- Task 4: already done on main (`84e129d`, `1b2a40a`; tests pass). No change made and no PR. The empty local branch
+  `auto/duplicate-room-names` is left in place (the rules don't allow deleting branches).
+- Blocked: none. No calculation code changed, so the Turramurra check wasn't needed.
+- Decided later the same day (DECISIONS.md): (1) wall-legend notes stay for review only, [needs engineer];
+  (2) Cancel asks before it discards unsaved fixes: [PR #33](https://github.com/bigbomb512/archie-heat-load-calculator/pull/33),
+  stacked on #31; (3) `CLAUDE.md`, `DECISIONS.md` and this Build queue are committed in one docs PR, to merge before the
+  next autonomous run. Also: `job-preview.spec.mjs:296` and
+  `room-joins.spec.mjs:68` fail now and then in full runs and pass on re-run. They're worth fixing as a queue task.
+- Later the same day: fixed as queue task 5, [PR #35](https://github.com/bigbomb512/archie-heat-load-calculator/pull/35).
+  A failure trace showed two modules never answered; the server's listen queue (Python's default of 5) dropped
+  connections under load. Stressed runs: 15/60 failed before, 0/60 after. The queue has no tasks left.
+
 ## Open implementation and validation work
 
 The existing Drawing 6 evidence-fusion and review work is a project-specific
@@ -142,7 +273,8 @@ carpet, 10% glass, nonsolar; within 2 points per hour). Record in
 (`docs/PHASE2_AUDIT_2026-11-12.md`, "The report to send").
 
 - [ ] Show the unit sizes and the design-day chart on the Results page too, not only in the report; then run the
-  browser check (`docs/BROWSER_TEST_LOOP.md`) on the page and the "Create the report" button.
+  browser check (`docs/BROWSER_TEST_LOOP.md`) on the page and the "Create the report" button. The design-day chart
+  is on main. Unit sizes and headless tests of both are in open PR #30 (not merged).
 - [ ] Unit size steps are one manufacturer's range (Daikin Australia, checked 2026-11-13); let the operator pick a
   brand's range, and recheck the list each year.
 - [ ] Unit capacity at the design temperature: the report only says to check it; a manufacturer's capacity table per
@@ -157,14 +289,18 @@ and checked is in `docs/SET17_FIXES_2026-11-14.md`.
 
 - [ ] Re-run set 17 live on Codex with this branch (fresh room questions use the new room list) and score it; then
   sets 19 and 20.
-- [ ] Wall legends (Dincel 200, brick cavity, stud on set 17 page 25) are only noted for review; no U-value is set from
-  them and the note isn't shown on any page yet. Decide whether a legend may set the wall U-value (which wall is
-  which type is unknown), and show the note on the What-we-need-to-find page.
+- [needs engineer] Wall legends (Dincel 200, brick cavity, stud on set 17 page 25) are only noted for review, and no
+  U-value is set from them. Showing the note in the Operating loads questions panel is in open PR #32 (not merged).
+  Decided 2026-11-27: the notes stay for review only until an engineer approves a method. It must settle (a) what
+  evidence is enough to match a legend type to each wall and (b) the cited U-value for it. Answers go through the
+  existing review and cited-value route (DECISIONS.md).
 - [ ] Windows assigned to a room by the nearest printed label have no wall or direction (averaged sun, labelled);
   17 of set 17's 28 windows were still unplaced on the old traces.
-- [ ] Rooms that print the same name more than once on a level (two "Bedroom" labels) are still one room; numbered
-  names are kept apart.
-- [ ] The Quick-fix screen's save flow hasn't been checked in a browser yet (`docs/BROWSER_TEST_LOOP.md`).
+- [x] Rooms that print the same name more than once on a level (two "Bedroom" labels) are separate rooms when a wall
+  is between them: on main since `84e129d` (Bedroom 1, 2, …) and `1b2a40a` (Ensuite (1), (2), …).
+- [ ] The Quick-fix screen's save flow: a headless Playwright test, with the two faults it found fixed, and Cancel asking
+  before it discards unsaved fixes, are both in open PR #33 (now against main; #31 was closed unmerged and its commit
+  is carried by #33). Tick this once #33 merges.
 
 ## Deferred — annual and monthly energy analysis
 

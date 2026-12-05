@@ -69,10 +69,23 @@ def _weather_choice(root, setup, address):
     site = _read(root / "site_location_resolution.json", {})
     picked, note = weather_pick_service.effective(root)
     ai_pick = picked if note else ""
+    # How far the AI's pick is from the site: only for a confirmed site position, as in design_weather.for_site.
+    position = site.get("location") if isinstance(site.get("location"), dict) else {}
+    distance = None
+    if table and ai_pick in design_weather.LOCATIONS and site.get("confirmed_address") and \
+            position.get("latitude_deg") is not None and position.get("longitude_deg") is not None:
+        latitude, longitude, _state = design_weather.LOCATIONS[ai_pick]
+        try:
+            distance = round(design_weather.distance_km(float(position["latitude_deg"]), float(position["longitude_deg"]),
+                                                        latitude, longitude))
+        except (TypeError, ValueError):
+            distance = None
     return {"weather_location": setup.get("weather_location", ""),
             "weather_locations": sorted((table or {}).get("locations") or {}),
             # The AI's pick (used by Phase 1 until someone chooses) comes before the address-only suggestion.
             "weather_ai_pick": ai_pick if table else "",
+            "weather_ai_distance_km": distance,
+            "weather_ai_far": distance is not None and distance > design_weather.FAR_KM,
             "weather_ai_why": _read(root / weather_pick_service.PICK_FILE, {}).get("why", "") if ai_pick else "",
             "weather_suggestion": (ai_pick or design_weather.suggested_location(address, site if site.get("confirmed_address") else None, table))
             if table else ""}
@@ -525,10 +538,14 @@ def _saved_result_facts(root):
     saved = _read(root / RESULT_FACTS_FILE, {})
     disk_version = json.loads(json.dumps(version))         # tuples as the saved JSON lists them
     if (isinstance(saved, dict) and saved.get("schema") == RESULT_FACTS_VERSION
-            and saved.get("version") == disk_version and isinstance(saved.get("facts"), dict)):
-        with _RESULT_FACTS_LOCK:
-            _RESULT_FACTS[key] = (version, saved["facts"])
-        return saved["facts"]
+            and isinstance(saved.get("facts"), dict)):
+        from backend import job_runner
+        if job_runner.folder_busy(root):
+            return saved["facts"]
+        if saved.get("version") == disk_version:
+            with _RESULT_FACTS_LOCK:
+                _RESULT_FACTS[key] = (version, saved["facts"])
+            return saved["facts"]
     input_set, base_report, full_report, model = (_read(root / name, {}) for name in RESULT_FILES)
     input_set, base_report, full_report, model = (value if isinstance(value, dict) else {}
                                                   for value in (input_set, base_report, full_report, model))

@@ -100,6 +100,11 @@ function shownName(outline, heading) {
   return floor(match[2]) === floor(heading) ? match[1] : name;
 }
 
+// A room left out of the cooling (a garage, a bathroom, a room marked not cooled), so its outline isn't read as cooled.
+function notCooled(outline, room) {
+  return outline.kind === "not_cooled" || (outline.kind !== "refrigeration" && room?.included === false);
+}
+
 function roomDetail(room, shadeLoads) {
   if (shadeLoads) return room.final_w_m2 == null ? "" : `${fmt(room.final_w_m2, 0)} W/m²`;
   return room.area_m2 == null ? "" : `${fmt(room.area_m2)} m²`;
@@ -194,6 +199,7 @@ function renderPage(plan, page, options) {
         outline.line_style === "dashed" ? "assumed" : "",
         outline.line_style === "dotted" ? "estimated" : "",
         outline.kind === "refrigeration" ? "refrigeration" : "",
+        notCooled(outline, room) ? "not-cooled" : "",
         outline.room_id === options.selectedRoom ? "selected" : "",
         group ? "joined" : "",
         options.shadeLoads ? "load-shaded" : "",
@@ -208,7 +214,7 @@ function renderPage(plan, page, options) {
             : "";
       const points = outline.points.map((point) => `${point[0]},${point[1]}`).join(" ");
       const level = outline.level ? `, ${escapeHtml(outline.level)}` : "";
-      const detail = roomDetail(room, options.shadeLoads);
+      const detail = [roomDetail(room, options.shadeLoads), notCooled(outline, room) ? "not cooled" : ""].filter(Boolean).join(" · ");
       const size = !silent && outline.label_point ? labelSize(outline, name, scaleWidth) : null;
       let marker = "";
       if (!size && !silent) {
@@ -273,7 +279,7 @@ export function planSvg(
 }
 
 export function lineLegend() {
-  return `<div class="job-legend" aria-label="Plan evidence legend"><span><i class="job-key"></i>Measured from the drawing</span><span><i class="job-key dashed"></i>Assumed: outline or scale not checked against a printed dimension</span><span><i class="job-key dotted"></i>AI estimate or room not traced</span></div>`;
+  return `<div class="job-legend" aria-label="Plan evidence legend"><span><i class="job-key"></i>Measured from the drawing</span><span><i class="job-key dashed"></i>Assumed: outline or scale not checked against a printed dimension</span><span><i class="job-key dotted"></i>AI estimate or room not traced</span><span><i class="job-key not-cooled"></i>Not cooled</span></div>`;
 }
 
 export function roomList(plan) {

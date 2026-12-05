@@ -1969,3 +1969,61 @@ test("out-of-date skill answers count as finished, with the earlier answers kept
   await page.goto("/?preview=1#/job/job-1/drawings");
   await expect(page.locator("[data-ai-activity]")).toContainText("AI checks: 6 of 6 finished · earlier answers kept, out of date");
 });
+
+test("rooms counted on the result are the rooms the final load includes, as in the report", async ({ page }) => {
+  // Mosman, 2026-11-29: the screen said 24 rooms counted while the report (and its load) had 22 rooms.
+  const fixture = copy(doneFixture);
+  fixture.status.phase1_complete = true;
+  fixture.status.results_ready = true;
+  fixture.status.result_stale = false;
+  fixture.final_report.included_scope_peak = { final_design_total_kw: 16, design_total_kw: 16, display_hour: 15 };
+  fixture.final_report.room_peaks = [
+    { name: "Bar", design_total_kw: 3.8 },
+    { name: "Kitchen", design_total_kw: 12.2 },
+  ];
+  fixture.rooms.forEach((room) => {
+    if (room.name === "Bar") room.final_kw = 3.8;
+    if (room.name === "Kitchen") room.final_kw = 12.2;
+    if (room.name === "Shop") room.final_kw = null; // cooled, but no load yet
+  });
+  await realContractPreview(page, fixture);
+  await page.goto(`/?preview=1#/job/${fixture.status.id}/results`);
+  await expect(page.locator("[data-rooms-counted]")).toHaveText("2 rooms counted");
+});
+
+test("rooms that aren't cooled are greyed and labelled on the plan", async ({ page }) => {
+  const fixture = copy(doneFixture);
+  const shop = fixture.rooms.find((room) => room.name === "Shop");
+  shop.kind = "not_cooled";
+  shop.included = false;
+  fixture.outlines.find((outline) => outline.room_id === shop.room_id).kind = "not_cooled";
+  await realContractPreview(page, fixture);
+  await page.goto(`/?preview=1#/job/${fixture.status.id}/drawings`);
+  await expect(page.locator(".job-plan polygon.not-cooled").first()).toBeVisible();
+  await expect(page.locator(`.job-plan polygon.not-cooled[data-room-id="${shop.room_id}"]`)).toHaveCount(1);
+  await expect(page.locator(".job-plan polygon.not-cooled")).toHaveCount(1);
+  await expect(page.locator(".job-legend").first()).toContainText("Not cooled");
+});
+
+test("the weather dropdown names the AI's pick, its distance from the site and why", async ({ page }) => {
+  await preview(page);
+  const status = { ...plan.status, id: project.id, name: project.name, stage: "drawings",
+    weather_locations: ["Melbourne", "Sydney"], weather_location: "", weather_ai_pick: "Sydney",
+    weather_ai_distance_km: 18, weather_ai_far: false };
+  await page.route("**/api/job-status**", (route) => route.fulfill({ json: status }));
+  await page.goto("/?preview=1#/job/job-1/details");
+  const choice = page.locator('select[name="weather_location"] option[value=""]');
+  await expect(choice).toHaveText("Use the AI selection: Sydney (18 km from the site)");
+  await expect(page.getByText("Why the AI picked Sydney: Melrose Park site text")).toBeVisible();
+  await expect(page.getByText("more than 50 km from the site")).toHaveCount(0);
+
+  status.weather_ai_distance_km = 120;
+  status.weather_ai_far = true;
+  await page.reload();
+  await expect(choice).toHaveText("Use the AI selection: Sydney (120 km from the site)");
+  await expect(page.getByText("Sydney is more than 50 km from the site; check it suits the site's climate.")).toBeVisible();
+
+  Object.assign(status, { weather_ai_pick: "", weather_ai_why: "", weather_ai_distance_km: null, weather_ai_far: false });
+  await page.reload();
+  await expect(choice).toHaveText("Use the AI selection (not picked yet)");
+});

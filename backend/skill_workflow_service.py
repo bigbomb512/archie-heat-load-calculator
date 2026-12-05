@@ -25,7 +25,7 @@ from copy import deepcopy
 from pathlib import Path
 
 from backend.vision_extraction_service import _atomic_json
-from backend.job_runner import BackgroundJob, JobCancelled, checkpoint, recovery, step_state, _context, _write_json
+from backend.job_runner import BackgroundJob, JobCancelled, checkpoint, recovery, step_state, _context, _write_json, out_of_process_enabled
 from backend.job_runner import _process_alive
 from ai.skill_registry import compose_subskill_instructions, instruction_path, load_subskill_registry, subskill_instructions_fingerprint
 from ai.vision_extraction import select_page_groups
@@ -38,7 +38,8 @@ _LOCK = threading.Lock()
 _PROJECT_LOCKS: dict[str, threading.Lock] = {}
 _RUNNING: set[str] = set()
 _RUNNING_FOLDERS: dict[str, str] = {}
-_CONTROL = BackgroundJob("skill_workflow_run.json", [("review", "Reviewing drawings")], "skill-control", "Review interrupted")
+_CONTROL = BackgroundJob("skill_workflow_control.json", [("review", "Reviewing drawings")],
+                         "skill-control", "Review interrupted", entry="backend.skill_workflow_service:_CONTROL")
 from backend.ai_provider import parallel_calls
 _GEOMETRY_VECTOR_DPI = 180
 LOGGER = logging.getLogger(__name__)
@@ -468,6 +469,8 @@ INTERRUPTED_REMEDIATION = "Retry to finish the remaining steps; finished steps a
 
 
 def is_running(project):
+    if out_of_process_enabled():
+        return _CONTROL.status(project)["step_state"] == "active"
     return project["id"] in _RUNNING or str(Path(project["review_dir"]).resolve()) in _RUNNING_FOLDERS
 
 
@@ -477,6 +480,10 @@ def _orphaned(manifest, project_id, root=None):
     if (manifest.get("status") not in {"queued", "running"} or project_id in _RUNNING
             or root is not None and _RUNNING_FOLDERS.get(str(Path(root).resolve())) == manifest.get("run_id")):
         return False
+    if out_of_process_enabled() and root is not None:
+        control = _CONTROL.status({"id": project_id, "review_dir": str(root)})
+        if control.get("run_id") == manifest.get("run_id") and control["step_state"] == "active":
+            return False
     pid = manifest.get("pid")
     return not (pid != os.getpid() and _process_alive(pid))
 
@@ -3509,12 +3516,17 @@ def _run_checked_subskill(check, *args):
         _context.check = None
 
 
-def _run_worker(web, project, run_id, source_fp, catalog):
+def _run_worker(web, project, run_id, source_fp, catalog, control_fields=None):
     paths = _project_paths(project)
     run_path = paths["manifest"]
     registry = load_subskill_registry()
     subskill_defs = {row["id"]: row for row in registry["subskills"]}
     selected_parents = set(catalog.get("enabled_skill_ids", catalog.get("pilot_skill_ids", [])))
+    with _project_lock(project["id"]):
+        current = _read(run_path, {})
+        if current.get("run_id") == run_id:
+            current["pid"] = os.getpid()
+            _write_manifest(run_path, current)
     def check():
         current = _read(run_path, {})
         if current.get("run_id") != run_id or current.get("restart_requested"):
@@ -3808,14 +3820,22 @@ def _run_worker(web, project, run_id, source_fp, catalog):
                     _RUNNING.discard(project["id"])
                     _RUNNING_FOLDERS.pop(root_key, None)
             if restart:
-                post(web, project, {"action": "retry", "scope": manifest.get("restart_scope") or manifest.get("scope", "phase1_envelope")})
+                if control_fields is None:
+                    post(web, project, {"action": "retry", "scope": manifest.get("restart_scope") or manifest.get("scope", "phase1_envelope")})
+                else:
+                    _post(web, project, {"action": "retry", "scope": manifest.get("restart_scope") or manifest.get("scope", "phase1_envelope")},
+                          continuation_fields=control_fields)
         if restart:
             return
         if cancelled:
             return
         elif queued_scope in _WORKFLOW_SCOPES:
             try:
-                post(web, project, {"action": "start", "scope": queued_scope, "automatic": True})
+                if control_fields is None:
+                    post(web, project, {"action": "start", "scope": queued_scope, "automatic": True})
+                else:
+                    _post(web, project, {"action": "start", "scope": queued_scope, "automatic": True},
+                          continuation_fields=control_fields)
             except Exception:
                 with _project_lock(project["id"]):
                     manifest = _read(run_path, {})
@@ -4536,7 +4556,7 @@ def post(web, project, data):
         return _post(web, project, data)
 
 
-def _post(web, project, data):
+def _post(web, project, data, continuation_fields=None):
     action = str((data or {}).get("action", "start"))
     if action == "review_finding":
         return _review_finding(web, project, data)
@@ -4574,7 +4594,7 @@ def _post(web, project, data):
                 return response
         if action in {"resume", "restart"}:
             action = "retry" if existing.get("status") in {"failed", "blocked", "stale", "needs_review", "queued", "running"} else "start"
-        if is_running(project):
+        if is_running(project) and continuation_fields is None:
             running_manifest = _read(paths["manifest"], {})
             if (data.get("automatic") is True and scope == "phase1_envelope"
                     and (running_manifest.get("scope") != scope
@@ -4591,7 +4611,8 @@ def _post(web, project, data):
         # an interrupted run (for example, after a local server restart). Do
         # not deduplicate forever against that orphaned state; make the
         # interruption visible and require the deliberate retry action.
-        if existing.get("status") in {"queued", "running"} and not _orphaned(existing, project["id"], paths["root"]):
+        if (continuation_fields is None and existing.get("status") in {"queued", "running"}
+                and not _orphaned(existing, project["id"], paths["root"])):
             response = _response(web, project)       # another live server process is running it
             response["deduplicated"] = True
             return response
@@ -4636,8 +4657,31 @@ def _post(web, project, data):
             _RUNNING_FOLDERS.pop(str(paths["root"].resolve()), None)
             raise
         _USAGE_STOPPED.pop(str(paths["root"].resolve()), None)  # a new run tries again
-    thread = threading.Thread(target=_run_worker, args=(web, deepcopy(project), manifest["run_id"], source_fp, catalog), daemon=True)
-    thread.start()
+    fields = {"run_id": manifest["run_id"], "source_fp": source_fp, "catalog": catalog,
+              "review_dir": str(paths["root"])}
+    if continuation_fields is not None:
+        continuation_fields.update(fields)
+        _CONTROL.request_restart(project)
+    elif out_of_process_enabled():
+        _CONTROL.start(web, project, fields,
+                       lambda web, project_id, step: run_job(web, project_id, step, fields))
+        with _LOCK:
+            _RUNNING.discard(project["id"])
+            _RUNNING_FOLDERS.pop(str(paths["root"].resolve()), None)
+    else:
+        threading.Thread(target=_run_worker,
+                         args=(web, deepcopy(project), manifest["run_id"], source_fp, catalog),
+                         daemon=True).start()
     response = _response(web, project)
     response["deduplicated"] = False
     return response
+
+
+def run_job(web, project_id: str, step, fields: dict) -> dict | None:
+    try:
+        project = web.project_by_id(project_id) if hasattr(web, "project_by_id") else None
+    except ValueError:
+        project = None
+    project = project or {"id": project_id, "review_dir": fields["review_dir"]}
+    _run_worker(web, project, fields["run_id"], fields["source_fp"], fields["catalog"], fields)
+    return None
