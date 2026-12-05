@@ -3743,6 +3743,7 @@ def _p0_trace_rows(root, record, polygons):
         if signed_twice_area < 0:
             coords = list(reversed(coords))
         results.append({"room_id": room_id, "room_label": row["label"], "level_name": page_level, "page": page,
+            **({"number": row["number"]} if "number" in row else {}),
             "points_image_px": coords, "snapped_line_ids": [None] * len(coords),
             "calibration": calibration, "part_index": indexes[row["label"]], "part_count": counts[row["label"]],
             "ai_measured_area_m2": room_outline.area_m2(row.get("net_polygon") or polygon, mm_per_px),
@@ -3830,8 +3831,13 @@ def _apply_p0_room_names(web, project, root, record, validated, *, defer=False):
     # Rooms named by their use must be in the room list before their outlines are saved.
     from backend import room_proposal
     level = _page_level(root, packet["page"])
-    # A house's room names from the page reading become rooms when the AI gives one to an area.
-    read_names = {str(name).casefold(): str(name) for name in packet.get("read_room_names", [])}
+    # A house's room names from the page reading become rooms when the AI gives one to an area; so does a name the
+    # question offered for this plan (run C on Mosman, 2026-11-30: "Storage" is printed on the lower ground floor, but
+    # the room list only had a "Storage" on another floor, so all nine areas named Storage were dropped). A name the
+    # floor already has is not added twice (room_proposal skips an identity it already lists).
+    read_names = {str(name).casefold(): str(name)
+                  for name in [*packet.get("read_room_names", []), *packet.get("room_names", [])]
+                  if str(name).strip() and str(name) != room_outline.NOT_A_ROOM}
     named = sorted({read_names[str(name).casefold()] for name in names.values() if str(name).casefold() in read_names}
                    | {read_names[str(item["room"]).casefold()] for split in splits for item in split["rooms"]
                       if str(item["room"]).casefold() in read_names})
@@ -3845,20 +3851,30 @@ def _apply_p0_room_names(web, project, root, record, validated, *, defer=False):
     by_room = {}
     for index, name in names.items():
         if name != room_outline.NOT_A_ROOM:
-            by_room.setdefault(name, []).append(areas[index])
-    polygons = [{"label":name, "polygon":polygon, "method":"enclosed_walls"}
-                for name,parts in by_room.items() for polygon in parts]
+            by_room.setdefault(name, []).append((index + 1, areas[index]))
+    polygons = [{"label":name, "number":number, "polygon":polygon, "method":"enclosed_walls"}
+                for name,parts in by_room.items() for number,polygon in parts]
     for split in splits:
         line, report = room_outline.snap_polyline(split["line"], segments, snap_px)
         pieces = room_outline.split_area(areas[split["area_index"]], line, split["rooms"])
-        polygons.extend({"label":name,"polygon":polygon,"method":"ai_split_snapped",
+        polygons.extend({"label":name,"number":split["area_index"] + 1,"polygon":polygon,"method":"ai_split_snapped",
                          "note":split.get("feature", "") + f"; snapped {sum(item['snapped'] for item in report)}/{len(report)} segments"}
                         for name,polygon in pieces.items())
+    skipped_areas = []
     rows = _p0_trace_rows(root, record, polygons)
+    page_level = _outline_plan_level(root, packet["page"])
+    if not page_level:
+        rows = []
+    placed = {(row.get("number"), row.get("room_label")) for row in rows}
+    skipped_areas.extend({"number": row["number"], "room": row["label"],
+                          "reason": "No page level for room identity." if not page_level else
+                                    "Room is not present on this page level."}
+                         for row in polygons if (row["number"], row["label"]) not in placed)
     prepared = reviewer_room_geometry_service.persist_ai_determined_traces(web, project, rows,
-        record["run_id"], record["quality_label"], replace_pages=[packet["page"]], defer=defer)
+        record["run_id"], record["quality_label"], replace_pages=[packet["page"]], defer=defer,
+        skipped_areas=skipped_areas)
     record.update({"status":_status_for_accuracy("ai_determined",record["accuracy"]), "source":"ai_determined",
-        "applied_value":{"rooms":_p0_result_rooms(prepared),
+        "applied_value":{"rooms":_p0_result_rooms(prepared), "skipped_areas": skipped_areas,
                         "label":record["quality_label"]}, "validation":validated, "block_reason":""})
     return record
 

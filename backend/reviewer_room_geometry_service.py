@@ -192,7 +192,8 @@ def outline_overlaps(root):
             for trace_id, conflict in sorted(flagged.items(), key=lambda item: (item[1].get("page") or 0, str(item[1].get("room_label"))))]
 
 
-def persist_ai_determined_traces(web, project, rows, ai_run_id, quality_label, replace_pages=None, replace_room_labels=None, defer=False):
+def persist_ai_determined_traces(web, project, rows, ai_run_id, quality_label, replace_pages=None, replace_room_labels=None,
+                                 defer=False, skipped_areas=None):
     """Replace AI geometry for the rerun plan pages, keeping reviewer traces authoritative.
 
     replace_room_labels limits the replacement to those rooms: the open-plan outline task draws only the rooms the
@@ -201,19 +202,29 @@ def persist_ai_determined_traces(web, project, rows, ai_run_id, quality_label, r
     current_artifact = reviewer_room_geometry.validate_artifact(_read(paths["artifact"], reviewer_room_geometry.empty_artifact()))
     pdf_fp = _source_pdf_fingerprint(paths)
     vector_fps = _vector_page_fingerprints(paths)
-    room_lookup = {row.get("room_id"): row for row in _rooms(paths)}
+    rooms = _rooms(paths)
+    room_lookup = {row.get("room_id"): row for row in rooms}
     current = reviewer_room_geometry.active_records(current_artifact, pdf_fp, [], page_fingerprints=vector_fps)
     human_room_ids = {row.get("room_id") for row in current if row.get("declaration_source", "reviewer") == "reviewer"}
     prepared = []
     for row in rows:
         room_id, page, points = row.get("room_id"), row.get("page"), row.get("points_image_px")
         room = room_lookup.get(room_id)
-        if not room or room_id in human_room_ids:
-            continue
-        # Turramurra: never save a page's trace under a same-named room from another floor.
+        # A same-named room on another floor cannot own this page's outline.
         from ai.page_inventory import level_key
-        if row.get("level_name") and level_key(room.get("level_name")) != level_key(row["level_name"]):
-            raise ValueError("AI room outline room identity belongs to another plan level.")
+        page_level = row.get("level_name")
+        if page_level and (not room or level_key(room.get("level_name")) != level_key(page_level)):
+            local_id = room_identity(row.get("room_label", ""), page_level)
+            room = next((candidate for candidate in rooms if candidate.get("room_id") == local_id
+                         and level_key(candidate.get("level_name")) == level_key(page_level)), None)
+            room_id = local_id if room else None
+        if not room:
+            if skipped_areas is not None:
+                skipped_areas.append({"number": row.get("number"), "room": row.get("room_label"),
+                                      "reason": "Room is not present on this page level."})
+            continue
+        if room_id in human_room_ids:
+            continue
         if page not in vector_fps or not isinstance(points, list) or len(points) < 4:
             raise ValueError("AI room outline does not reference a current room and plan page.")
         calibration = deepcopy(row.get("calibration") or {})
