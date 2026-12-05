@@ -20,7 +20,8 @@ MAX_CYCLES = 3
 MAX_ATTEMPTS = 3
 _JOB = BackgroundJob(JOB_FILE, [("audit", "Checking the empty-room model"),
     ("investigate", "Checking the drawings"), ("rebuild", "Updating the empty-room model")],
-    "archie-phase1-supervisor", "Checking the empty-room model was interrupted. Resume to keep the saved drawing answers.")
+    "archie-phase1-supervisor", "Checking the empty-room model was interrupted. Resume to keep the saved drawing answers.",
+    entry="backend.phase1_supervisor_service:_JOB")
 COMFORT = {"comfort_hvac", "comfort_hvac_with_process_exception"}
 SUCCESS = {"applied", "applied_fallback", "below_accuracy_bar"}
 PHASE1_TASKS = {"P0_room_outlines", "P0_room_sizes", "P3_boundaries", "P3_surroundings", "P4_storefront_wall", "P4_openings", "P5_roof", "P7_ceiling_heights"}
@@ -911,6 +912,15 @@ def ai_unavailable(project):
     return ""
 
 
+
+def run_job(web, project_id: str, step, fields: dict, project: dict | None = None) -> dict | None:
+    project = project if project is not None else web.project_by_id(project_id)
+    current = web.project_by_id(project_id) if web is not None else project
+    result = run(web, current, step)
+    result["source_fingerprint"] = source_fingerprint(current)
+    return result
+
+
 def start(web, project, action="start", expected_run_id=None):
     from backend.job_progress import stage_blocker, blocked_status
     if action == "restart":
@@ -929,11 +939,4 @@ def start(web, project, action="start", expected_run_id=None):
     if previous.get("status") == "done" and previous.get("source_fingerprint") != source_fingerprint(project):
         fields = {}
     fields.setdefault("supervision_id", uuid.uuid4().hex)
-
-    def work(web, project_id, step):
-        current = web.project_by_id(project_id) if web is not None else project
-        result = run(web, current, step)
-        result["source_fingerprint"] = source_fingerprint(current)
-        return result
-
-    return _JOB.start(web, project, fields, work, action=action, expected_run_id=expected_run_id)
+    return _JOB.start(web, project, fields, lambda web, project_id, step: run_job(web, project_id, step, fields, project=project), action=action, expected_run_id=expected_run_id)

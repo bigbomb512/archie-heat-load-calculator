@@ -107,6 +107,27 @@ class RoomListTests(unittest.TestCase):
             # Bedroom numbering (the original use of this mechanism) still replaces only bedrooms.
             self.assertEqual(room_proposal.numbered_bedroom_levels(root), set())
 
+    def test_a_name_only_room_the_numbered_rooms_replace_is_not_listed_again(self):
+        # Mosman, 2026-11-29: a step named "Family" and "Bedroom" by use while others numbered Family (1), (2) and
+        # Bedroom 3, 4 on the same levels; the plain names came back as rooms whose use could never be saved.
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            room_proposal.save_use_named_rooms(root, "P0_unnamed_space", 2, "LGF", ["Family", "Cellar"], "run-1")
+            room_proposal.save_use_named_rooms(root, "P0_unnamed_space", 4, "First Floor", ["Bedroom"], "run-1")
+            room_proposal.save_numbered_rooms(root, "P0_numbered_repeat:P0_room_outlines:page-2", 2, "LGF",
+                                              [("Family (1)", "Family"), ("Family (2)", "Family")], "run-1")
+            room_proposal.save_use_named_rooms(root, "P0_numbered_bedrooms", 4, "First Floor",
+                                               ["Bedroom 3", "Bedroom 4"], "run-1", derived_from_repeated_label=True)
+            room_proposal.save_use_named_rooms(root, "P0_unnamed_space", 3, "Ground Floor", ["Family"], "run-1")
+            proposal = room_proposal.room_proposal({"local_room_inference_proposal": {"rooms": []}}, root)
+            labels = {(row["label"], row["level_name"]) for row in proposal["rooms"]}
+            self.assertEqual(labels, {("Family (1)", "LGF"), ("Family (2)", "LGF"), ("Cellar", "LGF"),
+                                      ("Bedroom 3", "First Floor"), ("Bedroom 4", "First Floor"),
+                                      ("Family", "Ground Floor")})
+            # Every listed room has a room-use record, so a use chosen on screen can be saved for it.
+            rows = room_use_resolution._room_rows({}, {}, proposal)
+            self.assertEqual({(row["label"], row["level_name"]) for row in rows}, labels)
+
     def test_merged_rooms_use_override_carries_to_each_numbered_room(self):
         building = {"spaces": [{"name": "Ensuite", "level_name": "First Floor"}]}
         merged = room_use_resolution.resolve(building, dwelling_context={"is_dwelling": True, "evidence": []})

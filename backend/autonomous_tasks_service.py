@@ -783,13 +783,62 @@ def _p0_plan_names(root, page_number):
             # The saved inference can predate a better text-layer reading. In
             # particular, letter-spaced labels on house plans (BEDROOM 2,
             # ENSUITE, WIR) were omitted while their walls were already found.
-            from ai import room_inference
-            spatial = next((row for row in _read(Path(root) / "spatial_ocr.json", {}).get("pages", [])
-                            if row.get("page") == page_number), {})
-            names.update(label for label, _area in room_inference._spatial_label_items(spatial))
+            names.update(_spatial_plan_names(root, page_number))
+            names.update(name for name, _point in _new_printed_labels(root, page_number, names))
     except PACKET_ERRORS:
         return set()
     return {str(name) for name in names if str(name).strip()}
+
+
+def _printed_house_labels(root, page_number):
+    """[(room name, (x, y))] printed on a house plan page, in text-layer units, read with a fixed list of house room
+    words (ai/printed_room_names.py), worked out once while spatial_ocr.json is unchanged."""
+    def compute():
+        from ai import printed_room_names
+        spatial = next((row for row in _read(Path(root) / "spatial_ocr.json", {}).get("pages", [])
+                        if row.get("page") == page_number), {})
+        return printed_room_names.house_room_labels(spatial)
+    return _memo_by_files("printed_house_labels", root, ("spatial_ocr.json",), compute, page_number)
+
+
+PRINTED_SAME_LINE = 2.0   # text-layer units: a printed label this close to a placed one is that label
+
+
+def _new_printed_labels(root, page_number, names):
+    """The printed house room labels (_printed_house_labels) on a line none of `names` already matches.
+
+    The AI page reading decides which names the naming steps look for, so a name it missed was never placed (Mosman's
+    lower ground floor, 2026-12-01: the luna runs missed GYM, HOME THEATRE and WINE CELLAR). A line a name already
+    matches keeps that name's spelling, so "ENS" listed as "Ens" stays one label and isn't also read as "Ensuite"."""
+    printed = _printed_house_labels(root, page_number)
+    if not printed:
+        return []
+    from ai import room_inference
+    spatial = next((row for row in _read(Path(root) / "spatial_ocr.json", {}).get("pages", [])
+                    if row.get("page") == page_number), {})
+    spelling = {}
+    for name in sorted(str(name) for name in names):
+        spelling.setdefault("".join(name.casefold().split()), name)
+    placed = [((bbox[0] + bbox[2]) / 2.0, (bbox[1] + bbox[3]) / 2.0)
+              for text, bbox in room_inference._text_item_lines(spatial.get("standalone_text_items") or [])
+              if "".join(str(text).casefold().split()) in spelling]
+    # A printed name the names already hold in another case or spacing ("Home Office", "Home office") takes their
+    # spelling, so it can't become a second room.
+    return [(spelling.get("".join(name.casefold().split()), name), point) for name, point in printed
+            if not any(abs(point[0] - x) <= PRINTED_SAME_LINE and abs(point[1] - y) <= PRINTED_SAME_LINE for x, y in placed)]
+
+
+def _spatial_plan_names(root, page_number):
+    """The room labels in one page's text layer, worked out once while spatial_ocr.json is unchanged.
+
+    A round of drawing questions asks for each plan's names about 30 times; parsing the page's text items each time
+    took 5 s of every round on Mosman (2026-11-30)."""
+    def compute():
+        from ai import room_inference
+        spatial = next((row for row in _read(Path(root) / "spatial_ocr.json", {}).get("pages", [])
+                        if row.get("page") == page_number), {})
+        return sorted({label for label, _area in room_inference._spatial_label_items(spatial)})
+    return _memo_by_files("spatial_plan_names", root, ("spatial_ocr.json",), compute, page_number)
 
 
 def _p0_label_points(root, page_number, context):
@@ -802,7 +851,9 @@ def _p0_label_points(root, page_number, context):
     if not items:
         return []
     names = _p0_plan_names(root, page_number)
-    wanted = {"".join(name.casefold().split()): name for name in names}
+    wanted = {}
+    for name in sorted(names):   # two spellings of one name ("WIR", "Wir"): the same one every run, not the set's order
+        wanted.setdefault("".join(name.casefold().split()), name)
     in_title = room_inference.title_block_test(spatial, items)
     scale = float(context.get("image_scale") or 1.0)   # the text layer is measured from the page box, as the shapes are
     found = []
@@ -811,6 +862,9 @@ def _p0_label_points(root, page_number, context):
         if not name or in_title({"bbox": bbox}):
             continue
         found.append((name, ((bbox[0] + bbox[2]) / 2.0 * scale, (bbox[1] + bbox[3]) / 2.0 * scale)))
+    from backend import house_windows_service
+    if house_windows_service.is_dwelling(root):
+        found += [(name, (x * scale, y * scale)) for name, (x, y) in _new_printed_labels(root, page_number, names)]
     return sorted(found)
 
 
@@ -1653,16 +1707,25 @@ def _completed_wall_styles(root, page, context, calibration, wall_style_ids):
     about 12 s (Global Exchange), and the drawing tasks rebuild their questions every round."""
     expected = len({row["label"] for row in _inferred_rooms_for_plan(root, page)})
     mm_per_px = context.get("declared_mm_per_px") or calibration["mm_per_px"]
+    from backend import house_windows_service
+    house = house_windows_service.is_dwelling(root)
     key = autonomous_tasks.fingerprint({"summary": context.get("summary"), "viewport": list(context["viewport"]),
                                         "chosen": sorted(wall_style_ids), "expected": expected,
                                         "mm_per_px": round(float(mm_per_px), 6),
-                                        "version": [room_outline.WALL_STYLE_TRIES, room_outline.MIN_MORE_FLOOR_M2]})
+                                        "version": [room_outline.WALL_STYLE_TRIES, room_outline.MIN_MORE_FLOOR_M2,
+                                                    room_outline.HOUSE_MAX_ENCLOSED_M2 if house else None]})
     path = Path(root) / "ai_tasks" / WALL_STYLE_COMPLETION_FILE
     saved = _read(path, {})
     if isinstance(saved.get(key), dict):
         return list(saved[key]["styles"]), list(saved[key]["added"])
-    styles, added = room_outline.complete_wall_styles(context["objects"], context["viewport"], mm_per_px, wall_style_ids,
-                                                      expected, context.get("summary"))
+    chosen = list(wall_style_ids)
+    if house:
+        # A chosen style enclosing an impossible room (a sheet frame, a site boundary) is taken out first, and the
+        # completion never adds one (2026-11-30, Mosman).
+        chosen, _removed = room_outline.prune_wall_styles(context["objects"], context["viewport"], mm_per_px, chosen)
+    styles, added = room_outline.complete_wall_styles(context["objects"], context["viewport"], mm_per_px, chosen,
+                                                      expected, context.get("summary"),
+                                                      max_room_m2=room_outline.HOUSE_MAX_ENCLOSED_M2 if house else None)
     saved = _read(path, {})
     saved[key] = {"styles": styles, "added": added}
     _write(path, saved)
@@ -2050,9 +2113,11 @@ def _same_sketched_space(points, sketches, share=0.5):
 def _p0_corner_packets(root, force=False):
     """Each AI sketch (the tenancy, open-plan rooms, floor with no room) is redrawn from the drawing's own corners: the
     plan around the sketch with its drawn corners numbered, and the AI lists them in order (2026-10-24)."""
-    from shapely.geometry import Polygon
+    from shapely.geometry import Point, Polygon
     from shapely.ops import unary_union
+    from backend import house_windows_service
     result = []
+    dwelling = house_windows_service.is_dwelling(root)
     for page in _p0_main_geometry_pages(root):
         number = page["page"]
         subjects = _corner_subjects(root, number)
@@ -2082,16 +2147,24 @@ def _p0_corner_packets(root, force=False):
             if union.is_empty:
                 continue
             main = max(getattr(union, "geoms", [union]), key=lambda part: part.area)
-            # The tenancy is the whole floor: show the whole plan, as its sketch may have left part of it out. A room is
-            # shown within the corner-built tenancy (its sketch may be a fragment of it), else around its sketch.
+            # A shop room may be a fragment of its tenancy, so include that outline. In a dwelling the tenancy is the
+            # whole floor; keep each room's question around its own sketch.
             tenancy = _tenancy_polygon(root, number) if room is not None else None
             if room is None:
                 region = tuple(context["viewport"])
-            elif tenancy is not None:
+            elif tenancy is not None and not dwelling:
                 region = room_outline.corner_region(unary_union([tenancy, union]), context["viewport"], mm_per_px, margin_mm=1000.0)
             else:
                 region = room_outline.corner_region(union, context["viewport"], mm_per_px)
             corners, kinds = room_outline.corner_candidates(context["objects"], wall_style_ids, region, mm_per_px, with_kinds=True)
+            if room is not None and len(corners) > room_outline.CORNER_LIMIT:
+                # A dense plan can stay over the limit after the coarsest merge (Mosman's first-floor Bedroom: 141
+                # points); keep the points nearest the room's sketch, in the same reading order.
+                outline = main.exterior
+                nearest = set(sorted(range(len(corners)), key=lambda index: outline.distance(Point(corners[index])))[
+                    :room_outline.CORNER_LIMIT])
+                corners = [point for index, point in enumerate(corners) if index in nearest]
+                kinds = [kind for index, kind in enumerate(kinds) if index in nearest]
             subject = room or "the tenancy"
             if len(corners) < 3:
                 # Nothing to snap to: the AI's sketch stays as the outline, labelled (it is never left blocked).
@@ -3670,6 +3743,7 @@ def _p0_trace_rows(root, record, polygons):
         if signed_twice_area < 0:
             coords = list(reversed(coords))
         results.append({"room_id": room_id, "room_label": row["label"], "level_name": page_level, "page": page,
+            **({"number": row["number"]} if "number" in row else {}),
             "points_image_px": coords, "snapped_line_ids": [None] * len(coords),
             "calibration": calibration, "part_index": indexes[row["label"]], "part_count": counts[row["label"]],
             "ai_measured_area_m2": room_outline.area_m2(row.get("net_polygon") or polygon, mm_per_px),
@@ -3748,6 +3822,15 @@ def _apply_p0_room_names(web, project, root, record, validated, *, defer=False):
     walls, areas, segments = _p0_walls_areas(root, packet["page"], context, packet["calibration"],
                                              packet.get("wall_style_ids", []), packet.get("raster_mode", False))
     names, splits = validated["names"], validated["splits"]
+    # The areas are found again here, and the names already saved for the plan steer how walls are found; answers
+    # applied earlier in the same round can change them. Then the reply's numbers no longer point at the areas the
+    # question showed: an all-luna Mosman run (2026-11-30) asked about 31 areas, found fewer here, and the whole
+    # drawing-questions job crashed. The reply is refused instead, like any reply that doesn't fit the plan.
+    shown = packet.get("area_count")
+    used = [index for index in names] + [split["area_index"] for split in splits]
+    if (isinstance(shown, int) and shown != len(areas)) or any(not 0 <= int(index) < len(areas) for index in used):
+        raise ValueError(f"The plan's enclosed areas changed after the question was asked ({shown} then, {len(areas)} "
+                         "now); the question needs asking again.")
     from backend import house_windows_service
     if house_windows_service.is_dwelling(root):
         names, numbered_bedrooms = _number_repeated_house_bedrooms(
@@ -3757,8 +3840,13 @@ def _apply_p0_room_names(web, project, root, record, validated, *, defer=False):
     # Rooms named by their use must be in the room list before their outlines are saved.
     from backend import room_proposal
     level = _page_level(root, packet["page"])
-    # A house's room names from the page reading become rooms when the AI gives one to an area.
-    read_names = {str(name).casefold(): str(name) for name in packet.get("read_room_names", [])}
+    # A house's room names from the page reading become rooms when the AI gives one to an area; so does a name the
+    # question offered for this plan (run C on Mosman, 2026-11-30: "Storage" is printed on the lower ground floor, but
+    # the room list only had a "Storage" on another floor, so all nine areas named Storage were dropped). A name the
+    # floor already has is not added twice (room_proposal skips an identity it already lists).
+    read_names = {str(name).casefold(): str(name)
+                  for name in [*packet.get("read_room_names", []), *packet.get("room_names", [])]
+                  if str(name).strip() and str(name) != room_outline.NOT_A_ROOM}
     named = sorted({read_names[str(name).casefold()] for name in names.values() if str(name).casefold() in read_names}
                    | {read_names[str(item["room"]).casefold()] for split in splits for item in split["rooms"]
                       if str(item["room"]).casefold() in read_names})
@@ -3772,20 +3860,30 @@ def _apply_p0_room_names(web, project, root, record, validated, *, defer=False):
     by_room = {}
     for index, name in names.items():
         if name != room_outline.NOT_A_ROOM:
-            by_room.setdefault(name, []).append(areas[index])
-    polygons = [{"label":name, "polygon":polygon, "method":"enclosed_walls"}
-                for name,parts in by_room.items() for polygon in parts]
+            by_room.setdefault(name, []).append((index + 1, areas[index]))
+    polygons = [{"label":name, "number":number, "polygon":polygon, "method":"enclosed_walls"}
+                for name,parts in by_room.items() for number,polygon in parts]
     for split in splits:
         line, report = room_outline.snap_polyline(split["line"], segments, snap_px)
         pieces = room_outline.split_area(areas[split["area_index"]], line, split["rooms"])
-        polygons.extend({"label":name,"polygon":polygon,"method":"ai_split_snapped",
+        polygons.extend({"label":name,"number":split["area_index"] + 1,"polygon":polygon,"method":"ai_split_snapped",
                          "note":split.get("feature", "") + f"; snapped {sum(item['snapped'] for item in report)}/{len(report)} segments"}
                         for name,polygon in pieces.items())
+    skipped_areas = []
     rows = _p0_trace_rows(root, record, polygons)
+    page_level = _outline_plan_level(root, packet["page"])
+    if not page_level:
+        rows = []
+    placed = {(row.get("number"), row.get("room_label")) for row in rows}
+    skipped_areas.extend({"number": row["number"], "room": row["label"],
+                          "reason": "No page level for room identity." if not page_level else
+                                    "Room is not present on this page level."}
+                         for row in polygons if (row["number"], row["label"]) not in placed)
     prepared = reviewer_room_geometry_service.persist_ai_determined_traces(web, project, rows,
-        record["run_id"], record["quality_label"], replace_pages=[packet["page"]], defer=defer)
+        record["run_id"], record["quality_label"], replace_pages=[packet["page"]], defer=defer,
+        skipped_areas=skipped_areas)
     record.update({"status":_status_for_accuracy("ai_determined",record["accuracy"]), "source":"ai_determined",
-        "applied_value":{"rooms":_p0_result_rooms(prepared),
+        "applied_value":{"rooms":_p0_result_rooms(prepared), "skipped_areas": skipped_areas,
                         "label":record["quality_label"]}, "validation":validated, "block_reason":""})
     return record
 
@@ -3906,10 +4004,21 @@ def _apply_p0_outlines(web, project, root, record, validated, *, defer=False):
             row["conflict"] = f"Area excludes {', '.join(taken)}, drawn inside it."
     rows = _p0_trace_rows(root, record, polygons)
     trace_kwargs = {"defer": True} if defer else {}
+    # Only rooms this reply outlines again are replaced, with the outlines this step drew before. A room whose sketch
+    # was thrown away (no area, or the same space as a traced room) keeps the outline it has: in an all-luna Mosman run
+    # (2026-11-30) the question was asked before the room names traced Kitchen, Dining, Entry, Laundry and Bedroom, and
+    # replacing every room the reply mentioned deleted their outlines and saved none.
+    drawn = {row["label"] for row in polygons} | {row.get("room_label") for row in rows if row.get("room_label")}
+    try:
+        sketched_before = {str(row.get("room_label", "")).casefold() for row in reviewer_room_geometry_service.current_records(
+                               reviewer_room_geometry_service._paths(project))
+                           if row.get("page") == record["packet"]["page"] and row.get("method") == "ai_outline_snapped"}
+    except (OSError, ValueError, TypeError, KeyError):
+        sketched_before = set()
+    replace = sorted(drawn | {row["room"] for row in validated if str(row["room"]).casefold() in sketched_before})
     prepared = reviewer_room_geometry_service.persist_ai_determined_traces(web, project, rows,
         record["run_id"], record["quality_label"], replace_pages=[record["packet"]["page"]],
-        replace_room_labels=[*{row["room"] for row in validated},
-                             *{row.get("room_label") for row in rows if row.get("room_label")}], **trace_kwargs)
+        replace_room_labels=replace, **trace_kwargs)
     record.update({"status":"below_accuracy_bar" if reviews else _status_for_accuracy("ai_determined",record["accuracy"]),"source":"ai_determined",
         "applied_value":{"rooms":_p0_result_rooms(prepared),"label":record["quality_label"],
                          **({"needs_review": reviews} if reviews else {})},
@@ -4570,8 +4679,23 @@ def _add_main_plan_linework(root):
     unsized = {row.get("page") for row in rows if isinstance(row, dict) and row.get("evidence_bucket") == "page_reading_main_plan"
                and not ((row.get("coordinate_systems") or {}).get("image_px") or {}).get("image_width")}
     have = {row.get("page") for row in rows if isinstance(row, dict)} - unsized
-    missing = sorted(page for page in {page for pages in page_inventory.main_plan_pages(readings).values() for page in pages} - have
-                     if vector_geometry.screenshot_for_page(screenshots, page))
+    wanted = sorted({page for pages in page_inventory.main_plan_pages(readings).values() for page in pages} - have)
+    # A main plan the first PDF analysis didn't pick has no page image, so its linework was never read and every room
+    # outline on it was refused ("does not reference a current room and plan page"): Mosman's second floor in two
+    # runs, 2026-11-30. Such a page is rendered the way the packet renders the others, then read like them.
+    ai_input = None
+    # Only once preparation has finished writing (and clearing) the packet's images, so a render isn't wiped.
+    prepared = _read(root / "page_preparation_job.json", {}).get("status") == "done"
+    for page in wanted:
+        if not prepared or not screenshots.exists() or vector_geometry.screenshot_for_page(screenshots, page):
+            continue
+        from ai import chatgpt_packet
+        ai_input = ai_input if ai_input is not None else _read(root / "ai_input.json", {})
+        target = screenshots / f"page_{int(page):03d}_floor_plan.png"
+        status = chatgpt_packet.render_high_res_page(ai_input, {"page": page}, target, chatgpt_packet.DEFAULT_DPI)
+        if not status.get("ok"):
+            print(f"Couldn't render main plan page {page}: {status.get('reason') or status.get('status')}", flush=True)
+    missing = [page for page in wanted if vector_geometry.screenshot_for_page(screenshots, page)]
     if not missing:
         return []
     refs = [{"page": page, "title": str(readings[page].get("title") or ""), "plan_role": "main_floor_plan",
@@ -4587,8 +4711,38 @@ def _add_main_plan_linework(root):
     return [row["page"] for row in added]
 
 
+def _add_main_plan_text(root):
+    """The text layer of the page reading's main plans that don't have one. Like their linework (_add_main_plan_linework),
+    it is read before the AI reads the pages, from a shortlist; Mosman's second floor (2026-11-30) wasn't on it, so the
+    plan had no printed room names to place and its rooms could only be named by asking. Read the way the first pass
+    reads a page (spatial_ocr.analyse_page), once page preparation has finished writing. Needs no AI. A failure leaves
+    the job as it was. Returns the pages added."""
+    from ai import page_inventory
+    readings = {int(number): row for number, row in (_read(root / "page_inventory.json", {}).get("pages") or {}).items()
+                if str(number).isdigit() and isinstance(row, dict)}
+    spatial = _read(root / "spatial_ocr.json", {})
+    rows = spatial.get("pages") if isinstance(spatial, dict) else None
+    if not isinstance(rows, list) or _read(root / "page_preparation_job.json", {}).get("status") != "done":
+        return []
+    have = {row.get("page") for row in rows if isinstance(row, dict)}
+    missing = sorted({page for pages in page_inventory.main_plan_pages(readings).values() for page in pages} - have)
+    source = str(_read(root / "ai_input.json", {}).get("source_pdf") or "")
+    if not missing or not source or not Path(source).is_file():
+        return []
+    try:
+        from pdf_pipeline import page_pool, spatial_ocr
+        added = page_pool.map_pdf_pages(spatial_ocr.analyse_page, source, [
+            {"page": page, "type": "floor_plan", "title": str(readings[page].get("title") or "")} for page in missing])
+    except Exception as error:      # any PDF library failure: the plan is still named by asking
+        print(f"Couldn't read the text of main plans {missing}: {error}", flush=True)
+        return []
+    _write(root / "spatial_ocr.json", {**spatial, "pages": sorted([*rows, *added], key=lambda row: row.get("page") or 0)})
+    return [row["page"] for row in added]
+
+
 def _run_all(web, project, root):
     _add_main_plan_linework(root)
+    _add_main_plan_text(root)
     _settle_unselected_pages(root)
     _finish_north(web, project, root)
     _refresh_site_tasks(root)

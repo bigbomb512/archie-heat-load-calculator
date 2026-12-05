@@ -88,6 +88,14 @@ class SummaryTests(unittest.TestCase):
                 self.assertEqual(summary["todos"][0]["id"], "stale")
                 self.assertEqual(summary["todos"][0]["actions"][0]["phase"], expected)
 
+    def test_a_job_with_a_final_result_updates_the_full_load_before_phase2_is_complete(self):
+        # Mosman, 2026-11-29: results ready, Phase 2 not marked complete; "Update the load" only rebuilt the building
+        # load, so the final total on screen stayed out of date.
+        summary = self.summary([room("a", "Office")], status={"result_stale": True, "phase2_complete": False,
+                                                                 "results_ready": True})
+        self.assertEqual(summary["todos"][0]["id"], "stale")
+        self.assertEqual(summary["todos"][0]["actions"][0]["phase"], "full")
+
     def test_answer_states_and_failures(self):
         building = self.summary([room("a", "Office", kw=.8)], final=None, base=1.1)
         self.assertEqual((building["answer"]["state"], building["answer"]["total_kw"],

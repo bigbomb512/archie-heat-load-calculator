@@ -175,8 +175,13 @@ def room_proposal(run, root):
         identity = room_identity(row["label"], row["level_name"])
         if identity in existing:
             continue
-        on_plan = row.get("named_on_plan") is True
         repeated = str(row.get("derived_from_repeated_label") or "").strip()
+        # A plain name the numbered rooms replace (a level's "Bedroom" once Bedroom 1, 2 exist, "Family" once Family (1),
+        # (2) exist) is not listed again: room uses leave it out too, so its use question could never be saved
+        # (Mosman, 2026-11-29: "Room-use action references an unknown room").
+        if not repeated and is_replaced(row, replaced):
+            continue
+        on_plan = row.get("named_on_plan") is True
         numbered = bool(repeated)
         proposal["rooms"].append({"kind": "room", "room_id": identity, "label": row["label"], "level_name": row["level_name"],
             "page": row["page"], "source_pages": [row["page"]], "source": "numbered_from_repeated_label" if numbered else "named_on_plan" if on_plan else "named_by_use",

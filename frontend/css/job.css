@@ -387,6 +387,9 @@ body.job-preview {
   stroke-dasharray: 1 5;
   stroke-linecap: round;
 }
+.job-plan polygon.not-cooled {
+  fill: var(--line-soft);
+}
 .job-plan-room:hover polygon:not(.estimated):not(.load-shaded):not(.selected) {
   fill: #e8f1f7;
 }
@@ -506,6 +509,9 @@ body.job-preview {
 .job-key.dashed {
   border: 1.5px dashed var(--ink-2);
   background: #f7fafb;
+}
+.job-key.not-cooled {
+  background: var(--line-soft);
 }
 .job-key.dotted {
   border: 2px dotted var(--hatch);

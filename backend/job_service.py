@@ -538,10 +538,14 @@ def _saved_result_facts(root):
     saved = _read(root / RESULT_FACTS_FILE, {})
     disk_version = json.loads(json.dumps(version))         # tuples as the saved JSON lists them
     if (isinstance(saved, dict) and saved.get("schema") == RESULT_FACTS_VERSION
-            and saved.get("version") == disk_version and isinstance(saved.get("facts"), dict)):
-        with _RESULT_FACTS_LOCK:
-            _RESULT_FACTS[key] = (version, saved["facts"])
-        return saved["facts"]
+            and isinstance(saved.get("facts"), dict)):
+        from backend import job_runner
+        if job_runner.folder_busy(root):
+            return saved["facts"]
+        if saved.get("version") == disk_version:
+            with _RESULT_FACTS_LOCK:
+                _RESULT_FACTS[key] = (version, saved["facts"])
+            return saved["facts"]
     input_set, base_report, full_report, model = (_read(root / name, {}) for name in RESULT_FILES)
     input_set, base_report, full_report, model = (value if isinstance(value, dict) else {}
                                                   for value in (input_set, base_report, full_report, model))
