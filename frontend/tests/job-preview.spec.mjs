@@ -1969,3 +1969,38 @@ test("out-of-date skill answers count as finished, with the earlier answers kept
   await page.goto("/?preview=1#/job/job-1/drawings");
   await expect(page.locator("[data-ai-activity]")).toContainText("AI checks: 6 of 6 finished · earlier answers kept, out of date");
 });
+
+test("rooms counted on the result are the rooms the final load includes, as in the report", async ({ page }) => {
+  // Mosman, 2026-11-29: the screen said 24 rooms counted while the report (and its load) had 22 rooms.
+  const fixture = copy(doneFixture);
+  fixture.status.phase1_complete = true;
+  fixture.status.results_ready = true;
+  fixture.status.result_stale = false;
+  fixture.final_report.included_scope_peak = { final_design_total_kw: 16, design_total_kw: 16, display_hour: 15 };
+  fixture.final_report.room_peaks = [
+    { name: "Bar", design_total_kw: 3.8 },
+    { name: "Kitchen", design_total_kw: 12.2 },
+  ];
+  fixture.rooms.forEach((room) => {
+    if (room.name === "Bar") room.final_kw = 3.8;
+    if (room.name === "Kitchen") room.final_kw = 12.2;
+    if (room.name === "Shop") room.final_kw = null; // cooled, but no load yet
+  });
+  await realContractPreview(page, fixture);
+  await page.goto(`/?preview=1#/job/${fixture.status.id}/results`);
+  await expect(page.locator("[data-rooms-counted]")).toHaveText("2 rooms counted");
+});
+
+test("rooms that aren't cooled are greyed and labelled on the plan", async ({ page }) => {
+  const fixture = copy(doneFixture);
+  const shop = fixture.rooms.find((room) => room.name === "Shop");
+  shop.kind = "not_cooled";
+  shop.included = false;
+  fixture.outlines.find((outline) => outline.room_id === shop.room_id).kind = "not_cooled";
+  await realContractPreview(page, fixture);
+  await page.goto(`/?preview=1#/job/${fixture.status.id}/drawings`);
+  await expect(page.locator(".job-plan polygon.not-cooled").first()).toBeVisible();
+  await expect(page.locator(`.job-plan polygon.not-cooled[data-room-id="${shop.room_id}"]`)).toHaveCount(1);
+  await expect(page.locator(".job-plan polygon.not-cooled")).toHaveCount(1);
+  await expect(page.locator(".job-legend").first()).toContainText("Not cooled");
+});

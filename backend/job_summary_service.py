@@ -366,7 +366,10 @@ def get(web, project):
                      _peak(plan.get("final_report")).get("design_total_kw"))) is not None else "phase1_kw"
     todos = _room_items(rooms, field) + _other_items(drawing, supervisor, result, rooms, plan.get("status") or {})
     if answer["state"] == "stale":
-        phase = "full" if (plan.get("status") or {}).get("phase2_complete") else "phase1_base_room"
+        # The full load whenever the job already has a final result, even before Phase 2 is marked complete (Mosman,
+        # 2026-11-29): updating only the building load left the final total on screen out of date.
+        plan_status = plan.get("status") or {}
+        phase = "full" if plan_status.get("phase2_complete") or plan_status.get("results_ready") else "phase1_base_room"
         todos.append(_item("stale", "update_load", "blocks", "The load is out of date",
                            "Rooms were changed after this load was calculated.", "results",
                            actions=({"type": "recalculate", "phase": phase, "label": "Update the load"},)))
