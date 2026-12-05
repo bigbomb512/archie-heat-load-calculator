@@ -2050,9 +2050,11 @@ def _same_sketched_space(points, sketches, share=0.5):
 def _p0_corner_packets(root, force=False):
     """Each AI sketch (the tenancy, open-plan rooms, floor with no room) is redrawn from the drawing's own corners: the
     plan around the sketch with its drawn corners numbered, and the AI lists them in order (2026-10-24)."""
-    from shapely.geometry import Polygon
+    from shapely.geometry import Point, Polygon
     from shapely.ops import unary_union
+    from backend import house_windows_service
     result = []
+    dwelling = house_windows_service.is_dwelling(root)
     for page in _p0_main_geometry_pages(root):
         number = page["page"]
         subjects = _corner_subjects(root, number)
@@ -2082,16 +2084,24 @@ def _p0_corner_packets(root, force=False):
             if union.is_empty:
                 continue
             main = max(getattr(union, "geoms", [union]), key=lambda part: part.area)
-            # The tenancy is the whole floor: show the whole plan, as its sketch may have left part of it out. A room is
-            # shown within the corner-built tenancy (its sketch may be a fragment of it), else around its sketch.
+            # A shop room may be a fragment of its tenancy, so include that outline. In a dwelling the tenancy is the
+            # whole floor; keep each room's question around its own sketch.
             tenancy = _tenancy_polygon(root, number) if room is not None else None
             if room is None:
                 region = tuple(context["viewport"])
-            elif tenancy is not None:
+            elif tenancy is not None and not dwelling:
                 region = room_outline.corner_region(unary_union([tenancy, union]), context["viewport"], mm_per_px, margin_mm=1000.0)
             else:
                 region = room_outline.corner_region(union, context["viewport"], mm_per_px)
             corners, kinds = room_outline.corner_candidates(context["objects"], wall_style_ids, region, mm_per_px, with_kinds=True)
+            if room is not None and len(corners) > room_outline.CORNER_LIMIT:
+                # A dense plan can stay over the limit after the coarsest merge (Mosman's first-floor Bedroom: 141
+                # points); keep the points nearest the room's sketch, in the same reading order.
+                outline = main.exterior
+                nearest = set(sorted(range(len(corners)), key=lambda index: outline.distance(Point(corners[index])))[
+                    :room_outline.CORNER_LIMIT])
+                corners = [point for index, point in enumerate(corners) if index in nearest]
+                kinds = [kind for index, kind in enumerate(kinds) if index in nearest]
             subject = room or "the tenancy"
             if len(corners) < 3:
                 # Nothing to snap to: the AI's sketch stays as the outline, labelled (it is never left blocked).
