@@ -951,7 +951,7 @@ def north_crop_boxes(width, height, word_points=()):
     return [(round(width * l), round(height * t), round(width * r), round(height * b)) for l, t, r, b in boxes[:3]]
 
 
-def north_word_points(pdf_path, page):
+def north_word_points(pdf_path, page, root=None):
     """Page fractions (x, y) of a printed "NORTH" that labels an arrow, title-block band first; none for a scan or an
     unreadable PDF. "NORTH ELEVATION", "north boundary" and the like aren't arrow labels.
 
@@ -961,6 +961,18 @@ def north_word_points(pdf_path, page):
         stat = Path(str(pdf_path)).stat()
     except (OSError, TypeError, ValueError):
         return []
+    if root is not None:
+        # The job's saved page words (pdf_page_text_cache, the same pdfplumber words): a fresh process, such as the job
+        # worker of each drawing-questions run, parsed the plan pages again otherwise, about 5 s on Mosman (2026-11-30).
+        try:
+            from backend import pdf_page_text_cache
+            text = pdf_page_text_cache.PdfText(root, pdf_path)
+            words, size = text.words(int(page)), text.size(int(page))
+            if words is not None and size:
+                return _north_points([{"text": word["text"], "x0": word["bbox"][0], "top": word["bbox"][1],
+                                       "x1": word["bbox"][2], "bottom": word["bbox"][3]} for word in words], *size)
+        except Exception:      # any cache or PDF failure: read the page directly as before
+            pass
     return list(_cached_north_word_points(str(pdf_path), stat.st_mtime_ns, stat.st_size, getattr(stat, "st_ino", 0), int(page)))
 
 
@@ -978,6 +990,10 @@ def _read_north_word_points(pdf_path, page):
             width, height = float(sheet.width), float(sheet.height)
     except Exception:
         return []
+    return _north_points(words, width, height)
+
+
+def _north_points(words, width, height):
     points = []
     for index, word in enumerate(words):
         if word["text"].strip(".:").casefold() != "north":
@@ -1011,7 +1027,7 @@ def make_north_crops(root, page, output_dir):
         width, height = image.size
         source_pdf = (json.loads((Path(root) / "ai_input.json").read_text(encoding="utf-8")) if (Path(root) / "ai_input.json").exists()
                       else {}).get("source_pdf") or ""
-        words = north_word_points(source_pdf, page) if source_pdf and Path(source_pdf).is_file() else []
+        words = north_word_points(source_pdf, page, root) if source_pdf and Path(source_pdf).is_file() else []
         for index, box in enumerate(north_crop_boxes(width, height, words)):
             left, top, right, bottom = box
             region = image.crop(box)
