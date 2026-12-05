@@ -1707,16 +1707,25 @@ def _completed_wall_styles(root, page, context, calibration, wall_style_ids):
     about 12 s (Global Exchange), and the drawing tasks rebuild their questions every round."""
     expected = len({row["label"] for row in _inferred_rooms_for_plan(root, page)})
     mm_per_px = context.get("declared_mm_per_px") or calibration["mm_per_px"]
+    from backend import house_windows_service
+    house = house_windows_service.is_dwelling(root)
     key = autonomous_tasks.fingerprint({"summary": context.get("summary"), "viewport": list(context["viewport"]),
                                         "chosen": sorted(wall_style_ids), "expected": expected,
                                         "mm_per_px": round(float(mm_per_px), 6),
-                                        "version": [room_outline.WALL_STYLE_TRIES, room_outline.MIN_MORE_FLOOR_M2]})
+                                        "version": [room_outline.WALL_STYLE_TRIES, room_outline.MIN_MORE_FLOOR_M2,
+                                                    room_outline.HOUSE_MAX_ENCLOSED_M2 if house else None]})
     path = Path(root) / "ai_tasks" / WALL_STYLE_COMPLETION_FILE
     saved = _read(path, {})
     if isinstance(saved.get(key), dict):
         return list(saved[key]["styles"]), list(saved[key]["added"])
-    styles, added = room_outline.complete_wall_styles(context["objects"], context["viewport"], mm_per_px, wall_style_ids,
-                                                      expected, context.get("summary"))
+    chosen = list(wall_style_ids)
+    if house:
+        # A chosen style enclosing an impossible room (a sheet frame, a site boundary) is taken out first, and the
+        # completion never adds one (2026-11-30, Mosman).
+        chosen, _removed = room_outline.prune_wall_styles(context["objects"], context["viewport"], mm_per_px, chosen)
+    styles, added = room_outline.complete_wall_styles(context["objects"], context["viewport"], mm_per_px, chosen,
+                                                      expected, context.get("summary"),
+                                                      max_room_m2=room_outline.HOUSE_MAX_ENCLOSED_M2 if house else None)
     saved = _read(path, {})
     saved[key] = {"styles": styles, "added": added}
     _write(path, saved)
