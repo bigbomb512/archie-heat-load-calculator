@@ -5,7 +5,7 @@ import re
 
 from ai.room_use_resolution import is_kitchen_only
 from backend import (calculation_service, contractor_report, drawing_tasks_service,
-                     job_plan_service, phase1_supervisor_service, result_status_service)
+                     job_plan_service, phase1_supervisor_service, result_status_service, reviewer_room_geometry_service)
 
 
 STEPS = ("drawings", "rooms", "operating", "results", "details")
@@ -276,8 +276,24 @@ def _room_items(rooms, field):
     return items
 
 
-def _other_items(drawing, supervisor, result, rooms, status):
+def _outline_overlaps(root):
+    """AI outlines left out of the load for lying over other rooms; none when they can't be read (a job still being set
+    up, a missing file): the to-do list then simply has no such item, as before the check existed."""
+    try:
+        rows = reviewer_room_geometry_service.outline_overlaps(root)
+    except Exception:
+        return []
+    return rows if isinstance(rows, list) else []
+
+
+def _other_items(drawing, supervisor, result, rooms, status, overlaps=()):
     items = []
+    room_by_label = {str(row.get("name") or "").casefold(): row for row in rooms}
+    for conflict in overlaps:
+        label = str(conflict.get("room_label") or "a room")
+        items.append(_item(f"outline-overlap:{conflict.get('trace_id')}", "outline_overlap", "check",
+                           f"Check the outline of {label}", str(conflict.get("message") or ""), "rooms",
+                           room_by_label.get(label.casefold()), actions=(_link("rooms", "Check the outline"),)))
     unresolved = drawing.get("unresolved") or []
     if unresolved:
         names = []
@@ -356,15 +372,18 @@ def get(web, project):
         drawing = gather("drawing_tasks_service", lambda: drawing_tasks_service.status(web, project))
         supervisor = gather("phase1_supervisor_service", lambda: phase1_supervisor_service.status(web, project))
         calculation = gather("calculation_service", lambda: calculation_service._JOB.status(project))
+        overlaps = _outline_overlaps(project["review_dir"])
     else:
         result = drawing = supervisor = calculation = {}
+        overlaps = []
     answer = _answer(plan, calculation, failed)
     from backend import result_label_service
     result_label = gather("result_label_service", lambda: result_label_service.label(project, status=plan.get("status") or {})) if project.get("review_dir") else {}
     rooms = _display_rooms(plan)
     field = "final_kw" if _number(_peak(plan.get("final_report")).get("final_design_total_kw",
                      _peak(plan.get("final_report")).get("design_total_kw"))) is not None else "phase1_kw"
-    todos = _room_items(rooms, field) + _other_items(drawing, supervisor, result, rooms, plan.get("status") or {})
+    todos = _room_items(rooms, field) + _other_items(drawing, supervisor, result, rooms, plan.get("status") or {},
+                                                      overlaps if isinstance(overlaps, list) else [])
     if answer["state"] == "stale":
         # The full load whenever the job already has a final result, even before Phase 2 is marked complete (Mosman,
         # 2026-11-29): updating only the building load left the final total on screen out of date.
