@@ -562,6 +562,14 @@ def get(web, project):
 
 
 def post(web, project, data):
+    # One resolve asks for the draft proposal, geometry and room areas dozens of times; inside one computation each is
+    # worked out once per saved state of the job's files (the same memo Assemble and Calculate use). Without it a
+    # calculation's "inputs" step built them over and over: about 50 s of a 1.5-minute calculation on Mosman (2026-11-30).
+    with ai_preliminary_service._one_computation():
+        return _post(web, project, data)
+
+
+def _post(web, project, data):
     action = str(data.get("action", "resolve"))
     paths = _paths(project)
     if action in {"resolve", "rebuild_preliminary_model"}:

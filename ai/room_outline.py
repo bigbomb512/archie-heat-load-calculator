@@ -293,7 +293,14 @@ WALL_STYLE_TRIES = 6
 MIN_MORE_FLOOR_M2 = 1.0
 
 
-def complete_wall_styles(objects, viewport, mm_per_px, chosen, expected_rooms, summary=None, tries=WALL_STYLE_TRIES):
+# No room in a house encloses more than this (#58's largest limit is 170 m², a combined living/dining/kitchen). A wall
+# style whose lines enclose more draws something else: on the Mosman house (2026-11-30) the style added to complete
+# the walls was the sheet's frame, enclosing about 1,165 m², and the naming step gave real names to the pieces.
+HOUSE_MAX_ENCLOSED_M2 = 250.0
+
+
+def complete_wall_styles(objects, viewport, mm_per_px, chosen, expected_rooms, summary=None, tries=WALL_STYLE_TRIES,
+                         max_room_m2=None):
     """The chosen wall styles, plus any unchosen style that the drawing needs to enclose its rooms.
 
     The wall styles are picked per drawing by a vision task, which sometimes leaves one out: on Butcher Buffet
@@ -302,7 +309,8 @@ def complete_wall_styles(objects, viewport, mm_per_px, chosen, expected_rooms, s
     the plan has room names, unchosen non-hatch styles are tried, heaviest line first. One is kept if the walls then
     enclose at least MIN_MORE_FLOOR_M2 more floor without losing an area: floor that was open to the plan edge
     (Butcher Buffet's buffet stations, part of the Shop) is then enclosed and can be named, which counting rooms
-    alone missed. Returns (styles, added styles)."""
+    alone missed. With max_room_m2 (a house), a style is never added if it encloses an area bigger than that.
+    Returns (styles, added styles)."""
     chosen = list(chosen or [])
     if not objects or expected_rooms <= 0:
         return chosen, []
@@ -330,11 +338,45 @@ def complete_wall_styles(objects, viewport, mm_per_px, chosen, expected_rooms, s
             break                       # nothing changed in the first pass: a second would give the same answers
         for style in [style for style in candidates if style not in added]:
             trial = rooms_for(chosen + added + [style])
+            if max_room_m2 is not None and any(room.area > max_room_m2 * 1e6 / mm_per_px ** 2 for room in trial):
+                continue
             if (len(trial) >= len(current)
                     and sum(room.area for room in trial) >= sum(room.area for room in current) + more_floor_px):
                 added.append(style)
                 current = trial
     return chosen + added, added
+
+
+def prune_wall_styles(objects, viewport, mm_per_px, chosen, *, max_room_m2=HOUSE_MAX_ENCLOSED_M2):
+    """The chosen wall styles without those whose lines enclose an impossible room; returns (kept, removed).
+
+    For a house: while any enclosed area is bigger than max_room_m2, the one style whose removal most reduces the floor
+    in such areas, without losing a plausible area (1 m² to max_room_m2), is taken out. A choice that encloses nothing
+    too big is returned unchanged."""
+    kept = list(chosen or [])
+    removed = []
+    if not objects or not kept:
+        return kept, removed
+    limit_px = max_room_m2 * 1e6 / mm_per_px ** 2
+    one_m2_px = 1e6 / mm_per_px ** 2
+
+    def score(styles):
+        areas = [room.area for room in enclosed_rooms(wall_geometry(objects, styles, viewport), viewport, mm_per_px)]
+        return sum(area for area in areas if area > limit_px), sum(1 for area in areas if one_m2_px < area <= limit_px)
+
+    too_big, plausible = score(kept)
+    while too_big > 0 and len(kept) > 1:
+        best = None
+        for style in kept:
+            trial_big, trial_plausible = score([other for other in kept if other != style])
+            if trial_big < too_big and trial_plausible >= plausible and (best is None or trial_big < best[1]):
+                best = (style, trial_big, trial_plausible)
+        if best is None:
+            break
+        kept.remove(best[0])
+        removed.append(best[0])
+        too_big, plausible = best[1], best[2]
+    return kept, removed
 
 
 def _fill_notches(polygon, radius_px):

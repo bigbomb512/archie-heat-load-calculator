@@ -2,6 +2,7 @@
 
 import contextvars
 from collections import OrderedDict
+import hashlib
 import json
 import threading
 import math
@@ -15,6 +16,7 @@ from functools import lru_cache
 from pathlib import Path
 
 from ai import design_weather
+from ai import construction_u_values
 from ai import ai_preliminary
 from ai import reviewer_room_geometry
 from ai import room_outline
@@ -29,7 +31,7 @@ from ai import plant_resolution
 from ai import safety_factor_resolution
 from ai.geometry_resolution import build_geometry_resolution
 from ai.research_cache import empty_research_cache, validate_cache
-from backend import productization, weather_pick_service
+from backend import fingerprint_cache, productization, weather_pick_service
 from backend.room_proposal import room_proposal
 from backend.job_runner import guarded_write
 
@@ -182,9 +184,16 @@ def _file_fingerprint(path, default, use_saved=False):
             hit = _FILE_FINGERPRINT_MEMO.get(key)
             if hit and hit[0] == version:
                 return hit[1]
-    artifact = _read(path, default)
-    value = ((artifact.get("fingerprint") if use_saved and isinstance(artifact, dict) else None)
-             or ai_preliminary.fingerprint(artifact))
+    value = fingerprint_cache.lookup(path, use_saved) if version is not None else None
+    if value is None:
+        artifact = _read(path, default)
+        value = ((artifact.get("fingerprint") if use_saved and isinstance(artifact, dict) else None)
+                 or ai_preliminary.fingerprint(artifact))
+        if version is not None:
+            try:
+                fingerprint_cache.store(path, use_saved, value)
+            except OSError:
+                pass  # The cache is optional; the computed fingerprint is still usable.
     if version is not None:
         with _FILE_FINGERPRINT_MEMO_LOCK:
             _FILE_FINGERPRINT_MEMO.pop(key, None)
@@ -201,6 +210,7 @@ def _file_fingerprint(path, default, use_saved=False):
 # 3: only a commercial kitchen (restaurant, shop) is left uncooled; a house's kitchen is cooled again (2026-11-23).
 # 4: outside air drier than the room adds no moisture load instead of a negative one (2026-11-24).
 MODEL_RULES_VERSION = 4
+VIEW_CACHE_NAME = ".workspace_view.cache"
 
 
 def _sources(paths):
@@ -2756,6 +2766,16 @@ def _phase2_room_inputs(input_set):
 
 
 _REQUEST_MEMO = contextvars.ContextVar("ai_preliminary_request_memo", default=None)
+_STATUS_POLL = contextvars.ContextVar("ai_preliminary_status_poll", default=False)
+
+
+@contextmanager
+def status_poll():
+    token = _STATUS_POLL.set(True)
+    try:
+        yield
+    finally:
+        _STATUS_POLL.reset(token)
 
 
 @contextmanager
@@ -2773,13 +2793,110 @@ def one_request():
         _REQUEST_MEMO.reset(token)
 
 
-def get(web, project, response_view="full", check_freshness=None):
+@lru_cache(maxsize=1)
+def _view_code_stamp():
+    """Source file stamps for the server-side view, computed once per process."""
+    source_root = Path(__file__).resolve().parents[1]
+    files = (path for folder in ("backend", "ai", "config")
+             for path in (source_root / folder).rglob("*.py"))
+    return hashlib.sha256(json.dumps([
+        (str(path.relative_to(source_root)), path.stat().st_size, path.stat().st_mtime_ns)
+        for path in sorted(files)
+    ]).encode("utf-8")).hexdigest()
+
+
+# Traced from _response(..., "workspace", True): its id output, _paths,
+# and equipment_catalogue_service.resolve are the project readers. Add a field
+# here whenever that view or a helper it calls starts reading it.
+_VIEW_PROJECT_FIELDS = ("id", "review_dir")
+
+
+def _view_inputs_key(web, project) -> str:
+    """Stamp inputs outside the job folder that can change a workspace view."""
+    source_root = Path(__file__).resolve().parents[1]
+    files = sorted((source_root / "config").glob("*.json"))
+    files += sorted((source_root / "data").glob("*.xlsx"))
+    files += [design_weather.table_path(), design_weather.monthly_table_path(),
+              construction_u_values.table_path()]
+
+    def stamp(path):
+        path = Path(path)
+        try:
+            stat = path.stat()
+            return (str(path), stat.st_size, stat.st_mtime_ns)
+        except OSError:
+            return (str(path), None)
+
+    current_project = web.project_by_id(project["id"]) if hasattr(web, "project_by_id") else project
+    payload = (_view_code_stamp(), [stamp(path) for path in files],
+               json.dumps({field: current_project.get(field) for field in _VIEW_PROJECT_FIELDS},
+                          sort_keys=True, default=str))
+    return hashlib.sha256(json.dumps(payload, sort_keys=True).encode("utf-8")).hexdigest()
+
+
+def _view_signature(root):
+    """Files that can change the checked workspace view."""
+    from backend import job_files
+    return tuple(row for row in job_files.signature(root)
+                 if Path(row[0]).name == "phase1_supervisor_job.json"
+                 or (not Path(row[0]).name.endswith("_job.json")
+                     and Path(row[0]).name != "skill_workflow_control.json"))
+
+
+def _checked_workspace_view(web, project, response_view, check_freshness, while_running="build"):
+    if response_view == "workspace" and check_freshness is True:
+        root = _paths(project)["root"]
+        try:
+            saved = json.loads((root / VIEW_CACHE_NAME).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            saved = None
+        if (isinstance(saved, dict) and saved.get("version") == 1
+                and saved.get("rules") == MODEL_RULES_VERSION
+                and saved.get("inputs") == _view_inputs_key(web, project)
+                and isinstance(saved.get("view"), dict)):
+            from backend import job_runner
+            if job_runner.folder_busy(root):
+                if while_running == "saved":
+                    return {**saved["view"], "view_updating": True}
+                return _response(web, project, response_view, check_freshness)
+            if saved.get("signature") == [list(row) for row in _view_signature(root)]:
+                return saved["view"]
+    return _response(web, project, response_view, check_freshness)
+
+
+def save_workspace_view(web, project) -> bool:
+    """Save a checked workspace view only if its input files stayed unchanged while it was built."""
+    root = _paths(project)["root"]
+    signature = _view_signature(root)
+    inputs = _view_inputs_key(web, project)
+    view = _response(web, project, "workspace", True)
+    if _view_signature(root) != signature or _view_inputs_key(web, project) != inputs:
+        return False
+    staged = None
+    try:
+        with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=root,
+                                         prefix=f"{VIEW_CACHE_NAME}.", suffix=".stage",
+                                         delete=False) as handle:
+            staged = Path(handle.name)
+            json.dump({"version": 1, "rules": MODEL_RULES_VERSION,
+                       "signature": [list(row) for row in signature], "inputs": inputs,
+                       "view": view}, handle)
+        os.replace(staged, root / VIEW_CACHE_NAME)
+    finally:
+        if staged is not None:
+            staged.unlink(missing_ok=True)
+    return True
+
+
+def get(web, project, response_view="full", check_freshness=None, while_running="build"):
+    if while_running == "build" and _STATUS_POLL.get():
+        while_running = "saved"
     memo = _REQUEST_MEMO.get()
     if memo is None:
-        return _response(web, project, response_view, check_freshness)
-    key = (str(project.get("review_dir") or project.get("id")), response_view, check_freshness)
+        return _checked_workspace_view(web, project, response_view, check_freshness, while_running)
+    key = (str(project.get("review_dir") or project.get("id")), response_view, check_freshness, while_running)
     if key not in memo:
-        memo[key] = _packed(_response(web, project, response_view, check_freshness))
+        memo[key] = _packed(_checked_workspace_view(web, project, response_view, check_freshness, while_running))
     return _unpacked(memo[key])
 
 

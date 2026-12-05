@@ -65,6 +65,19 @@ class NewJobServiceTests(unittest.TestCase):
         self.assertEqual([(row["page"], row["decision"]) for row in pages],
                          [(2, "Confirm as floor plan"), (3, "Confirm as RCP"), (4, "Keep as reference")])
 
+    def test_run_job_without_project_uses_the_new_jobs_folder(self):
+        expected = str(Path(self.tmp.name) / "p1")
+
+        def analyse(project):
+            self.assertEqual(project["review_dir"], expected)
+            self.projects["p1"] = {**project, "analysed": True, "packet": "packet.json",
+                                    "reasoning_packet": "prepared"}
+
+        self.web.analyse_project = analyse
+        result = new_job_service.run_job(self.web, "p1", lambda _step: None, {}, project=None)
+        self.assertEqual(result, {})
+        self.assertTrue(Path(expected).is_dir())
+
     def test_start_reads_the_pdf_then_prepares_the_default_pages(self):
         with patch.object(new_job_service.page_preparation_service, "start",
                           return_value={"job_id": "prep-1"}) as prepare, \

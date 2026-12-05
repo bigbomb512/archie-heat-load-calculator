@@ -1,4 +1,4 @@
-"""A long job for one project, run in a server thread with its progress in a JSON file.
+"""A long job for one project, with its progress in a JSON file.
 
 The workspace starts a job, polls its status, and can be closed or reloaded meanwhile.
 Used by page_preparation_service and calculation_service.
@@ -6,8 +6,11 @@ Used by page_preparation_service and calculation_service.
 
 from datetime import datetime, timezone
 import json
+import importlib
 import os
 from pathlib import Path
+import subprocess
+import sys
 import threading
 import time
 import traceback
@@ -22,6 +25,11 @@ class JobCancelled(BaseException):
 
 
 _context = threading.local()
+_workers = {}
+
+
+def out_of_process_enabled():
+    return os.environ.get("ARCHIE_JOBS_OUT_OF_PROCESS") == "1"
 
 
 def checkpoint():
@@ -103,6 +111,10 @@ def _process_alive(pid):
     """True when a process with this id is running (another server process may own a job)."""
     if type(pid) is not int or pid <= 0:
         return False
+    worker = _workers.get(pid)
+    if worker is not None and worker.poll() is not None:
+        _workers.pop(pid, None)
+        return False
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
@@ -112,15 +124,27 @@ def _process_alive(pid):
     return True
 
 
+def folder_busy(root: Path) -> bool:
+    """A job in this folder is still running in another process."""
+    root = Path(root)
+    for path in (*root.glob("*_job.json"), root / "skill_workflow_control.json"):
+        job = read_json(path)
+        if any(pid != os.getpid() and _process_alive(pid)
+               for pid in (job.get("pid"), job.get("worker_pid"))):
+            return True
+    return False
+
+
 class BackgroundJob:
     """One job file per project; at most one run per folder across local server processes."""
 
-    def __init__(self, file_name, steps, thread_name, interrupted_message):
+    def __init__(self, file_name, steps, thread_name, interrupted_message, entry=None):
         self.file_name = file_name
         self.steps = list(steps)  # [(key, label)]
         self.labels = dict(self.steps)
         self.thread_name = thread_name
         self.interrupted_message = interrupted_message
+        self.entry = entry
         self.lock = threading.RLock()
         self.running = set()
         self._held_locks = threading.local()
@@ -160,8 +184,7 @@ class BackgroundJob:
         job = read_json(self.path(project))
         if not job:
             return {"id": project["id"], "status": "none", "step_state": "waiting", "recovery": recovery("none")}
-        alive = (self.key(project) in self.running
-                 or (job.get("pid") != os.getpid() and _process_alive(job.get("pid"))))
+        alive = self._alive(project, job)
         if job.get("status") in {"queued", "running"} and not alive:
             job = {**job, "status": "interrupted", "error": self.interrupted_message}
         if alive and job.get("restart_requested"):
@@ -179,7 +202,7 @@ class BackgroundJob:
             current = read_json(self.path(project))
             if expected_run_id and current.get("job_id") != expected_run_id:
                 return {**self.status(project), "deduplicated": True}
-            alive = self.key(project) in self.running or (current.get("pid") != os.getpid() and _process_alive(current.get("pid")))
+            alive = self._alive(project, current)
             if current.get("status") not in {"queued", "running"} or not alive:
                 return None
             if not current.get("restart_requested"):
@@ -187,13 +210,38 @@ class BackgroundJob:
                 _write_json(self.path(project), current)
             return {**self.status(project), "deduplicated": True}
 
+    def _alive(self, project, job):
+        return (self.key(project) in self.running
+                or (job.get("pid") != os.getpid() and _process_alive(job.get("pid")))
+                or _process_alive(job.get("worker_pid")))
+
     def _create(self, project, fields):
         first = self.steps[0][0]
+        process_mode = self.entry and out_of_process_enabled()
         job = {"schema_version": 1, "job_id": uuid.uuid4().hex, "status": "running", "step": first,
-               "step_label": self.labels[first], "started_at": now(), "pid": os.getpid(), **fields}
+               "step_label": self.labels[first], "started_at": now(),
+               "pid": None if process_mode else os.getpid(), **fields}
+        if process_mode:
+            job["_field_keys"] = list(fields)
+            if os.environ.get("ARCHIE_JOB_WORKER") == "1":
+                job["worker_pid"] = os.getpid()
         _write_json(self.path(project), job)
-        self.running.add(self.key(project))
+        if not process_mode:
+            self.running.add(self.key(project))
         return job
+
+    def _spawn(self, project, job):
+        path = self.path(project)
+        log = path.with_name(f"{Path(self.file_name).stem}.log")
+        command = [sys.executable, "-m", "backend.job_worker", "--job", self.entry,
+                   "--project-id", project["id"], "--review-dir", str(project["review_dir"]),
+                   "--job-id", job["job_id"]]
+        with log.open("a", encoding="utf-8") as handle:
+            worker = subprocess.Popen(command, cwd=Path(__file__).resolve().parent.parent,
+                                      start_new_session=True, stdout=handle, stderr=handle)
+        _workers[worker.pid] = worker
+        job["worker_pid"] = worker.pid
+        _write_json(path, job)
 
     def start(self, web, project, fields, work, action="start", expected_run_id=None):
         checkpoint()
@@ -201,17 +249,35 @@ class BackgroundJob:
             current = read_json(self.path(project))
             if action == "restart" and expected_run_id and current.get("job_id") != expected_run_id:
                 return {**self.status(project), "deduplicated": True}
-            if current.get("status") in {"queued", "running"} and (
-                    self.key(project) in self.running
-                    or (current.get("pid") != os.getpid() and _process_alive(current.get("pid")))):
+            if current.get("status") in {"queued", "running"} and self._alive(project, current):
                 if action == "restart" and not current.get("restart_requested"):
                     current.update(restart_requested=True, restart_requested_at=time.time())
                     _write_json(self.path(project), current)
                 return {**self.status(project), "deduplicated": True}
             job = self._create(project, fields)
+            if self.entry and out_of_process_enabled():
+                self._spawn(project, job)
+                return self.status(project)
         threading.Thread(target=self._run, args=(web, project, job["job_id"], fields, work),
                          daemon=True, name=self.thread_name).start()
         return self.status(project)
+
+    def run_in_this_process(self, web, project, job_id):
+        module_name = self.entry.split(":", 1)[0]
+        run_job = importlib.import_module(module_name).run_job
+        while True:
+            with self.mutation_lock(project):
+                job = read_json(self.path(project))
+                if job.get("job_id") != job_id:
+                    return False
+                job["pid"] = os.getpid()
+                _write_json(self.path(project), job)
+            fields = {key: job[key] for key in job["_field_keys"]}
+            replacement = self._run(web, project, job_id, fields,
+                                    lambda web, project_id, step: run_job(web, project_id, step, fields))
+            if not replacement:
+                return True
+            job_id = replacement
 
     def _run(self, web, project, job_id, fields, work):
         started = time.monotonic()
@@ -229,6 +295,7 @@ class BackgroundJob:
                 yield
 
         timing, current = {}, [self.steps[0][0], started]  # seconds per finished step, in run order
+        last_view_refresh = None
 
         def close_step():
             key, since = current
@@ -236,12 +303,24 @@ class BackgroundJob:
                 timing[key] = round(timing.get(key, 0) + time.monotonic() - since, 1)
 
         def step(key, label=None):
+            nonlocal last_view_refresh
             with guard():
+                changed = key != current[0]
                 close_step()
                 current[:] = [key, time.monotonic()]
                 job = read_json(path)
                 job.update(step=key, step_label=label or self.labels[key], timing=dict(timing))
                 _write_json(path, job)
+            if changed and os.environ.get("ARCHIE_JOB_WORKER") == "1":
+                refreshed_at = time.monotonic()
+                if last_view_refresh is None or refreshed_at - last_view_refresh >= 30:
+                    last_view_refresh = refreshed_at
+                    try:
+                        from backend import ai_preliminary_service, fingerprint_cache
+                        fingerprint_cache.warm(Path(project["review_dir"]))
+                        ai_preliminary_service.save_workspace_view(web, project)
+                    except Exception:
+                        traceback.print_exc()
 
         _context.check, _context.guard = check, guard
         outcome = {}
@@ -271,10 +350,30 @@ class BackgroundJob:
                 else:
                     self.running.discard(self.key(project))
             if replacement:
+                if os.environ.get("ARCHIE_JOB_WORKER") == "1":
+                    return replacement["job_id"]
                 threading.Thread(target=self._run, args=(web, project, replacement["job_id"], fields, work),
                                  daemon=True, name=self.thread_name).start()
 
-            elif outcome.get("status") == "done" and self.file_name in {
+            elif outcome.get("status") == "done" and os.environ.get("ARCHIE_JOB_WORKER") == "1":
+                root = Path(project["review_dir"])
+                try:
+                    from backend import job_service
+                    job_service._saved_result_facts(root)
+                except Exception:
+                    traceback.print_exc()
+                try:
+                    from backend import fingerprint_cache
+                    fingerprint_cache.warm(root)
+                except Exception:
+                    traceback.print_exc()
+                try:
+                    from backend import ai_preliminary_service
+                    ai_preliminary_service.save_workspace_view(web, project)
+                except Exception:
+                    traceback.print_exc()
+
+            if not replacement and outcome.get("status") == "done" and self.file_name in {
                     "new_job_job.json", "page_preparation_job.json", "page_inventory_job.json",
                     "page_extraction_job.json", "drawing_tasks_job.json", "phase1_supervisor_job.json",
                     "calculation_job.json"} and web is not None:
@@ -283,3 +382,4 @@ class BackgroundJob:
                     maybe_start_phase1(web, project)
                 except Exception:
                     traceback.print_exc()
+            return None

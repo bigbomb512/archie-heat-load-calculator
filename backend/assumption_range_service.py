@@ -11,6 +11,7 @@ shown (the load has to be updated first). The range is one unknown at a time, no
 and it says so.
 """
 
+import fcntl
 import json
 import logging
 import os
@@ -20,18 +21,34 @@ import sys
 import tempfile
 import threading
 import time
+from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 
 from backend import ai_preliminary_service, setpoint_comparison_service
+from backend.job_runner import BackgroundJob
 
 VERSION = 1
 CACHE_NAME = "assumption_range.json"
 CASES_PATH = Path(__file__).resolve().parent.parent / "config" / "assumption_range_cases.json"
 BASELINE_TOLERANCE_KW = 0.02
-_RUNNING = {}
-_GUARD = threading.Lock()
-_ONE_AT_A_TIME = threading.Semaphore(1)      # each case is a full calculation: never two jobs' ranges at once
+_JOB = BackgroundJob("assumption_range_job.json", [("cases", "Working out the range")],
+                     "assumption-range", "The range calculation stopped before it finished.",
+                     entry="backend.assumption_range_service:_JOB")
+_RUNNING = _JOB.running
+_RANGE_THREAD_LOCK = threading.Lock()
+
+
+@contextmanager
+def _one_range_at_a_time():
+    """Each case is a full calculation; never run two jobs' ranges at once."""
+    with _RANGE_THREAD_LOCK:
+        with (Path(tempfile.gettempdir()) / "archie-assumption-range.lock").open("a+b") as lock_file:
+            fcntl.flock(lock_file, fcntl.LOCK_EX)
+            try:
+                yield
+            finally:
+                fcntl.flock(lock_file, fcntl.LOCK_UN)
 
 
 def _read(path, default=None):
@@ -249,7 +266,7 @@ def run(project):
              "unknowns": [{key_: row[key_] for key_ in ("key", "label") if key_ in row} for row in unknowns if row["open"]],
              "cases": [], "total_cases": len(cases)}
     _write(root / CACHE_NAME, state)
-    with _ONE_AT_A_TIME:
+    with _one_range_at_a_time():
         work = Path(tempfile.mkdtemp(prefix=".assumption-range-", dir=root.parent))
         try:
             # One snapshot of the job for every case, so an update saved while the range runs can't mix into it.
@@ -290,15 +307,13 @@ def run(project):
 
 
 def _start(project):
-    root = str(Path(project["review_dir"]))
-    with _GUARD:
-        thread = _RUNNING.get(root)
-        if thread and thread.is_alive():
-            return False
-        thread = threading.Thread(target=_run_logged, args=(project,), daemon=True, name="assumption-range")
-        _RUNNING[root] = thread
-        thread.start()
-        return True
+    result = _JOB.start(None, project, {},
+                        lambda web, project_id, step: run_job(web, project_id, step, {}, project=project))
+    return not result.get("deduplicated", False)
+
+
+def run_job(web, project_id, step, fields, project=None):
+    _run_logged(project or web.project_by_id(project_id))
 
 
 def _run_logged(project):
@@ -309,9 +324,7 @@ def _run_logged(project):
 
 
 def _running(project):
-    with _GUARD:
-        thread = _RUNNING.get(str(Path(project["review_dir"])))
-        return bool(thread and thread.is_alive())
+    return _JOB.status(project)["status"] in {"running", "stopping"}
 
 
 def compact(state, report, unknowns, dwelling):
