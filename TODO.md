@@ -4,6 +4,11 @@ This file tracks actionable gaps for the heat-load capability across Archie.
 The product end goal is documented in [`docs/PLAN.md`](docs/PLAN.md), and the
 full calculation roadmap is in [`docs/cool_heat_load_roadmap.md`](docs/cool_heat_load_roadmap.md).
 
+## ⚠️ TOP PRIORITY: customer evidence before building more (added 2026-12-05)
+
+**Feature freeze until about 31 Jan 2027:** no new features; fix only what an engineer reviewer asks for or what
+blocks a pilot job. The business tasks are kept in a private, untracked file (`BUSINESS_TODO.md`, ignored by git).
+
 ## How to choose and track work
 
 Prioritize the most consequential supported gap in calculation correctness,
@@ -30,6 +35,9 @@ Autonomous sessions work this list from the top, one task per `auto/<name>` bran
 markers: `[ ]` to do, `[x]` done (add the PR link), `[blocked]` (add the error), `[needs engineer]` (add the question;
 details go in `DECISIONS.md`). Only put tasks here that can be finished without paid AI calls, a browser, the web,
 or new calculation values. Order is priority; a person reorders it.
+
+**Feature freeze until about 31 Jan 2027** (see "TOP PRIORITY" above): don't add new feature tasks here. Only fixes
+that an engineer reviewer asks for, or that block a pilot job, belong in this queue.
 
 1. [x] (open PR, not merged: [PR #30](https://github.com/bigbomb512/archie-heat-load-calculator/pull/30)) Results page: show the unit sizes and the design-day chart that `backend/contractor_report.py` already puts in
    the report, using the existing Results styles; add a headless Playwright test for them and for the "Create the
