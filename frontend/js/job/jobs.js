@@ -38,7 +38,9 @@ const jobRow = (project) => {
   const second = named ? address : address ? project.name : "";
   const subtitle = second ? `<small>${escapeHtml(second)}</small>` : "";
   const archive = project.can_edit === false ? "" : `<button class="job-link-button" type="button" data-archive-job="${escapeHtml(project.id)}" data-archived="${project.archived ? "true" : "false"}">${project.archived ? "Unarchive" : "Archive"}</button>`;
-  return `<tr data-job-id="${escapeHtml(project.id)}"><th><a href="#/job/${encodeURIComponent(project.id)}/${stage}">${escapeHtml(title)}</a>${subtitle}</th><td>${stageLabel(stage)}</td><td class="job-load-value">${escapeHtml(loadLabel(project))}</td><td>${needCount(project) || ""}</td><td>${escapeHtml(updatedDate(project.created_at || project.updated_at))}</td><td class="job-row-actions"><button class="job-link-button" type="button" data-export-job="${escapeHtml(project.id)}">Export</button>${archive}</td></tr>`;
+  // Delete is offered only on archived jobs, so a job is archived (one click) before it can be deleted (a second, confirmed).
+  const remove = project.archived && project.can_delete ? `<button class="job-link-button" type="button" data-delete-job="${escapeHtml(project.id)}" data-delete-title="${escapeHtml(title)}">Delete</button>` : "";
+  return `<tr data-job-id="${escapeHtml(project.id)}"><th><a href="#/job/${encodeURIComponent(project.id)}/${stage}">${escapeHtml(title)}</a>${subtitle}</th><td>${stageLabel(stage)}</td><td class="job-load-value">${escapeHtml(loadLabel(project))}</td><td>${needCount(project) || ""}</td><td>${escapeHtml(updatedDate(project.created_at || project.updated_at))}</td><td class="job-row-actions"><button class="job-link-button" type="button" data-export-job="${escapeHtml(project.id)}">Export</button>${archive}${remove}</td></tr>`;
 };
 const groupedRows = (projects) => projects.map((project) => {
   const earlier = project.earlier_runs || [];
@@ -95,6 +97,23 @@ function bindJobFiles() {
       } catch (error) {
         status.textContent = `The job couldn’t be updated: ${error.message}`;
         archiveButton.disabled = false;
+      }
+      return;
+    }
+    const deleteButton = event.target.closest("[data-delete-job]");
+    if (deleteButton) {
+      const title = deleteButton.dataset.deleteTitle;
+      if (!window.confirm(`Delete “${title}” for good? Its drawings, readings and results are removed from this computer. This can’t be undone.`)) return;
+      deleteButton.disabled = true;
+      try {
+        const result = await sendJson("/api/job-delete", { project_id: deleteButton.dataset.deleteJob, confirm: deleteButton.dataset.deleteJob });
+        document.querySelector("[data-jobs-list]").innerHTML = jobsMarkup(await getJson("/api/projects"));
+        refilter?.();
+        const backups = result.backups_kept?.length;
+        status.textContent = `“${title}” was deleted.${backups ? ` ${backups} backup ${backups === 1 ? "copy is" : "copies are"} kept in output/backups; remove ${backups === 1 ? "it" : "them"} by hand if needed.` : ""}`;
+      } catch (error) {
+        status.textContent = `The job couldn’t be deleted: ${error.message}`;
+        deleteButton.disabled = false;
       }
       return;
     }

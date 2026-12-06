@@ -255,7 +255,8 @@ class Handler(SimpleHTTPRequestHandler):
         except ValueError as error:
             raise security.SecurityError("Project access denied.") from error
         required_role = "editor" if write else "viewer"
-        if self.path.startswith("/api/project-export") or re.fullmatch(r"/api/projects/[^/]+/members", urlparse(self.path).path):
+        if (self.path.startswith("/api/project-export") or urlparse(self.path).path == "/api/job-delete"
+                or re.fullmatch(r"/api/projects/[^/]+/members", urlparse(self.path).path)):
             required_role = "owner"
         security.require_project_role(project, identity, required_role)
         return identity
@@ -576,6 +577,13 @@ class Handler(SimpleHTTPRequestHandler):
         if urlparse(self.path).path == "/api/project-archive":
             try:
                 return self.send_json(api_project_archive(self))
+            except security.SecurityError as error:
+                return self._send_security_error(error, 403)
+            except Exception as error:
+                return self.send_json(product_error(error), 400)
+        if urlparse(self.path).path == "/api/job-delete":
+            try:
+                return self.send_json(api_delete_job(self))
             except security.SecurityError as error:
                 return self._send_security_error(error, 403)
             except Exception as error:
@@ -3918,6 +3926,7 @@ def project_list(identity=None):
             "revision": project.get("analysis_version", "") or project.get("revision", ""),
             "archived": project.get("archived") is True,
             "can_edit": identity is None or identity.development or security.role_for_project(project, identity) in {"owner", "editor"},
+            "can_delete": identity is None or identity.development or security.role_for_project(project, identity) == "owner",
         }
         # Keep the jobs page responsive when the registry contains many large
         # drawing sets. Full freshness checks run after a job is opened.
@@ -3946,6 +3955,17 @@ def api_project_archive(request):
         raise ValueError("Archived must be true or false.")
     update_project({"id": project["id"], "archived": data["archived"]})
     return {"project_id": project["id"], "archived": data["archived"]}
+
+
+def api_delete_job(request):
+    """Delete an archived, idle job for good (backend/job_deletion_service.py). Owner only."""
+    from backend import job_deletion_service
+    data = read_json_body(request)
+    project = project_by_id(data.get("project_id", ""))
+    security.require_project_role(project, request._identity(), "owner")
+    result = job_deletion_service.delete_job(sys.modules[__name__], project["id"], data.get("confirm", ""))
+    LOGGER.info("job deleted: %s", project["id"])
+    return result
 
 
 def api_project_members(request):
