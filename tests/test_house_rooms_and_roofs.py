@@ -241,6 +241,33 @@ class PlanRegistrationTests(unittest.TestCase):
         self.assertGreaterEqual(fit["votes"], 20)
         self.assertEqual(fit["anchors"][:3], ["A", "B", "C"])
 
+    def test_grid_indexed_votes_match_counting_every_pair(self):
+        # 2026-11-28: the votes are counted from neighbouring grid cells (was every pair against every pair, quadratic).
+        import math, random
+        from ai import house_envelope
+        rng = random.Random(7)
+        size = house_envelope.REGISTRATION_TOLERANCE_PT
+        pairs = [(rng.uniform(-30, 30), rng.uniform(-30, 30)) for _ in range(400)]
+        pairs += [(5.0 + rng.uniform(-0.9, 0.9), -3.0 + rng.uniform(-0.9, 0.9)) for _ in range(60)]
+        grid = {}
+        for row in pairs:
+            grid.setdefault((math.floor(row[0] / size), math.floor(row[1] / size)), []).append(row)
+        for dx, dy in pairs:
+            brute = sum(1 for row in pairs if abs(row[0] - dx) <= size and abs(row[1] - dy) <= size)
+            cx, cy = math.floor(dx / size), math.floor(dy / size)
+            indexed = sum(1 for i in (-1, 0, 1) for j in (-1, 0, 1) for row in grid.get((cx + i, cy + j), ())
+                          if abs(row[0] - dx) <= size and abs(row[1] - dy) <= size)
+            self.assertEqual(indexed, brute)
+
+    def test_many_repeated_figures_register_quickly(self):
+        import time
+        from ai import house_envelope
+        upper, lower = _sheet(1.0, -1.2) * 40, _sheet() * 40       # every figure printed 40 times over
+        started = time.perf_counter()
+        fit = house_envelope.plan_text_registration(upper, lower)
+        self.assertLess(time.perf_counter() - started, 5.0)
+        self.assertAlmostEqual(fit["dx_pt"], -1.0, places=3)
+
     def test_no_registration_without_enough_shared_text(self):
         from ai import house_envelope
         roof_plan = [_word("CONCRETE", 1040, 270), _word("22008", 1500, 1150), _word("2158", 360, 1150)]

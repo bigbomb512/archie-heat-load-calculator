@@ -210,6 +210,17 @@ def split(web, project, join_id, reviewer):
 
 
 def api(web, project, data, reviewer):
+    """Join or split in one memoised computation (ai_preliminary_service._one_computation). A join saves several room
+    answers, and each one worked every room's area out again from scratch (15 times in one join). The memo is keyed on
+    the job's saved files, so a value is worked out again whenever a saved answer changes it; the people and equipment
+    answers a join saves don't change the areas. Warm Turramurra copy: 21–29 s a join before, 8.6 s after; the saved
+    answers are the same (practice run, 2026-11-29)."""
+    from backend import ai_preliminary_service
+    with ai_preliminary_service._one_computation():
+        return _api(web, project, data, reviewer)
+
+
+def _api(web, project, data, reviewer):
     from backend import calculation_service
     if calculation_service._JOB.status(project).get("status") in {"queued", "running", "stopping"}:
         raise ValueError("A calculation is running. Wait for it to finish, then change the rooms.")
