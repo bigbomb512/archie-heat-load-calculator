@@ -58,10 +58,13 @@ def _write(path, value):
             prefix=f".{path.name}.", suffix=".stage", delete=False
         ) as handle:
             staged = Path(handle.name)
+            # One string, one write: json.dump wrote each tiny piece through the temporary file's wrapper (27 million
+            # calls in one recalculation), and only one-shot dumps can use the C encoder for the compact files. The
+            # bytes written are the same (2026-11-29).
             if path.name in COMPACT_FILES:
-                json.dump(value, handle, separators=(",", ":"), allow_nan=False)
+                handle.write(json.dumps(value, separators=(",", ":"), allow_nan=False))
             else:
-                json.dump(value, handle, indent=2, allow_nan=False)
+                handle.write(json.dumps(value, indent=2, allow_nan=False))
             handle.flush()
             os.fsync(handle.fileno())
         os.replace(staged, path)
