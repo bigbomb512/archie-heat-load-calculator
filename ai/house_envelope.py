@@ -148,17 +148,22 @@ def _cluster_sizes(pairs, tolerance=REGISTRATION_TOLERANCE_PT):
     cells = {}
     for index, row in enumerate(pairs):
         cells.setdefault((math.floor(row[0] / tolerance), math.floor(row[1] / tolerance)), []).append(index)
+    # Each distinct shift is counted once: a figure printed many times gives many pairs the very same shift, and
+    # counting each of them again was still quadratic within a cell (house16, 28 Nov 2026: minutes per call).
+    counted = {}
     sizes = []
     for dx, dy, *_rest in pairs:
-        cx, cy = math.floor(dx / tolerance), math.floor(dy / tolerance)
-        count = 0
-        for ix in range(cx - 2, cx + 3):
-            for iy in range(cy - 2, cy + 3):
-                for index in cells.get((ix, iy), ()):
-                    other = pairs[index]
-                    if abs(other[0] - dx) <= tolerance and abs(other[1] - dy) <= tolerance:
-                        count += 1
-        sizes.append(count)
+        if (dx, dy) not in counted:
+            cx, cy = math.floor(dx / tolerance), math.floor(dy / tolerance)
+            count = 0
+            for ix in range(cx - 2, cx + 3):
+                for iy in range(cy - 2, cy + 3):
+                    for index in cells.get((ix, iy), ()):
+                        other = pairs[index]
+                        if abs(other[0] - dx) <= tolerance and abs(other[1] - dy) <= tolerance:
+                            count += 1
+            counted[(dx, dy)] = count
+        sizes.append(counted[(dx, dy)])
     return sizes
 
 
