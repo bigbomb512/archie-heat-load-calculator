@@ -20,6 +20,9 @@ MARK = re.compile(r"^(?:HLW|W[A-Z]?)[_-]?\d{1,3}[A-Z]?$", re.I)
 DOOR_MARK = re.compile(r"^D[A-Z]?[_-]?\d{1,3}[A-Z]?$", re.I)
 SKYLIGHT_MARK = re.compile(r"^(?:SL|SK|S)[_-]?\d{1,3}[A-Z]?$", re.I)
 NUMBER = re.compile(r"^\d{1,2},\d{3}$|^\d{1,5}$")
+# Glazed doors count as glass only when the same field does not explicitly negate glazing.
+GLAZING = re.compile(r"\b(?:glass|glazed|glazing|DG|low-e)\b", re.I)
+NO_GLAZING = re.compile(r"\b(?:no|non|nil|without)[\s-]+(?:glass|glaz\w*)|\b(?:unglazed|non-glazed)\b", re.I)
 # Assumed head height when a schedule gives a window's height but neither its sill nor its head (typical door head).
 ASSUMED_HEAD_MM = 2100
 ASSUMED_HEAD_NOTE = "Head height not printed: assumed 2,100 mm (typical door head height); sill = head − height."
@@ -78,7 +81,7 @@ def _kind(mark, description=""):
 _ROW_FIELDS = (("size", r"^w\s*[x×]\s*h(?:\s*\(mm\))?$"),
                ("head_mm", r"^head(?:\s+height)?$"), ("sill_mm", r"^sill(?:\s+height)?$"), ("width_mm", r"^width$"),
                ("height_mm", r"^height$"), ("mark", r"^(?:mark|id|no\.?|number|ref)$"), ("level", r"^(?:level|floor)$"),
-               ("type", r"^(?:description|type|operation)$"), ("frame", r"^frame$"),
+               ("type", r"^(?:description|type)$"), ("operation", r"^operation$"), ("frame", r"^frame$"),
                ("glazing", r"^(?:glazing|material\s*/\s*glazing)$"),
                ("quantity", r"^(?:count|qty|quantity|no\. off)$"))
 
@@ -111,6 +114,9 @@ def _row_header(row):
             current = []
         current.append(column)
     tables.append(current)
+    for index, table in enumerate(tables):
+        if "type" not in {field for field, *_ in table}:
+            tables[index] = [("type" if field == "operation" else field, left, right) for field, left, right in table]
     return tables
 
 
@@ -140,9 +146,9 @@ def _row_table(rows, start, header, page):
         if mark is None:
             # A line wrapped from the row above (a level name or a size printed a line lower) completes it.
             if pending is not None:
-                for field in ("level", "width_mm", "height_mm", "head_mm", "sill_mm", "type"):
+                for field in ("level", "width_mm", "height_mm", "head_mm", "sill_mm", "type", "glazing"):
                     if cells.get(field) and pending.get(field) in (None, ""):
-                        pending[field] = (" ".join(cells[field]) if field in {"level", "type"}
+                        pending[field] = (" ".join(cells[field]) if field in {"level", "type", "glazing"}
                                           else _number(cells[field][0]))
                         pending["evidence"] += " | " + evidence
             if re.search(r"schedule|issue|drawing", " ".join(" ".join(v) for v in cells.values()), re.I):
@@ -269,7 +275,8 @@ def read_schedules(words, page):
             continue
         seen.add(key)
         kind = _kind(record["mark"], record.get("type") or "")
-        if kind == "door" and any(re.search(r"\b(?:glass|glazed|glazing|DG|low-e)\b", record.get(field) or "", re.I)
+        if kind == "door" and any(GLAZING.search(record.get(field) or "")
+                                  and not NO_GLAZING.search(record.get(field) or "")
                                   for field in ("type", "glazing")):
             kind = "window"                             # glazed doors listed as doors still let in sun
         if not record.get("width_mm") or not record.get("height_mm"):
