@@ -68,10 +68,8 @@ def _window_state(review_dir):
             return None
         return data if isinstance(data, dict) else None
 
-    room_use = read("room_use_resolution.json") or {}
-    context = room_use.get("dwelling_context")
-    dwelling = isinstance(context, dict) and context.get("is_dwelling") is True
-    return dwelling, read(house_windows_service.RESULT_FILE)
+    # The windows scan's own test, so a house is never judged a shop just because room use hasn't been saved yet.
+    return house_windows_service.is_dwelling(review_dir), read(house_windows_service.RESULT_FILE)
 
 
 def _plain_count(text):
