@@ -1,0 +1,74 @@
+import { expect, test } from "@playwright/test";
+
+// Renaming the selected room on the Rooms tab: one field, one button, and the drawing's own name one click away.
+const projectId = "rename-job";
+const status = { id: projectId, name: "Rename job", stage: "results", drawings_confirmed: true, phase1_complete: true,
+                 phase2_complete: true, results_ready: true, result_stale: false, needs_you: {} };
+const square = (x, y, w, h) => [[x, y], [x + w, y], [x + w, y + h], [x, y + h]];
+const room = (room_id, name, display_name = name) => ({ room_id, name, display_name, level: "First Floor", area_m2: 15.2,
+  kind: "comfort", included: true, state: "done", final_kw: 1.8, phase1_kw: 1, use: { taxonomy_id: "house_bedroom" } });
+const outline = (row, points) => ({ room_id: row.room_id, name: row.name, display_name: row.display_name, level: "First Floor",
+  page: 1, points, label_point: [points[0][0] + 50, points[0][1] + 50], line_style: "solid", kind: "comfort", state: "done" });
+
+function plan() {
+  const bed = room("bed", "Bedroom 2");
+  const rumpus = room("rum", "Bedroom 3", "Rumpus");
+  return {
+    project_id: projectId, status,
+    pages: [{ page: 1, level_name: "First Floor", title: "First Floor Plan" }],
+    rooms: [bed, rumpus],
+    outlines: [outline(bed, square(0, 0, 400, 300)), outline(rumpus, square(400, 0, 300, 300))],
+    joined_rooms: [], final_report: { included_scope_peak: { final_design_total_kw: 3.6 } }, phase1_report: {},
+    room_use_options: { house_bedroom: "House bedroom" },
+  };
+}
+
+async function open(page, roomId) {
+  const posts = [];
+  await page.route("**/api/projects", (route) => route.fulfill({ json: [{ id: projectId, name: "Rename job", ...status }] }));
+  await page.route("**/api/job-plan?**", (route) => route.fulfill({ json: plan() }));
+  await page.route("**/api/result-status?**", (route) => route.fulfill({ json: {} }));
+  await page.route("**/api/job-summary?**", (route) => route.fulfill({ json: { answer: { state: "current", total_kw: 3.6 }, todos: [], counts: { by_step: {} } } }));
+  await page.route("**/api/quick-fix", (route) => {
+    posts.push(route.request().postDataJSON());
+    return route.fulfill({ json: { applied: [] } });
+  });
+  await page.goto(`/?preview=1#/job/${projectId}/rooms/${roomId}`);
+  await expect(page.locator(".job-room-detail")).toBeVisible();
+  return posts;
+}
+
+test("the selected room has a name field that saves through quick fixes", async ({ page }) => {
+  const posts = await open(page, "bed");
+  const detail = page.locator(".job-room-detail");
+  const field = detail.locator("[data-room-name]");
+  await expect(field).toHaveValue("Bedroom 2");
+  await field.fill("Rumpus");
+  await detail.getByRole("button", { name: "Save name" }).click();
+  await expect.poll(() => posts.length).toBe(1);
+  expect(posts[0]).toEqual({ project_id: projectId, rooms: [{ room_id: "bed", name: "Rumpus" }], reviewer: "Room details" });
+  await expect(page.locator("[data-room-name-message]")).toHaveText("Saved. Update the load to see the new total.");
+});
+
+test("an empty name is refused before anything is sent", async ({ page }) => {
+  const posts = await open(page, "bed");
+  const detail = page.locator(".job-room-detail");
+  await detail.locator("[data-room-name]").fill("   ");
+  await detail.getByRole("button", { name: "Save name" }).click();
+  await expect(page.locator("[data-room-name-message]")).toHaveText("Type a name first.");
+  expect(posts).toEqual([]);
+});
+
+test("a renamed room offers the drawing's name in one click", async ({ page }) => {
+  const posts = await open(page, "rum");
+  const detail = page.locator(".job-room-detail");
+  await expect(detail.locator("[data-room-name]")).toHaveValue("Rumpus");
+  await detail.getByRole("button", { name: "Use the drawing's name: Bedroom 3" }).click();
+  await expect.poll(() => posts.length).toBe(1);
+  expect(posts[0]).toEqual({ project_id: projectId, rooms: [{ room_id: "rum", name: "Bedroom 3" }], reviewer: "Room details" });
+});
+
+test("a room still called by the drawing's name has no such button", async ({ page }) => {
+  await open(page, "bed");
+  await expect(page.getByRole("button", { name: /Use the drawing's name/ })).toHaveCount(0);
+});
