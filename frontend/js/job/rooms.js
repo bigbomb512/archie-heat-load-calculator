@@ -552,9 +552,11 @@ function bindRoomActions(projectId, room, plan, status, uses) {
       message.textContent = nameFlash.text;
       nameFlash = { projectId: "", roomId: "", text: "" };
     }
-    const saveName = async () => {
+    // sent: what to save, when it differs from what the field shows. Going back to the drawing's name sends the bare
+    // label, which clears the rename, so a level added to a repeated label ("Storage (Basement)") stays up to date.
+    const saveName = async (sent = "") => {
       if (nameForm.querySelector("button[type=submit]").disabled) return;
-      const name = input.value.trim();
+      const name = sent || input.value.trim();
       message.setAttribute("role", "status");
       if (!name) {
         message.textContent = "Type a name first.";
@@ -583,7 +585,7 @@ function bindRoomActions(projectId, room, plan, status, uses) {
     });
     nameForm.querySelector("[data-room-drawing-name]")?.addEventListener("click", () => {
       input.value = room.default_name || room.name;
-      saveName();
+      saveName(room.name);
     });
   }
 

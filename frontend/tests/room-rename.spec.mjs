@@ -83,12 +83,13 @@ test("a room shown with its level is not offered its bare label", async ({ page 
   expect(posts).toEqual([]);
 });
 
-test("a renamed room shown with its level gets its level name back", async ({ page }) => {
+test("a renamed room shown with its level goes back to its drawing name, not a frozen copy", async ({ page }) => {
   const posts = await open(page, "bed", (body) => {
     body.rooms[0] = { ...body.rooms[0], name: "Storage", display_name: "Wine cellar", default_name: "Storage (Basement)" };
     return body;
   });
   await page.getByRole("button", { name: "Use the drawing's name: Storage (Basement)" }).click();
   await expect.poll(() => posts.length).toBe(1);
-  expect(posts[0].rooms).toEqual([{ room_id: "bed", name: "Storage (Basement)" }]);
+  // The bare label clears the rename on the server, so the level is added again only while the label repeats.
+  expect(posts[0].rooms).toEqual([{ room_id: "bed", name: "Storage" }]);
 });
