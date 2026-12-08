@@ -3936,7 +3936,12 @@ def project_list(identity=None):
                          "address": "", "found_site": "", "result_stale": False,
                          "display_name": str(project["name"]).removesuffix(".pdf")})
         item["cooling_load_kw"], item["cooling_load_kind"] = _saved_cooling_load(project)
+        try:
+            busy = calculation_service._JOB.status(project).get("status") in {"queued", "running", "stopping"}
+        except Exception:
+            busy = False
         state = ("none" if item["cooling_load_kind"] == "none" or item["cooling_load_kw"] is None
+                 else "working" if busy
                  else "building_only" if item["cooling_load_kind"] == "building_only"
                  else "stale" if item.get("result_stale") else "current")
         dwelling, windows = job_summary_service._window_state(project["review_dir"]) if project.get("review_dir") else (False, None)

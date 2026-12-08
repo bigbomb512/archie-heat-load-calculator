@@ -73,6 +73,13 @@ class JobsListTests(unittest.TestCase):
                  patch.object(job_service, 'project_list_summary', side_effect=summary):
                 rows = {row['id']: row for row in web_app.project_list()}
             got = {name: (row['cooling_load_ready'], row['cooling_load_not_ready_reason']) for name, row in rows.items()}
+            # A recalculation running in the background: no reason, so the list shows no hollow figure.
+            with patch.object(web_app, 'load_projects', return_value=projects), \
+                 patch.object(job_service, 'project_list_summary', side_effect=summary), \
+                 patch('backend.calculation_service._JOB.status', side_effect=lambda project: {
+                     'status': 'running' if project['id'] == 'unread' else 'none'}):
+                running = {row['id']: row for row in web_app.project_list()}['unread']
+            self.assertEqual((running['cooling_load_ready'], running['cooling_load_not_ready_reason']), (False, ''))
             self.assertEqual(got, {
                 'unread': (False, "Windows haven't been read from the drawings yet."),
                 'ready': (True, ''),

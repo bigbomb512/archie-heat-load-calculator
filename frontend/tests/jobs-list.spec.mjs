@@ -72,6 +72,7 @@ test("a load not ready for sizing is hollow and says Not ready; a ready one is p
     job("unready", "3 Main St, Ryde", 5.94, { cooling_load_ready: false, cooling_load_not_ready_reason: reason }),
     job("ready", "4 Main St, Ryde", 21.66, { cooling_load_ready: true, cooling_load_not_ready_reason: "" }),
     job("nothing", "5 Main St, Ryde", null, { cooling_load_ready: false, cooling_load_not_ready_reason: "" }),
+    job("updating", "6 Main St, Ryde", 7.25, { cooling_load_ready: false, cooling_load_not_ready_reason: "" }),
   ] }));
   await page.goto("/?preview=1#/jobs");
   const unready = page.locator('[data-job-id="unready"] .job-load-value');
@@ -82,4 +83,7 @@ test("a load not ready for sizing is hollow and says Not ready; a ready one is p
   await expect(ready).toHaveText("21.7 kW");
   await expect(ready.locator(".hollow")).toHaveCount(0);
   await expect(page.locator('[data-job-id="nothing"] .job-load-value')).toHaveText("—");
+  // Still calculating: the saved figure, never drawn hollow.
+  await expect(page.locator('[data-job-id="updating"] .job-load-value')).toHaveText("7.3 kW");
+  await expect(page.locator('[data-job-id="updating"] .hollow')).toHaveCount(0);
 });

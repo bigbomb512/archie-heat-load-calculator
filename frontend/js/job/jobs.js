@@ -25,7 +25,7 @@ const loadLabel = (project) => {
   // A saved total of zero means no room was counted, not a room that needs no cooling.
   if (value <= 0) return "No rooms counted yet";
   const load = `${value.toFixed(1)} kW`;
-  if (project.cooling_load_ready === false) return `<span class="hollow">${escapeHtml(load)}</span> · Not ready`;
+  if (project.cooling_load_ready === false && project.cooling_load_not_ready_reason) return `<span class="hollow">${escapeHtml(load)}</span> · Not ready`;
   return escapeHtml(project.cooling_load_ready !== true && project.cooling_load_kind === "building_only" ? `Building only · ${load}`
     : `${load}${project.result_stale ? " · out of date" : ""}`);
 };
