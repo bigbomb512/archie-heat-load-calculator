@@ -6,6 +6,7 @@ const query = (projectId) => `?project_id=${encodeURIComponent(projectId)}`;
 const ESTIMATED_AREAS = new Set(["ai_outline", "remainder", "estimate"]);
 const ASSUMED_AREAS = new Set(["sheet_scale", "printed_dimensions"]);
 const NOT_COOLED_STATES = new Set(["not_cooled", "sized_separately", "left_out"]);
+let nameFlash = { projectId: "", roomId: "", text: "" };
 
 function norm(value) {
   return String(value || "")
@@ -343,6 +344,13 @@ function roomDetails(plan, room, status, uses, editor = {}) {
   const useFactors = factors.length ? `<details><summary>Why this use was selected</summary><ul class="job-assumptions">${factors.map((factor) => `<li>${escapeHtml(factor.reason)} (${Number(factor.weight) || 0} points)</li>`).join("")}</ul></details>` : "";
   return `<section class="job-panel job-room-detail" aria-labelledby="room-detail-title">
     <h2 class="job-room-title" id="room-detail-title">${escapeHtml(room.display_name || room.name)}</h2>
+    <form class="job-room-name" data-room-name-form>
+      <label for="room-name">Name</label>
+      <input id="room-name" name="name" data-room-name value="${escapeHtml(room.display_name || room.name)}" maxlength="80" autocomplete="off">
+      <button class="job-button secondary" type="submit">Save name</button>
+      ${room.name && room.display_name !== room.name ? `<button type="button" class="job-link-button" data-room-drawing-name="${escapeHtml(room.name)}">Use the drawing's name: ${escapeHtml(room.name)}</button>` : ""}
+      <p class="job-note" role="status" data-room-name-message></p>
+    </form>
     <p class="job-room-use">${escapeHtml(room.use?.taxonomy_label || (room.kind === "refrigeration" ? "Refrigeration" : "Cooled room"))}</p>
     ${useReason}${useFactors}${useEditor}
     ${room.occupancy?.value != null ? `<p class="job-caption" data-room-occupancy><strong>Design occupants (operating loads): ${fmt(room.occupancy.value, 0)}</strong><br>${escapeHtml(room.occupancy.rationale || "Saved occupancy; source not recorded.")}</p>` : ""}
@@ -531,6 +539,51 @@ function bindRoomActions(projectId, room, plan, status, uses) {
     needs?.remove();
     bindRoomActions(projectId, room, plan, status, uses);
   };
+
+  const nameForm = document.querySelector("[data-room-name-form]");
+  if (nameForm && !nameForm.dataset.bound) {
+    nameForm.dataset.bound = "1";
+    const input = nameForm.querySelector("[data-room-name]");
+    const message = nameForm.querySelector("[data-room-name-message]");
+    const buttons = nameForm.querySelectorAll("button");
+    if (nameFlash.projectId === projectId && nameFlash.roomId === room.room_id) {
+      message.textContent = nameFlash.text;
+      nameFlash = { projectId: "", roomId: "", text: "" };
+    }
+    const saveName = async () => {
+      if (nameForm.querySelector("button[type=submit]").disabled) return;
+      const name = input.value.trim();
+      message.setAttribute("role", "status");
+      if (!name) {
+        message.textContent = "Type a name first.";
+        return;
+      }
+      buttons.forEach((button) => (button.disabled = true));
+      try {
+        await sendJson("/api/quick-fix", {
+          project_id: projectId,
+          rooms: [{ room_id: room.room_id, name }],
+          reviewer: "Room details",
+        });
+        message.textContent = "Saved. Update the load to see the new total.";
+        nameFlash = { projectId, roomId: room.room_id, text: message.textContent };
+        navigate(projectId, "rooms", room.room_id);
+      } catch (error) {
+        message.textContent = error.message;
+        message.setAttribute("role", "alert");
+      } finally {
+        buttons.forEach((button) => (button.disabled = false));
+      }
+    };
+    nameForm.addEventListener("submit", (event) => {
+      event.preventDefault();
+      saveName();
+    });
+    nameForm.querySelector("[data-room-drawing-name]")?.addEventListener("click", () => {
+      input.value = room.name;
+      saveName();
+    });
+  }
 
   document.querySelectorAll("[data-edit-area]").forEach((button) => {
     if (button.dataset.bound) return;

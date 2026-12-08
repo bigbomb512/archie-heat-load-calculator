@@ -271,8 +271,7 @@ def _room_items(rooms, field):
         items.append(_item(f"split:{_level}:{_base}", "split_room", "check",
                            f"{base} was read as {len(group)} pieces ({_area_text(area)} m² together)",
                            "Check whether they are one room or several.", "rooms", actions=(
-                               {"type": "join", "room_ids": [row["room_id"] for row in group], "name": base,
-                                "label": "Join into one room"}, _link("rooms", "Check on the plan"))))
+                               _link("rooms", "Check on the plan"),)))
     return items
 
 
