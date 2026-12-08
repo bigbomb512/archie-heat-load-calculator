@@ -176,6 +176,10 @@ class ReadinessTests(unittest.TestCase):
         self.assertEqual(service._readiness("current", {"coverage_status": "unresolved"}, 0), (False, UNRESOLVED))
         self.assertEqual(service._readiness("building_only", {}, 2), (False, UNRESOLVED))
 
+    def test_an_old_scan_without_a_status_is_judged_by_what_it_placed(self):
+        self.assertEqual(service._readiness("current", {"placed": []}, 0), (False, UNRESOLVED))
+        self.assertEqual(service._readiness("current", {"placed": [{"mark": "W1"}]}, 0), (True, ""))
+
     def test_rule_4_building_only(self):
         self.assertEqual(service._readiness("building_only", self.placed, 2),
                          (False, "People, lights and appliances aren't included yet."))

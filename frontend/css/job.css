@@ -1751,8 +1751,20 @@ body.job-preview {
   font-size: 20px;
   color: var(--ink-2);
 }
-.job-answer[data-answer-state="stale"] .job-answer-total {
+.job-answer[data-answer-state="stale"] .job-answer-total:not(.hollow) {
   color: var(--ink-2);
+}
+.job-answer-total.hollow, .job-load-value .hollow {
+  color: transparent;
+  -webkit-text-stroke: 1.5px var(--ink);
+}
+.job-load-value .hollow {
+  -webkit-text-stroke-width: 1px;
+}
+@supports not (-webkit-text-stroke: 1px black) {
+  .job-answer-total.hollow, .job-load-value .hollow {
+    color: var(--ink);
+  }
 }
 .job-answer-facts {
   font-size: 13px;
