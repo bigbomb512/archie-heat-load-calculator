@@ -6,6 +6,7 @@ with the reason, never guessed.
 
 Supported schedule layouts (house sets 15–20, October 2026):
 - row table with a header row, e.g. "Level | Mark | Width | Height | Head Height | Description | Count";
+- row table with one combined size column, e.g. "ID | W x H (mm) | Sill | Operation | Frame | Glazing" (the sample house's DA-400);
 - column table: a "WINDOW NUMBER" row with one column per window, then "UNIT DIMENSIONS" (width × height, sometimes
   wrapped over two lines) and "W/D NOMINAL SILL HEIGHTS" rows.
 A schedule drawn as linework (no text) yields nothing.
@@ -74,28 +75,34 @@ def _kind(mark, description=""):
 
 # --- Row tables -----------------------------------------------------------------------------------------------------
 
-_ROW_FIELDS = (("head_mm", r"^head(?:\s+height)?$"), ("sill_mm", r"^sill(?:\s+height)?$"), ("width_mm", r"^width$"),
+_ROW_FIELDS = (("size", r"^w\s*[x×]\s*h(?:\s*\(mm\))?$"),
+               ("head_mm", r"^head(?:\s+height)?$"), ("sill_mm", r"^sill(?:\s+height)?$"), ("width_mm", r"^width$"),
                ("height_mm", r"^height$"), ("mark", r"^(?:mark|id|no\.?|number|ref)$"), ("level", r"^(?:level|floor)$"),
-               ("type", r"^(?:description|type)$"), ("quantity", r"^(?:count|qty|quantity|no\. off)$"))
+               ("type", r"^(?:description|type|operation)$"), ("frame", r"^frame$"),
+               ("glazing", r"^(?:glazing|material\s*/\s*glazing)$"),
+               ("quantity", r"^(?:count|qty|quantity|no\. off)$"))
 
 
 def _row_header(row):
-    """[(field, x_left, x_right)] for a header row of a row table, or None. Two-word headers (Head Height) are joined;
+    """[(field, x_left, x_right)] for a header row of a row table, or None. Headers of up to four words are joined;
     a second table on the same line (a door schedule beside the window schedule) starts where a field repeats."""
     words = [(_text(w), w) for w in row]
     columns, index = [], 0
     while index < len(words):
-        text, word = words[index]
-        joined = f"{text} {words[index + 1][0]}" if index + 1 < len(words) else ""
-        field = next((name for name, pattern in _ROW_FIELDS if joined and re.match(pattern, joined, re.I)), None)
-        width = 2 if field else 1
-        field = field or next((name for name, pattern in _ROW_FIELDS if re.match(pattern, text, re.I)), None)
+        word = words[index][1]
+        for width in (4, 3, 2, 1):
+            if index + width > len(words):
+                continue
+            joined = " ".join(text for text, _ in words[index:index + width])
+            field = next((name for name, pattern in _ROW_FIELDS if re.match(pattern, joined, re.I)), None)
+            if field:
+                break
         if field:
             last = words[index + width - 1][1]
             columns.append((field, float(word["x0"]), float(last["x1"])))
         index += width
     names = [field for field, *_ in columns]
-    if not {"mark", "width_mm", "height_mm"} <= set(names):
+    if "mark" not in names or not ("size" in names or {"width_mm", "height_mm"} <= set(names)):
         return None
     tables, current = [], []
     for column in columns:
@@ -123,6 +130,11 @@ def _row_table(rows, start, header, page):
                 cells[column_of(word)].append(_text(word))
         if not cells:
             continue
+        evidence = " ".join(" ".join(values) for values in cells.values())
+        size = re.search(r"(\d{1,2},\d{3}|\d{2,5})\s*[x×X]\s*(\d{1,2},\d{3}|\d{2,5})",
+                         " ".join(cells.get("size", [])))
+        if size:
+            cells["width_mm"], cells["height_mm"] = [size[1]], [size[2]]
         mark = next((text for text in cells.get("mark", []) if MARK.fullmatch(text) or DOOR_MARK.fullmatch(text)
                      or SKYLIGHT_MARK.fullmatch(text)), None)
         if mark is None:
@@ -132,7 +144,7 @@ def _row_table(rows, start, header, page):
                     if cells.get(field) and pending.get(field) in (None, ""):
                         pending[field] = (" ".join(cells[field]) if field in {"level", "type"}
                                           else _number(cells[field][0]))
-                        pending["evidence"] += " | " + " ".join(" ".join(values) for values in cells.values())
+                        pending["evidence"] += " | " + evidence
             if re.search(r"schedule|issue|drawing", " ".join(" ".join(v) for v in cells.values()), re.I):
                 pending = None
                 if records:
@@ -145,8 +157,9 @@ def _row_table(rows, start, header, page):
                   "head_mm": _number(cells["head_mm"][0]) if cells.get("head_mm") else None,
                   "sill_mm": _number(cells["sill_mm"][0]) if cells.get("sill_mm") else None,
                   "type": " ".join(cells.get("type", [])) or None,
+                  "glazing": " ".join(cells.get("glazing", [])) or None,
                   "quantity": _number(cells["quantity"][0]) if cells.get("quantity") else None,
-                  "evidence": " ".join(" ".join(values) for values in cells.values())}
+                  "evidence": evidence}
         records.append(record)
         pending = record
     return records
@@ -227,7 +240,8 @@ def _column_table(rows, start, page):
 def read_schedules(words, page):
     """{"windows": [...], "doors": [...], "skylights": [...], "unread": [...]} from one page's words.
 
-    Each record: mark, page, layout, level, width_mm, height_mm, sill_mm, head_mm, type, quantity, evidence.
+    Each record: mark, page, layout, level, width_mm, height_mm, sill_mm, head_mm, type, quantity, evidence;
+    row tables also retain glazing.
     Records missing a width or height are listed under "unread" with the reason, not returned as windows.
     """
     rows = _rows(words)
@@ -255,7 +269,8 @@ def read_schedules(words, page):
             continue
         seen.add(key)
         kind = _kind(record["mark"], record.get("type") or "")
-        if kind == "door" and re.search(r"\b(?:glass|glazed)\b", record.get("type") or "", re.I):
+        if kind == "door" and any(re.search(r"\b(?:glass|glazed|glazing|DG|low-e)\b", record.get(field) or "", re.I)
+                                  for field in ("type", "glazing")):
             kind = "window"                             # glazed doors listed as doors still let in sun
         if not record.get("width_mm") or not record.get("height_mm"):
             result["unread"].append({**record, "reason": "width or height not printed as text in the schedule"})
@@ -323,14 +338,15 @@ def rotated_words(chars):
     return words
 
 
-def find_window_tags(words, page, level=None, same_within=3.0):
+def find_window_tags(words, page, level=None, same_within=3.0, also_marks=frozenset()):
     """Window marks printed on one floor-plan page: [{"mark", "x", "y", "page", "level"}] in PDF points. The words may
     come from two readings of the page (position order and text order); a mark read twice at one spot is one tag."""
     words = list(words)
+    also_marks = {normalized_mark(mark) for mark in also_marks}
     tags = []
     for word in words:
         text = _text(word).strip(".,:;()[]")
-        if not MARK.fullmatch(text):
+        if not MARK.fullmatch(text) and normalized_mark(text) not in also_marks:
             continue
         x, y = _x(word), _y(word)
         # Schedules and plan legends often print sample window marks. They are text in the drawing,

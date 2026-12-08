@@ -21,7 +21,7 @@ from backend import reviewer_room_geometry_service
 from backend.job_runner import read_json
 
 RESULT_FILE = "house_windows.json"
-VERSION = "house-windows-text-v15"  # v15: tags printed up the page are read (set 16: 9 of 28 windows, 2026-11-28); v14: marks compared without padding/hyphens (W01 = W1 = W-01), levels compared loosely, full offset precision and placement evidence; an older saved scan is re-run (2026-11-24)
+VERSION = "house-windows-text-v16"  # v16: schedules with one combined "W x H" column are read and glazed doors (DG / low-e) are tagged and placed (sample house: 0 of 17 windows read, 2026-12-08); v15: tags printed up the page are read (set 16: 9 of 28 windows, 2026-11-28); v14: marks compared without padding/hyphens (W01 = W1 = W-01), levels compared loosely, full offset precision and placement evidence; an older saved scan is re-run (2026-11-24)
 REVIEWER = "Archie drawing text (windows)"
 GLAZING_CHOICE = "residential"      # preliminary pack glazing (U 5.8, SHGC 0.45) until certificates are read (W7)
 SHADING = "unshaded"
@@ -222,6 +222,8 @@ def apply(web, project, root, read_page=None):
             result["skylights"] += [{key: row.get(key) for key in ("mark", "page", "width_mm", "height_mm")} for row in schedules["skylights"]]
             result["doors_not_counted"] += [{key: row.get(key) for key in ("mark", "page", "type")} for row in schedules["doors"]]
             result["unread_schedule_rows"] += [{key: row.get(key) for key in ("mark", "page", "reason")} for row in schedules["unread"]]
+        also_marks = {house_windows.normalized_mark(row["mark"]) for row in windows
+                      if house_windows.DOOR_MARK.fullmatch(row["mark"])}
         result["windows_in_schedule"] = len(windows)
         if not windows:
             result["blocked"] = "No window schedule could be read. Glazing coverage is unresolved; inspect the window schedule or elevations."
@@ -244,7 +246,7 @@ def apply(web, project, root, read_page=None):
             sx, sy = system["image_width"] / width_pt, system["image_height"] / height_pt
             level = plan_levels.get(page) or (traces[0].get("level_name") if traces else None) or None
             flow = getattr(read_page, "flow", None)
-            tags = house_windows.find_window_tags(words + (flow(page) if flow else []), page, level)
+            tags = house_windows.find_window_tags(words + (flow(page) if flow else []), page, level, also_marks=also_marks)
             rooms, scale = [], _page_scale(root, page, records, sx)
             placement_tags = [{**tag, "x": tag["x"] * sx, "y": tag["y"] * sy} for tag in tags]
             for trace in traces:
