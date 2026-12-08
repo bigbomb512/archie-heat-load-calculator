@@ -39,13 +39,16 @@ def evaluate(root):
         windows = []
         for page in service._schedule_pages(root):
             windows.extend(house_windows.read_schedules(read_page(page)[2], page)['windows'])
+        also_marks = {house_windows.normalized_mark(row['mark']) for row in windows
+                      if house_windows.DOOR_MARK.fullmatch(row['mark'])}
         openings, unplaced, tags_found = [], [], []
         by_page = {}
         for trace in cooled:
             by_page.setdefault(trace.get('page'), []).append(trace)
         for page in sorted({*by_page, *[p for p in levels if isinstance(p, int)]}):
             width, height, words = read_page(page)
-            tags = house_windows.find_window_tags(words + read_page.flow(page), page, levels.get(page))
+            tags = house_windows.find_window_tags(words + read_page.flow(page), page, levels.get(page),
+                                                   also_marks=also_marks)
             tags_found.extend(tags)
             system = systems.get(page) or {}
             if not system.get('image_width') or not width:
