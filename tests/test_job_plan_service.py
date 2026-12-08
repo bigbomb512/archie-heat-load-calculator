@@ -80,6 +80,18 @@ class JobPlanServiceTests(unittest.TestCase):
         self.assertEqual(rooms["shop"]["kind"], "comfort")
         self.assertEqual(result["outlines"][0]["kind"], "refrigeration")
 
+    def test_each_room_carries_the_name_it_shows_when_nobody_renamed_it(self):
+        # The Rooms tab offers "Use the drawing's name" only when the shown name differs from this one, so Turramurra's
+        # two Storage rooms, shown with their levels, are never offered a bare "Storage".
+        candidates = [{"key": "sb", "label": "Storage", "include": True, "status": "calculated", "level": "Basement"},
+                      {"key": "sf", "label": "Storage", "include": True, "status": "calculated", "level": "First Floor"},
+                      {"key": "bed", "label": "Bedroom 2", "include": True, "status": "calculated", "level": "First Floor"}]
+        _, rooms = self.plan(candidates)
+        self.assertEqual({key: (row["display_name"], row["default_name"]) for key, row in rooms.items()},
+                         {"sb": ("Storage (Basement)", "Storage (Basement)"),
+                          "sf": ("Storage (First Floor)", "Storage (First Floor)"),
+                          "bed": ("Bedroom 2", "Bedroom 2")})
+
     def test_a_room_that_isnt_cooled_says_so_rather_than_waiting_for_a_load(self):
         candidates = [{"key": "ens", "label": "Ensuite", "include": True, "status": "calculated", "area_m2": 8.2}]
         uses = [{"room_id": "ens", "original_label": "Ensuite", "space_scope": "not_cooled"}]

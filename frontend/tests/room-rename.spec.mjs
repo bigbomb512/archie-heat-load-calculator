@@ -23,10 +23,10 @@ function plan() {
   };
 }
 
-async function open(page, roomId) {
+async function open(page, roomId, change = (body) => body) {
   const posts = [];
   await page.route("**/api/projects", (route) => route.fulfill({ json: [{ id: projectId, name: "Rename job", ...status }] }));
-  await page.route("**/api/job-plan?**", (route) => route.fulfill({ json: plan() }));
+  await page.route("**/api/job-plan?**", (route) => route.fulfill({ json: change(plan()) }));
   await page.route("**/api/result-status?**", (route) => route.fulfill({ json: {} }));
   await page.route("**/api/job-summary?**", (route) => route.fulfill({ json: { answer: { state: "current", total_kw: 3.6 }, todos: [], counts: { by_step: {} } } }));
   await page.route("**/api/quick-fix", (route) => {
@@ -71,4 +71,24 @@ test("a renamed room offers the drawing's name in one click", async ({ page }) =
 test("a room still called by the drawing's name has no such button", async ({ page }) => {
   await open(page, "bed");
   await expect(page.getByRole("button", { name: /Use the drawing's name/ })).toHaveCount(0);
+});
+
+test("a room shown with its level is not offered its bare label", async ({ page }) => {
+  const posts = await open(page, "bed", (body) => {
+    body.rooms[0] = { ...body.rooms[0], name: "Storage", display_name: "Storage (Basement)", default_name: "Storage (Basement)" };
+    return body;
+  });
+  await expect(page.locator("[data-room-name]")).toHaveValue("Storage (Basement)");
+  await expect(page.getByRole("button", { name: /Use the drawing's name/ })).toHaveCount(0);
+  expect(posts).toEqual([]);
+});
+
+test("a renamed room shown with its level gets its level name back", async ({ page }) => {
+  const posts = await open(page, "bed", (body) => {
+    body.rooms[0] = { ...body.rooms[0], name: "Storage", display_name: "Wine cellar", default_name: "Storage (Basement)" };
+    return body;
+  });
+  await page.getByRole("button", { name: "Use the drawing's name: Storage (Basement)" }).click();
+  await expect.poll(() => posts.length).toBe(1);
+  expect(posts[0].rooms).toEqual([{ room_id: "bed", name: "Storage (Basement)" }]);
 });

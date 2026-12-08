@@ -233,6 +233,8 @@ function useOptions(uses, room) {
 }
 
 function roomDetails(plan, room, status, uses, editor = {}) {
+  // The name the room shows when nobody has renamed it ("Storage (Basement)" when a label repeats across levels).
+  const drawingName = room.default_name || room.name;
   const height = status.room_heights?.[room.room_id];
   const surfaces = roomSurfaces(plan, room);
   const assumptions = roomAssumptions(plan, room);
@@ -348,7 +350,7 @@ function roomDetails(plan, room, status, uses, editor = {}) {
       <label for="room-name">Name</label>
       <input id="room-name" name="name" data-room-name value="${escapeHtml(room.display_name || room.name)}" maxlength="80" autocomplete="off">
       <button class="job-button secondary" type="submit">Save name</button>
-      ${room.name && room.display_name !== room.name ? `<button type="button" class="job-link-button" data-room-drawing-name="${escapeHtml(room.name)}">Use the drawing's name: ${escapeHtml(room.name)}</button>` : ""}
+      ${drawingName && room.display_name !== drawingName ? `<button type="button" class="job-link-button" data-room-drawing-name="${escapeHtml(drawingName)}">Use the drawing's name: ${escapeHtml(drawingName)}</button>` : ""}
       <p class="job-note" role="status" data-room-name-message></p>
     </form>
     <p class="job-room-use">${escapeHtml(room.use?.taxonomy_label || (room.kind === "refrigeration" ? "Refrigeration" : "Cooled room"))}</p>
@@ -580,7 +582,7 @@ function bindRoomActions(projectId, room, plan, status, uses) {
       saveName();
     });
     nameForm.querySelector("[data-room-drawing-name]")?.addEventListener("click", () => {
-      input.value = room.name;
+      input.value = room.default_name || room.name;
       saveName();
     });
   }
