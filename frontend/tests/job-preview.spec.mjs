@@ -608,7 +608,9 @@ test("a result missing a room is labelled partial, and assumptions are listed se
   await page.goto("/?preview=1#/job/job-1/rooms/shop");
   const partial = page.locator("[data-phase1-partial]");
   await expect(partial.getByRole("heading", { name: "1 of 2 cooled rooms aren't counted yet" })).toBeVisible();
-  await expect(partial).toContainText("Storage: needs an area typed in");
+  // Grouped by reason since the text cuts (2026-12-08): one line per reason, the rooms behind "Show the rooms".
+  await expect(partial.locator("[data-uncounted-line]")).toHaveText("1 room isn't counted: needs an area typed in");
+  await expect(partial.locator("details a", { hasText: "Storage" })).toHaveCount(1);
   const assumptions = page.locator("[data-result-assumptions] details");
   await expect(assumptions).not.toHaveAttribute("open");
   await expect(assumptions.locator("summary")).toHaveText("1 assumption in this result");
