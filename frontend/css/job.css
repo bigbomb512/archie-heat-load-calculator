@@ -13,9 +13,9 @@ body.job-preview {
   --ink-3: #59636e; /* 5.0:1 on white, 4.6:1 on the page (was #6b7f89, 4.2:1) */
   --line: #d1d9e0;
   --line-soft: #e6eaef;
-  --action: #246b91;
-  --select: #dce9f1;
-  --row-select: #eef5f9;
+  --action: #1c5d99;
+  --select: #dce8f5;
+  --row-select: #eef4fa;
   --hatch: #9aaab3;
   --needs: #fbefd3;
   --needs-ink: #5c3d00;
@@ -65,7 +65,7 @@ body.job-preview {
   padding-bottom: 12px;
 }
 .job-wordmark {
-  width: 92px;
+  width: 108px;
   height: auto;
   display: block;
 }
@@ -882,7 +882,7 @@ body.job-preview {
     gap: 12px;
   }
   .job-wordmark {
-    width: 76px;
+    width: 88px;
   }
   .job-name {
     flex-basis: calc(100% - 100px);
@@ -1042,7 +1042,7 @@ body.job-preview {
   cursor: pointer;
   background:
     radial-gradient(120% 70% at 50% -10%, rgba(255, 255, 255, 0.34), rgba(255, 255, 255, 0) 60%),
-    linear-gradient(180deg, #2f7fab 0%, #246b91 45%, #1f2328 100%);
+    linear-gradient(180deg, #2f7fab 0%, #1c5d99 45%, #1f2328 100%);
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.55),
     inset 0 -2px 0 rgba(0, 0, 0, 0.18),
@@ -1120,7 +1120,7 @@ body.job-preview {
 }
 .job-drop-icon .plan {
   fill: none;
-  stroke: #246b91;
+  stroke: #1c5d99;
   stroke-width: 2.5;
   stroke-linejoin: round;
 }
