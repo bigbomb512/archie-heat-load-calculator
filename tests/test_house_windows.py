@@ -122,6 +122,29 @@ class GlazedDoors(unittest.TestCase):
         self.assertEqual(result["windows"], [])
         self.assertEqual([r["mark"] for r in result["doors"]], ["D01"])
 
+    def test_a_door_marked_no_glazing_is_not_glass(self):
+        words = line(10, ("Mark", 50), ("Width", 130), ("Height", 210), ("Description", 300))
+        words += line(30, ("D01", 50), ("900", 130), ("2100", 210), ("SOLID", 300), ("CORE", 330), ("-", 355),
+                      ("NO", 362), ("GLAZING", 376))
+        words += line(45, ("D02", 50), ("900", 130), ("2100", 210), ("UNGLAZED", 300), ("TIMBER", 345))
+        result = hw.read_schedules(words, 9)
+        self.assertEqual(result["windows"], [])
+        self.assertEqual([r["mark"] for r in result["doors"]], ["D01", "D02"])
+
+    def test_glazing_wrapped_to_the_next_line_completes_the_row(self):
+        words = line(10, ("Mark", 50), ("Width", 130), ("Height", 210), ("Type", 300), ("Glazing", 350))
+        words += line(30, ("D01", 50), ("900", 130), ("2100", 210))
+        words += line(42, ("GLASS", 350))
+        self.assertEqual([r["mark"] for r in hw.read_schedules(words, 9)["windows"]], ["D01"])
+
+    def test_operation_beside_description_stays_one_table(self):
+        words = line(10, ("Mark", 50), ("Operation", 130), ("Width", 240), ("Height", 320), ("Description", 430),
+                     ("Count", 560))
+        words += line(30, ("D01", 50), ("HINGED", 130), ("900", 240), ("2100", 320), ("Glass", 430), ("Door", 455),
+                      ("1", 560))
+        windows = hw.read_schedules(words, 9)["windows"]
+        self.assertEqual([(r["mark"], r["type"], r["quantity"]) for r in windows], [("D01", "Glass Door", 1)])
+
     def test_also_marks_tags_glazed_doors(self):
         words = line(100, ("D03", 100)) + line(600, ("D05", 700))
         self.assertEqual([t["mark"] for t in hw.find_window_tags(words, 3)], [])
