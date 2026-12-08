@@ -1,6 +1,9 @@
 """Behavioral checks for the read-only job summary."""
 
+import json
+import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 from backend import job_summary_service as service
@@ -151,6 +154,74 @@ class SummaryTests(unittest.TestCase):
         split = [row for row in summary["todos"] if row["kind"] == "split_room"]
         self.assertEqual(len(split), 1)
         self.assertIn("11.4 m² together", split[0]["title"])
+
+
+
+NO_WINDOWS = "Windows haven't been read from the drawings yet."
+UNRESOLVED = ("This figure leaves out every window. Glass is usually the largest summer load, "
+              "so the real answer will be much higher.")
+
+
+class ReadinessTests(unittest.TestCase):
+    placed = {"coverage_status": "placed"}
+
+    def test_rule_1_nothing_to_show_while_none_or_working(self):
+        self.assertEqual(service._readiness("none", None, 3), (False, ""))
+        self.assertEqual(service._readiness("working", self.placed, 0), (False, ""))
+
+    def test_rule_2_windows_not_read(self):
+        self.assertEqual(service._readiness("current", None, 0), (False, NO_WINDOWS))
+
+    def test_rule_3_every_window_left_out(self):
+        self.assertEqual(service._readiness("current", {"coverage_status": "unresolved"}, 0), (False, UNRESOLVED))
+        self.assertEqual(service._readiness("building_only", {}, 2), (False, UNRESOLVED))
+
+    def test_rule_4_building_only(self):
+        self.assertEqual(service._readiness("building_only", self.placed, 2),
+                         (False, "People, lights and appliances aren't included yet."))
+
+    def test_rule_5_uncounted_rooms(self):
+        self.assertEqual(service._readiness("current", self.placed, 1), (False, "1 cooled room isn't counted yet."))
+        self.assertEqual(service._readiness("stale", self.placed, 3), (False, "3 cooled rooms aren't counted yet."))
+
+    def test_rule_6_stale(self):
+        self.assertEqual(service._readiness("stale", self.placed, 0),
+                         (False, "Out of date: rooms changed after it was worked out."))
+
+    def test_rule_7_ready_and_review_states_do_not_block(self):
+        for status in ("placed", "needs_review", "provisional"):
+            self.assertEqual(service._readiness("current", {"coverage_status": status}, 0), (True, ""))
+
+    def test_a_shop_skips_the_window_rules(self):
+        self.assertEqual(service._readiness("current", None, 0, dwelling=False), (True, ""))
+
+    def test_unknown_room_count_skips_rule_5(self):
+        self.assertEqual(service._readiness("current", self.placed, None), (True, ""))
+
+
+class ReadinessInSummaryTests(unittest.TestCase):
+    summary = SummaryTests.summary
+
+    def job(self, folder, windows=None):
+        root = Path(folder)
+        (root / "room_use_resolution.json").write_text(json.dumps({"dwelling_context": {"is_dwelling": True}}))
+        if windows is not None:
+            (root / "house_windows.json").write_text(json.dumps(windows))
+        return str(root)
+
+    def test_answer_carries_readiness(self):
+        with tempfile.TemporaryDirectory() as folder:
+            missing = self.summary([room("bed", "Bedroom 1")], review_dir=self.job(folder))
+            self.assertEqual((missing["answer"]["ready_for_sizing"], missing["answer"]["not_ready_reason"]),
+                             (False, NO_WINDOWS))
+        with tempfile.TemporaryDirectory() as folder:
+            ready = self.summary([room("bed", "Bedroom 1")], review_dir=self.job(folder, {"coverage_status": "placed"}))
+            self.assertEqual((ready["answer"]["ready_for_sizing"], ready["answer"]["not_ready_reason"]), (True, ""))
+        with tempfile.TemporaryDirectory() as folder:
+            broken = Path(self.job(folder))
+            (broken / "house_windows.json").write_text("{not json")
+            unread = self.summary([room("bed", "Bedroom 1")], review_dir=str(broken))
+            self.assertEqual(unread["answer"]["not_ready_reason"], NO_WINDOWS)
 
 
 if __name__ == "__main__":

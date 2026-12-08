@@ -50,6 +50,36 @@ class JobsListTests(unittest.TestCase):
                              (12.34, 'building_only'))
             self.assertEqual((rows['none']['cooling_load_kw'], rows['none']['cooling_load_kind']), (None, 'none'))
 
+    def test_list_says_whether_the_load_is_ready_for_sizing(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            projects = {}
+            for name in ('unread', 'ready', 'building', 'shop', 'none'):
+                folder = root / name
+                folder.mkdir()
+                projects[name] = {'id': name, 'name': name + '.pdf', 'review_dir': str(folder), 'updated_at': '2026-01-01'}
+                if name != 'shop':
+                    (folder / 'room_use_resolution.json').write_text(json.dumps({'dwelling_context': {'is_dwelling': True}}))
+            for name in ('unread', 'ready', 'shop'):
+                (root / name / 'hourly_ai_preliminary_load_report.json').write_text(json.dumps({
+                    'included_scope_peak': {'final_design_total_kw': 5.9}}))
+            (root / 'building' / 'phase1_base_room_load_report.json').write_text(json.dumps({
+                'included_scope_peak': {'design_total_kw': 4.2}}))
+            for name in ('ready', 'building'):
+                (root / name / 'house_windows.json').write_text(json.dumps({'coverage_status': 'placed'}))
+            def summary(_web, project):
+                return {'result_stale': False, 'address': '', 'found_site': ''}
+            with patch.object(web_app, 'load_projects', return_value=projects), \
+                 patch.object(job_service, 'project_list_summary', side_effect=summary):
+                rows = {row['id']: row for row in web_app.project_list()}
+            got = {name: (row['cooling_load_ready'], row['cooling_load_not_ready_reason']) for name, row in rows.items()}
+            self.assertEqual(got, {
+                'unread': (False, "Windows haven't been read from the drawings yet."),
+                'ready': (True, ''),
+                'building': (False, "People, lights and appliances aren't included yet."),
+                'shop': (True, ''),
+                'none': (False, '')})
+
     def test_archive_save_read_and_editor_gate(self):
         with TemporaryDirectory() as directory:
             registry = Path(directory) / 'projects.json'
