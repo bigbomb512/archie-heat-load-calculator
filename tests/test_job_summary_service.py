@@ -227,6 +227,13 @@ class ReadinessInSummaryTests(unittest.TestCase):
             unread = self.summary([room("bed", "Bedroom 1")], review_dir=str(broken))
             self.assertEqual(unread["answer"]["not_ready_reason"], NO_WINDOWS)
 
+    def test_a_corrupt_drawing_list_is_never_an_error_or_a_false_ready(self):
+        # The house check's fallback reads the drawing list; a broken file must not break the Jobs list, and when the
+        # building can't be told apart it is checked as a house, so its load is never called ready by mistake.
+        with tempfile.TemporaryDirectory() as folder:
+            (Path(folder) / "page_inventory.json").write_text("{broken")
+            self.assertEqual(service._window_state(folder), (True, None))
+
     def test_a_house_without_a_room_use_file_still_gets_the_window_rules(self):
         # Same test as the windows scan itself: with no saved room-use answer, bedroom labels on the pages make it a house.
         with tempfile.TemporaryDirectory() as folder:

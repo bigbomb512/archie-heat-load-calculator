@@ -69,7 +69,12 @@ def _window_state(review_dir):
         return data if isinstance(data, dict) else None
 
     # The windows scan's own test, so a house is never judged a shop just because room use hasn't been saved yet.
-    return house_windows_service.is_dwelling(review_dir), read(house_windows_service.RESULT_FILE)
+    # If its files can't be read, check the job as a house: a broken file may hold a load back, never call it ready.
+    try:
+        dwelling = house_windows_service.is_dwelling(review_dir)
+    except (OSError, ValueError, TypeError, AttributeError):
+        dwelling = True
+    return dwelling, read(house_windows_service.RESULT_FILE)
 
 
 def _plain_count(text):
