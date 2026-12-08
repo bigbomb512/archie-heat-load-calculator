@@ -1800,6 +1800,8 @@ test("live activity shows parallel specialists, skill results and retains disclo
   } }));
   await page.clock.install();
   await page.goto("/?preview=1#/job/job-1/drawings");
+  // AI activity sits in "How this was worked out" since the text cuts (2026-12-08); opened, it stays open through updates.
+  await page.locator("[data-how-worked-out] > summary").click();
   const activity = page.locator("[data-ai-activity]");
   await expect(activity.getByText("Check Shop glass on page 26")).toBeVisible();
   await expect(activity.getByText("Check Kitchen roof on page 22")).toBeVisible();
@@ -1818,6 +1820,7 @@ test("live activity shows parallel specialists, skill results and retains disclo
   await page.clock.runFor(5000);
   await expect(activity.getByText("Check Shop glass on page 26")).toHaveCount(0);
   await expect(activity.locator('[data-activity-details="skills"]')).toHaveAttribute("open", "");
+  await expect(page.locator("[data-how-worked-out]")).toHaveAttribute("open", "");
   await activity.getByText("Latest AI answers").click();
   await expect(activity).toContainText("Answer applied");
   await page.screenshot({ path: "test-results/live-ai-activity.png", fullPage: true });

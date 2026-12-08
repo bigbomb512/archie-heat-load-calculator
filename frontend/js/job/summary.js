@@ -17,7 +17,7 @@ const STATE_BADGE = {
   working: ["Updating", "info"],
   none: ["Not calculated", "muted"],
 };
-let lastShown = { projectId: "", html: "" };
+let lastShown = { projectId: "", html: "", todos: "", summary: null };
 // What the last fix saved, shown once after the step is drawn again.
 let flash = { projectId: "", text: "" };
 
@@ -282,9 +282,17 @@ function fillCounts(summary, projectId) {
       panel.innerHTML = "";
       return;
     }
+    const groups = new Map();
+    missing.forEach((room) => {
+      const rooms = groups.get(room.reason) || [];
+      rooms.push(room);
+      groups.set(room.reason, rooms);
+    });
     panel.innerHTML = `<h2>${missing.length} of ${found} cooled ${found === 1 ? "room isn't" : "rooms aren't"} counted yet</h2>
-      <p>${escapeHtml(answer.not_counted_text || "")}. The load leaves ${missing.length === 1 ? "it" : "them"} out until then.</p>
-      <ul>${missing.map((room) => `<li><a href="#/job/${encodeURIComponent(projectId)}/rooms/${encodeURIComponent(room.room_id)}">${escapeHtml(room.name)}</a>: ${escapeHtml(room.reason)}</li>`).join("")}</ul>`;
+      ${[...groups].sort((a, b) => b[1].length - a[1].length).map(([reason, rooms]) => `<div data-uncounted-group>
+        <p data-uncounted-line>${rooms.length} ${rooms.length === 1 ? "room isn't" : "rooms aren't"} counted: ${escapeHtml(reason)}</p>
+        <details><summary>Show the rooms</summary><ul>${rooms.map((room) => `<li><a href="#/job/${encodeURIComponent(projectId)}/rooms/${encodeURIComponent(room.room_id)}">${escapeHtml(room.name)}</a></li>`).join("")}</ul></details>
+      </div>`).join("")}`;
     panel.hidden = false;
   });
 }
@@ -292,25 +300,31 @@ function fillCounts(summary, projectId) {
 export async function loadJobSummary(projectId, isCurrent = () => true) {
   const host = document.querySelector("[data-job-summary]");
   if (!host) return;
-  if (lastShown.projectId === projectId && lastShown.html && !host.innerHTML) {
-    host.innerHTML = lastShown.html;
+  const todoSlot = document.querySelector("[data-todo-slot]");
+  const show = (cached, saved = "") => {
+    host.innerHTML = saved + cached.html + (todoSlot ? "" : cached.todos);
+    if (todoSlot) todoSlot.innerHTML = cached.todos;
     host.hidden = false;
+    bind(todoSlot ? host.parentElement : host, cached.summary, projectId);
+    stepBadges(cached.summary);
+    fillCounts(cached.summary, projectId);
+  };
+  if (lastShown.projectId === projectId && lastShown.html && !host.innerHTML) {
+    show(lastShown);
   }
   try {
     const summary = await getJson(`/api/job-summary${query(projectId)}`);
     if (!isCurrent() || !host.isConnected) return;
-    const html = summaryHtml(summary, projectId);
+    const html = answerCard(summary, projectId);
+    const todos = todoList(summary, projectId);
     const saved = flash.projectId === projectId && flash.text
       ? `<p class="job-summary-flash" data-summary-flash role="status">${escapeHtml(flash.text)}</p>` : "";
     flash = { projectId: "", text: "" };
-    host.innerHTML = saved + html;
-    host.hidden = false;
-    lastShown = { projectId, html };
-    bind(host, summary, projectId);
-    stepBadges(summary);
-    fillCounts(summary, projectId);
+    lastShown = { projectId, html, todos, summary };
+    show(lastShown, saved);
   } catch (error) {
     if (!isCurrent() || !host.isConnected) return;
+    if (todoSlot) todoSlot.innerHTML = "";
     host.innerHTML = `<p class="job-answer-note">The summary couldn't load: ${escapeHtml(error.message)}</p>`;
   }
 }

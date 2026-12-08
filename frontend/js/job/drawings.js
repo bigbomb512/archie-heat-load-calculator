@@ -170,9 +170,7 @@ function stageLine(data, kind, status, plan) {
       : data?.recovery?.reason || "Starts after the room and site review.";
     const cycle = Number(data?.cycle) || 0;
     const gaps = `${Number(data?.gaps_found) || 0} gaps found · ${Number(data?.gaps_fixed) || 0} fixed`;
-    const price = data?.spend;
-    const spend = price ? ` · US$${Number(price.cost_usd || 0).toFixed(4)} spent${price.unpriced_calls ? " (some calls have no reported price)" : ""}` : "";
-    return `${copy}${cycle ? ` Investigation cycle ${cycle} of ${data.max_cycles || 3}. ${gaps}${spend}.` : spend}`;
+    return `${copy}${cycle ? ` ${gaps}.` : ""}`;
   }
   if (kind === "calculation") {
     const partial = plan.phase1_report?.phase1_coverage?.partial_label;
@@ -216,8 +214,15 @@ function supervisorLimitLine(data) {
   const left = listed || Number(data.gaps_remaining) || 0;
   const why = (LIMIT_WHY[data.stop_reason] || LIMIT_WHY.attempt_limit)(data);
   const counts = `${Number(data.gaps_found) || 0} gaps found · ${Number(data.gaps_fixed) || 0} fixed`;
-  const price = data.spend ? ` · US$${Number(data.spend.cost_usd || 0).toFixed(4)} spent` : "";
-  return `${why} with ${plural(left, "gap")} still open (${counts}${price}). The building load uses labelled estimates for these until you fix them.`;
+  return `${why} with ${plural(left, "gap")} still open (${counts}). The building load uses labelled estimates for these until you fix them.`;
+}
+
+function investigationLine(data) {
+  const cycle = Number(data?.cycle) || 0;
+  const parts = cycle ? [`Investigation cycle ${cycle} of ${data.max_cycles || 3}`,
+    `${Number(data.gaps_found) || 0} gaps found · ${Number(data.gaps_fixed) || 0} fixed`] : [];
+  if (data?.spend) parts.push(`US$${Number(data.spend.cost_usd || 0).toFixed(4)} spent${data.spend.unpriced_calls ? " (some calls have no reported price)" : ""}`);
+  return parts.join(" · ");
 }
 
 // What each kind of gap asks the person to check, worded as something to look at (never as a finding).
@@ -302,10 +307,7 @@ function stage(title, data, kind, status, plan, retryEndpoint = "") {
   const copy = stageLine(data, kind, status, plan);
   const startNow = kind === "calculation" && data?.offerStart
     ? `<button class="job-button secondary" data-calculate-now>Calculate now</button><p class="job-note" role="status"></p>` : "";
-  const retry = kind === "calculation"
-    ? stopped(data) && data?.readiness?.ready && retryEndpoint
-      ? `<button class="job-button secondary" data-retry="${retryEndpoint}">Try again</button><p class="job-note" role="status"></p>` : ""
-    : recoveryButton(data, retryEndpoint, kind);
+  const retry = stageRecovery(data, retryEndpoint, kind);
   const exceptions = kind === "supervisor" ? gapsMarkup(data) : "";
   const areaLine = kind === "supervisor" ? areaChangeLine(data?.area_changes) : "";
   const areaNote = areaLine ? `<p class="job-caption" data-area-changes>${escapeHtml(areaLine)}</p>` : "";
@@ -329,6 +331,13 @@ function stage(title, data, kind, status, plan, retryEndpoint = "") {
 
 const recoveryNotes = new Map();
 const pendingRequests = new Set();
+
+function stageRecovery(data, endpoint, kind) {
+  return kind === "calculation"
+    ? stopped(data) && data?.readiness?.ready && endpoint
+      ? `<button class="job-button secondary" data-retry="${endpoint}">Try again</button><p class="job-note" role="status"></p>` : ""
+    : recoveryButton(data, endpoint, kind);
+}
 
 function recoveryButton(data, endpoint, kind) {
   const control = data?.recovery;
@@ -419,12 +428,7 @@ function statusSentence(data, status, plan) {
     return `${copy} You can close this page and come back later.`;
   if (kind === "rooms" && needsAction(value, kind)) return `${copy} Check and resume under Trace the rooms and walls sends it.`;
   if (kind === "supervisor" && needsAction(value, kind)) return `${copy} Fix the remaining rooms, or continue with the estimates.`;
-  if (kind === "rooms") return `${copy} The review keeps going if you leave.`;
-  if (kind === "envelope")
-    return `${copy} The review keeps going if you leave.`;
-  if (kind === "calculation")
-    return `${copy} The review keeps going if you leave.`;
-  return `${copy} The review keeps going if you leave.`;
+  return `${copy}${anyWorking(data) ? " The review keeps going if you leave." : ""}`;
 }
 
 const preparing = (newJob) => Boolean(newJob && (!newJob.drawings_ready || working(newJob) || stopped(newJob)));
@@ -492,11 +496,31 @@ function sentenceFor(data, status, plan) {
   return statusSentence(data, status, plan);
 }
 
+function stoppedMarkup(data, status, plan) {
+  if (anyWorking(data)) return "";
+  const entries = [
+    ["preparation", data.newJob, "/api/new-job", "Preparing the drawing set"],
+    ["pages", data.reading, "/api/page-reading", "Reading the pages"],
+    ["equipment", data.equipment, "/api/page-extraction", "Finding equipment"],
+    ["rooms", data.rooms, "/api/drawing-tasks", "Tracing the rooms"],
+    ["envelope", data.envelope, "/api/skill-workflow", "The room and site review"],
+    ["supervisor", data.supervisor, "/api/phase1-supervisor", "Checking the building model"],
+    ["calculation", data.calculation, "/api/job-calculation", "The building load calculation"],
+  ].filter(([, value]) => stopped(value));
+  if (!entries.length) return "";
+  return `<div class="job-stopped" data-stopped role="alert">${entries.map(([kind, value, endpoint, title]) => {
+    const line = kind === "preparation" ? value.recovery?.reason || "Preparing the drawing set stopped. Try again to continue."
+      : stageLine(value, kind, status, plan);
+    const copy = /\bstopped\b/i.test(line) ? line : `${title} stopped. ${line}`;
+    return `<p>${escapeHtml(copy)}</p>${stageRecovery(value, endpoint, kind)}`;
+  }).join("")}</div>`;
+}
+
 // Which stages are finished and which one is working; when this changes, the plan and facts are re-read too.
 function stageShape(data) {
   const kinds = ["reading", "equipment", "rooms", "envelope", "supervisor", "calculation"];
-  const shape = kinds.map((kind) => `${kind}:${data[kind]?.status || ""}:${JSON.stringify(data[kind]?.recovery || {})}:${JSON.stringify(data[kind]?.readiness || {})}:${JSON.stringify([data[kind]?.cycle, data[kind]?.gaps_fixed, data[kind]?.exceptions, data[kind]?.spend, data[kind]?.not_needed_tasks, data[kind]?.not_answered_tasks, data[kind]?.waiting_tasks, data[kind]?.stopped_at_limit, data[kind]?.area_changes])}:${data[kind]?.offerStart || false}`);
-  shape.push(`prep:${stepOf(data.newJob)}`);
+  const shape = kinds.map((kind) => `${kind}:${data[kind]?.status || ""}:${stepOf(data[kind])}:${JSON.stringify(data[kind]?.recovery || {})}:${JSON.stringify(data[kind]?.readiness || {})}:${JSON.stringify([data[kind]?.cycle, data[kind]?.gaps_found, data[kind]?.gaps_fixed, data[kind]?.exceptions, data[kind]?.spend, data[kind]?.not_needed_tasks, data[kind]?.not_answered_tasks, data[kind]?.waiting_tasks, data[kind]?.stopped_at_limit, data[kind]?.area_changes])}:${data[kind]?.offerStart || false}`);
+  shape.push(`prep:${stepOf(data.newJob)}:${JSON.stringify(data.newJob?.recovery || {})}`, `working:${anyWorking(data)}`);
   return shape.join("|");
 }
 
@@ -612,11 +636,16 @@ export async function renderDrawings(project, projectId) {
   const content = `<div class="job-columns">
     <section class="job-panel job-progress-panel" aria-labelledby="doing-title">
       <h2 id="doing-title">What the AI is doing</h2>
+      ${stoppedMarkup(data, status, plan)}
       <ol class="job-stage-list">
         ${stagesMarkup(data, status, plan)}
       </ol>
-      <section class="job-activity" data-ai-activity aria-label="AI activity">${activityMarkup(data, projectId)}</section>
-      <p class="job-caption">The review keeps going in the background. You can close this page and come back later.</p>
+      ${anyWorking(data) ? '<p class="job-caption">The review keeps going in the background. You can close this page and come back later.</p>' : ""}
+      <details class="job-how" data-how-worked-out data-stage-details="how-worked-out" ${openDetails.has("how-worked-out") ? "open" : ""}>
+        <summary>How this was worked out</summary>
+        ${investigationLine(data.supervisor) ? `<p class="job-caption">${escapeHtml(investigationLine(data.supervisor))}</p>` : ""}
+        <section class="job-activity" data-ai-activity aria-label="AI activity">${activityMarkup(data, projectId)}</section>
+      </details>
     </section>
     <section class="job-panel job-found-panel" aria-labelledby="found-title">
       <h2 id="found-title">Found so far</h2>
