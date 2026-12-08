@@ -5,7 +5,7 @@ const query = (projectId) => `?project_id=${encodeURIComponent(projectId)}`;
 const LOAD_PARTS = {
   outside_air: { label: "Fresh air", color: "#3d4650" },
   infiltration: { label: "Air leakage", color: "#3d4650" },
-  people: { label: "People", color: "#1C5D99" },
+  people: { label: "People", color: "#2160A8" },
   lighting: { label: "Lights", color: "#6FA3C2" },
   equipment_refrigeration: { label: "Equipment", color: "#B9D3E2" },
   envelope: { label: "Walls and roof", color: "#FFFFFF", outline: true },
@@ -116,7 +116,7 @@ const hourLabel = (hour) => `${String(hour).padStart(2, "0")}:00`;
 // Chart colours: the design system's blues, dark to light, the two lightest outlined (DESIGN.md: one primary blue).
 const DAY_GROUP_STYLE = {
   air: { color: "#3d4650" },
-  people: { color: "#1C5D99" },
+  people: { color: "#2160A8" },
   sun: { color: "#4F8DB3" },
   lights: { color: "#7FAECB" },
   equipment: { color: "#B9D3E2" },
