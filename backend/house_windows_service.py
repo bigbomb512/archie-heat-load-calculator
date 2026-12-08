@@ -21,7 +21,7 @@ from backend import reviewer_room_geometry_service
 from backend.job_runner import read_json
 
 RESULT_FILE = "house_windows.json"
-VERSION = "house-windows-text-v16"  # v16: schedules with one combined "W x H" column are read and glazed doors (DG / low-e) are tagged and placed (sample house: 0 of 17 windows read, 2026-12-08); v15: tags printed up the page are read (set 16: 9 of 28 windows, 2026-11-28); v14: marks compared without padding/hyphens (W01 = W1 = W-01), levels compared loosely, full offset precision and placement evidence; an older saved scan is re-run (2026-11-24)
+VERSION = "house-windows-text-v16"  # v16: schedules with one combined "W x H" column are read and glazed doors (DG / low-e) are tagged and placed (sample house: schedule 0 → 19 openings read, 17 placed, 2026-12-08); v15: tags printed up the page are read (set 16: 9 of 28 windows, 2026-11-28); v14: marks compared without padding/hyphens (W01 = W1 = W-01), levels compared loosely, full offset precision and placement evidence; an older saved scan is re-run (2026-11-24)
 REVIEWER = "Archie drawing text (windows)"
 GLAZING_CHOICE = "residential"      # preliminary pack glazing (U 5.8, SHGC 0.45) until certificates are read (W7)
 SHADING = "unshaded"
