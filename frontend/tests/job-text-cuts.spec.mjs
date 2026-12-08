@@ -226,3 +226,25 @@ test("Rooms opens the to-do list below the tabs without moving the tabs", async 
   expect(listBox.y).toBeGreaterThan(after.y);
   expect(Math.abs(after.y - before.y)).toBeLessThanOrEqual(1);
 });
+
+test("Try again in the stopped notice and in the stage list sends one request", async ({ page }) => {
+  await open(page, { step: "drawings",
+    currentPlan: { ...plan, status: { ...status, stage: "drawings", phase1_complete: false, phase2_complete: false, results_ready: false } },
+    stages: { calculation: { status: "failed", step_state: "failed", error: "The building load calculation stopped.",
+                             readiness: { ready: true }, recovery: { label: "Try again" } } },
+  });
+  let posts = 0;
+  await page.route("**/api/job-calculation**", async (route) => {
+    if (route.request().method() !== "POST") return route.fallback();
+    posts += 1;
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    return route.fulfill({ json: { status: "queued" } });
+  });
+  const buttons = page.locator('[data-retry="/api/job-calculation"]');
+  await expect(buttons).toHaveCount(2);
+  await buttons.first().click();
+  await expect(buttons.nth(1)).toBeDisabled();
+  await buttons.nth(1).click({ force: true });
+  await page.waitForTimeout(700);
+  expect(posts).toBe(1);
+});

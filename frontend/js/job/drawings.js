@@ -574,7 +574,10 @@ function bindStageButtons(projectId, container) {
   });
   container.querySelectorAll("[data-retry]").forEach((button) => {
     button.addEventListener("click", async () => {
-      button.disabled = true;
+      // The stopped notice repeats its stage's Try again: one click disables both, so only one request goes out.
+      const same = [...document.querySelectorAll("[data-retry]")].filter((other) => other.dataset.retry === button.dataset.retry);
+      if (button.disabled) return;
+      same.forEach((other) => (other.disabled = true));
       try {
         const endpoint = button.dataset.retry;
         const body =
@@ -588,7 +591,7 @@ function bindStageButtons(projectId, container) {
         await sendJson(endpoint, body);
         window.dispatchEvent(new HashChangeEvent("hashchange"));
       } catch (error) {
-        button.disabled = false;
+        same.forEach((other) => (other.disabled = false));
         const note = button.parentElement?.querySelector(".job-note");
         if (note) note.textContent = error.message;
       }
