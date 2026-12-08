@@ -539,10 +539,11 @@ test("Phase 1 supervisor progress shows its current investigation and bounded cy
   } }));
   await page.goto("/?preview=1#/job/job-1/drawings");
   const supervisor = page.locator('[data-stage="supervisor"]');
-  await expect(supervisor).toContainText("Investigation cycle 2 of 3");
+  await expect(page.locator("[data-how-worked-out]")).toContainText("Investigation cycle 2 of 3");
   await expect(supervisor).toContainText("ceiling plan (page 22)");
   await expect(supervisor).toContainText("5 gaps found · 2 fixed");
-  await expect(supervisor).toContainText("US$0.1234");
+  await expect(page.locator("[data-how-worked-out]")).toContainText("US$0.1234");
+  await expect(supervisor).not.toContainText("US$");
   await expect(supervisor.locator("[data-supervisor-exceptions]")).toContainText("north direction remains unresolved");
   await expect(supervisor).not.toContainText("P7_ceiling_heights");
   await page.screenshot({ path: "test-results/supervisor-progress.png", fullPage: true });
