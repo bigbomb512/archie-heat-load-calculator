@@ -110,6 +110,21 @@ test("an out-of-date load offers to update it from the card", async ({ page }) =
   await expect(page.locator('[data-todo="stale"]')).toHaveCount(0);
 });
 
+test("a card whose only to-do is the update shows nothing left to check, not an empty list", async ({ page }) => {
+  // Codex review, 9 Dec 2026: "1 thing to check" opened nothing and threw, because the update is the card's button.
+  const errors = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  await open(page, summary({
+    answer: { ...summary().answer, state: "building_only" },
+    todos: [todo("full_load", "update_load", "blocks", "People, lights and appliances aren't included yet",
+                 { actions: [{ type: "recalculate", phase: "full", label: "Work out the full load" }] })],
+  }));
+  await expect(page.locator('.job-answer [data-action="recalculate"]')).toHaveText("Work out the full load");
+  await expect(page.locator("[data-todo-toggle]")).toHaveCount(0);
+  await expect(page.locator("[data-todo-none]")).toHaveText("Nothing left to check");
+  expect(errors).toEqual([]);
+});
+
 test("the list opens, is ordered as given, and shows four before Show more", async ({ page }) => {
   await open(page);
   const list = page.locator("[data-todo-list]");

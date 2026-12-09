@@ -258,6 +258,25 @@ def _rows(scope, include):
     return rows
 
 
+def full_load_possible(project):
+    """Whether the full run would find a room to calculate, by its own rule (_rows): a room with a resolved use and
+    area that isn't marked not cooled. Read-only. When the job's files can't be read, True, so the run itself says why."""
+    from backend import ai_preliminary_service, quick_fix_service
+    try:
+        paths = ai_preliminary_service._paths(project)
+        # The workspace view's cached compact input set: the parts the room list reads, decoded once per saved file.
+        input_set = ai_preliminary_service._file_derived(paths["current_set"], {}, "workspace_input",
+                                                         ai_preliminary_service._workspace_input)["input_set"]
+        if not input_set:
+            return False
+        if ai_preliminary_service._stale_reasons(paths, input_set):
+            return True  # the run rebuilds out-of-date inputs first, so a correction saved since may add a room
+        scope = ai_preliminary_service._room_scope_state(paths, input_set)
+        return any(row["include"] for row in _rows(scope, quick_fix_service.cooled_choices(paths["root"])))
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return True
+
+
 def _resolve_inputs(web, project_id):
     """Wait for an active PDF review, then resolve using its accepted findings."""
     from backend import ai_preliminary_service, model_input_resolution_service, skill_workflow_service
