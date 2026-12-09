@@ -93,7 +93,10 @@ def _display_rooms(plan):
     shown = [row for row in rooms if row.get("room_id") not in member_ids]
     for join in joined:
         primary = next((row for row in rooms if row.get("room_id") == join.get("member_ids", [None])[0]), {})
-        shown.append({**primary, "room_id": join["id"], "name": join["name"], "display_name": join["name"],
+        # Done only when every piece is: otherwise the first piece that isn't, so its warning isn't hidden.
+        pieces = [row for member in join.get("member_ids", []) for row in rooms if row.get("room_id") == member]
+        state = next((row.get("state") for row in pieces if row.get("state") != "done"), "done" if pieces else primary.get("state"))
+        shown.append({**primary, "state": state, "room_id": join["id"], "name": join["name"], "display_name": join["name"],
                       "area_m2": join.get("area_m2"), "final_kw": join.get("final_kw"),
                       "phase1_kw": join.get("phase1_kw"), "join_id": join["id"],
                       "included": join.get("cooled"), "kind": "comfort" if join.get("cooled") else "not_cooled",

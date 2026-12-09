@@ -121,6 +121,15 @@ class SummaryTests(unittest.TestCase):
                 self.assertEqual("full_load" in [row["id"] for row in summary["todos"]], possible)
                 asked.assert_called_once()
 
+    def test_a_joined_room_is_done_only_when_every_piece_is(self):
+        # Codex review: the joined row copied its first piece's state, hiding a second piece that still needs an area.
+        plan = {"rooms": [room("a", "Living A", kw=1.0), {**room("b", "Living B", None, state="needs_area", kw=None), "included": True}],
+                "joined_rooms": [{"id": "join-1", "name": "Living", "member_ids": ["a", "b"], "cooled": True, "final_kw": 1.0}]}
+        joined = next(row for row in service._display_rooms(plan) if row["room_id"] == "join-1")
+        self.assertEqual(joined["state"], "needs_area")
+        plan["rooms"][1] = room("b", "Living B", kw=0.5)
+        self.assertEqual(next(row for row in service._display_rooms(plan) if row["room_id"] == "join-1")["state"], "done")
+
     def test_answer_states_and_failures(self):
         building = self.summary([room("a", "Office", kw=.8)], final=None, base=1.1)
         self.assertEqual((building["answer"]["state"], building["answer"]["total_kw"],
