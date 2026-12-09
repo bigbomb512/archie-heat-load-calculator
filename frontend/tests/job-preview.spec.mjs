@@ -542,6 +542,8 @@ test("Phase 1 supervisor progress shows its current investigation and bounded cy
   await expect(page.locator("[data-how-worked-out]")).toContainText("Investigation cycle 2 of 3");
   await expect(supervisor).toContainText("ceiling plan (page 22)");
   await expect(supervisor).toContainText("5 gaps found · 2 fixed");
+  // The count is on the stage line only, not repeated in How this was worked out.
+  await expect(page.locator("[data-how-worked-out]")).not.toContainText("gaps found");
   await expect(page.locator("[data-how-worked-out]")).toContainText("US$0.1234");
   await expect(supervisor).not.toContainText("US$");
   await expect(supervisor.locator("[data-supervisor-exceptions]")).toContainText("north direction remains unresolved");

@@ -219,8 +219,8 @@ function supervisorLimitLine(data) {
 
 function investigationLine(data) {
   const cycle = Number(data?.cycle) || 0;
-  const parts = cycle ? [`Investigation cycle ${cycle} of ${data.max_cycles || 3}`,
-    `${Number(data.gaps_found) || 0} gaps found · ${Number(data.gaps_fixed) || 0} fixed`] : [];
+  // The gaps found and fixed are on the stage line already.
+  const parts = cycle ? [`Investigation cycle ${cycle} of ${data.max_cycles || 3}`] : [];
   if (data?.spend) parts.push(`US$${Number(data.spend.cost_usd || 0).toFixed(4)} spent${data.spend.unpriced_calls ? " (some calls have no reported price)" : ""}`);
   return parts.join(" · ");
 }
