@@ -77,12 +77,13 @@ def _rebuild_out_of_date_inputs(web, project, source, statuses=("stale",)):
     return model
 
 
-def save_when_idle(project, save):
+def save_when_idle(project, save, refused="A calculation is running. Wait for it to finish, then save the fixes."):
     """Run save() only while no calculation runs for the job, holding the job's lock, so a save can't land while start()
-    rebuilds the inputs (the model would be built from the old fix but marked current): it waits, then is refused."""
+    rebuilds the inputs (the model would be built from the old fix but marked current), nor between another save's read
+    and write of the same file (a join or split rewriting quick_fixes.json): it waits, then is refused if one started."""
     with _JOB.mutation_lock(project):
         if _JOB.status(project).get("status") in {"queued", "running", "stopping"}:
-            raise ValueError("A calculation is running. Wait for it to finish, then save the fixes.")
+            raise ValueError(refused)
         return save()
 
 
