@@ -529,6 +529,11 @@ def build_job_report_package(project, details, source_paths, *, current=True, st
     if not html_path.exists():
         html_path.write_text(contractor_report.render_html(details) if "room_sizing" in details else _job_report_html(details),
                              encoding="utf-8")
+    # The room-by-room sheet for an engineer to set their own figures beside Archie's (backend/room_comparison.py).
+    from backend import room_comparison
+    comparison_path = package_root / room_comparison.FILENAME
+    if not comparison_path.exists():
+        room_comparison.write(comparison_path, details)
     renderer = "existing"
     if not pdf_path.exists():
         renderer = _render_browser_pdf(html_path, pdf_path)
@@ -540,14 +545,21 @@ def build_job_report_package(project, details, source_paths, *, current=True, st
         "generated_at": details.get("generated_at") or _now(), "current_report": bool(current and not stale_reasons),
         "stale_reasons": stale_reasons, "renderer": renderer, "pdf_sha256": file_hash(pdf_path),
         "artifact_count": len(rows), "artifact_bytes": sum(row["size_bytes"] for row in rows),
-        "files": ["manifest.json", "report.html", "report.pdf"],
+        "files": ["manifest.json", "report.html", "report.pdf", room_comparison.FILENAME],
     }
-    if manifest_path.exists():
-        manifest = _json(manifest_path, manifest)
+    saved = _json(manifest_path, None) if manifest_path.exists() else None
+    if isinstance(saved, dict) and saved.get("report_fingerprint"):
+        manifest = saved
+        # A package made before the room-by-room sheet existed: list the sheet now written beside it.
+        files = manifest.get("files") if isinstance(manifest.get("files"), list) else ["manifest.json", "report.html", "report.pdf"]
+        if room_comparison.FILENAME not in files or files is not manifest.get("files"):
+            manifest["files"] = [*files, *([] if room_comparison.FILENAME in files else [room_comparison.FILENAME])]
+            manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
     else:
+        # No manifest yet, or one that isn't a whole manifest (unreadable, not an object): write this package's own.
         manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
     return {"package_fingerprint": package_fingerprint, "manifest": manifest, "artifact_url": str(package_root),
-            "html_path": str(html_path), "pdf_path": str(pdf_path)}
+            "html_path": str(html_path), "pdf_path": str(pdf_path), "comparison_path": str(comparison_path)}
 
 
 def build_report_package(project, paths, report_type, report, *, current=True, stale_reasons=None, artifact_paths=None):
