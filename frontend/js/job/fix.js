@@ -205,6 +205,21 @@ async function runCalculation(projectId, phase, line, label) {
   if (job.status !== "done") throw new Error(job.error || "The load didn't update.");
 }
 
+// After quick fixes are saved: brings the building load, then the final load, up to date, as far as the job has got.
+// Returns what was updated: "final", "building" or "" (no load yet). Shared by the Fix tab and the Rooms tab.
+export async function updateLoadAfterFixes(projectId, status, line) {
+  let updated = "";
+  if (status.phase1_complete || status.result_exists) {
+    await runCalculation(projectId, "phase1_base_room", line, "Updating the building load…");
+    updated = "building";
+  }
+  if (status.phase2_complete || status.results_ready || status.result_exists) {
+    await runCalculation(projectId, "full", line, "Updating the final load…");
+    updated = "final";
+  }
+  return updated;
+}
+
 export async function renderFix(projectId) {
   const data = await getJson(`/api/quick-fix${query(projectId)}`);
   return {
@@ -274,15 +289,7 @@ export async function renderFix(projectId) {
           saved = await sendJson("/api/quick-fix", { project_id: projectId, ...changes, reviewer: "Quick fixes" });
           savedState = JSON.stringify(changes);
           line.textContent = `Saved: ${saved.applied.join(" ")} Updating the load…`;
-          const status = data.status || {};
-          if (status.phase1_complete || status.result_exists)
-            await runCalculation(projectId, "phase1_base_room", line, "Updating the building load…");
-          if (status.phase2_complete || status.results_ready || status.result_exists) {
-            await runCalculation(projectId, "full", line, "Updating the final load…");
-            navigate(projectId, "results");
-          } else {
-            navigate(projectId, "rooms");
-          }
+          navigate(projectId, await updateLoadAfterFixes(projectId, data.status || {}, line) === "final" ? "results" : "rooms");
         } catch (error) {
           // Once the fixes are saved, a failed update must not read as a failed save: saving again only retries it.
           line.textContent = saved

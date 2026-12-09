@@ -1,5 +1,6 @@
 import { getJson, sendJson, escapeHtml, fmt, navigate, plainNote } from "./api.js";
 import { joinPanel, bindJoins } from "./joins.js";
+import { updateLoadAfterFixes } from "./fix.js";
 import { planSvg, lineLegend } from "./plan.js";
 
 const query = (projectId) => `?project_id=${encodeURIComponent(projectId)}`;
@@ -563,17 +564,25 @@ function bindRoomActions(projectId, room, plan, status, uses) {
         return;
       }
       buttons.forEach((button) => (button.disabled = true));
+      let saved = false;
       try {
         await sendJson("/api/quick-fix", {
           project_id: projectId,
           rooms: [{ room_id: room.room_id, name }],
           reviewer: "Room details",
         });
-        message.textContent = "Saved. Update the load to see the new total.";
+        saved = true;
+        // The saved fixes are part of the load's freshness check, so a rename alone would leave it "Out of date":
+        // bring it up to date as the Fix tab does. A name never changes the figure.
+        message.textContent = "Saved. Updating the load…";
+        message.textContent = await updateLoadAfterFixes(projectId, status, message) ? "Saved. The load is up to date." : "Saved.";
         nameFlash = { projectId, roomId: room.room_id, text: message.textContent };
         navigate(projectId, "rooms", room.room_id);
       } catch (error) {
-        message.textContent = error.message;
+        // A failed update must not read as a failed save: saving again only retries the update.
+        message.textContent = saved
+          ? `Saved, but the load didn't update: ${error.message} Save again to retry the update.`
+          : error.message;
         message.setAttribute("role", "alert");
       } finally {
         buttons.forEach((button) => (button.disabled = false));

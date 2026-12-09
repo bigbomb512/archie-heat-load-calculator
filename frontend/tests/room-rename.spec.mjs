@@ -33,6 +33,13 @@ async function open(page, roomId, change = (body) => body) {
     posts.push(route.request().postDataJSON());
     return route.fulfill({ json: { applied: [] } });
   });
+  // A rename changes the saved quick fixes, which the load's freshness check covers: the load is updated straight
+  // after, as on the Fix tab, so a name alone never leaves the result "Out of date".
+  page.calculations = [];
+  await page.route("**/api/job-calculation", (route) => {
+    if (route.request().method() === "POST") page.calculations.push(route.request().postDataJSON());
+    return route.fulfill({ json: { status: "done" } });
+  });
   await page.goto(`/?preview=1#/job/${projectId}/rooms/${roomId}`);
   await expect(page.locator(".job-room-detail")).toBeVisible();
   return posts;
@@ -47,7 +54,8 @@ test("the selected room has a name field that saves through quick fixes", async 
   await detail.getByRole("button", { name: "Save name" }).click();
   await expect.poll(() => posts.length).toBe(1);
   expect(posts[0]).toEqual({ project_id: projectId, rooms: [{ room_id: "bed", name: "Rumpus" }], reviewer: "Room details" });
-  await expect(page.locator("[data-room-name-message]")).toHaveText("Saved. Update the load to see the new total.");
+  await expect.poll(() => page.calculations.map((body) => body.phase)).toEqual(["phase1_base_room", "full"]);
+  await expect(page.locator("[data-room-name-message]")).toHaveText("Saved. The load is up to date.");
 });
 
 test("an empty name is refused before anything is sent", async ({ page }) => {
@@ -92,4 +100,24 @@ test("a renamed room shown with its level goes back to its drawing name, not a f
   await expect.poll(() => posts.length).toBe(1);
   // The bare label clears the rename on the server, so the level is added again only while the label repeats.
   expect(posts[0].rooms).toEqual([{ room_id: "bed", name: "Storage" }]);
+});
+
+test("a name saved but a load that fails to update says so and keeps the name", async ({ page }) => {
+  const posts = await open(page, "bed");
+  await page.unroute("**/api/job-calculation");
+  await page.route("**/api/job-calculation", (route) => route.fulfill({ json: { status: "failed", error: "No rooms to count." } }));
+  await page.locator("[data-room-name]").fill("Study");
+  await page.getByRole("button", { name: "Save name" }).click();
+  await expect(page.locator("[data-room-name-message]"))
+    .toHaveText("Saved, but the load didn't update: No rooms to count. Save again to retry the update.");
+  expect(posts.length).toBe(1);
+});
+
+test("a job with no load yet only says the name is saved", async ({ page }) => {
+  await open(page, "bed", (body) => ({ ...body, status: { ...body.status, stage: "rooms", phase1_complete: false,
+    phase2_complete: false, results_ready: false, result_exists: false } }));
+  await page.locator("[data-room-name]").fill("Study");
+  await page.getByRole("button", { name: "Save name" }).click();
+  await expect(page.locator("[data-room-name-message]")).toHaveText("Saved.");
+  expect(page.calculations).toEqual([]);
 });
