@@ -3945,9 +3945,13 @@ def project_list(identity=None):
                  else "building_only" if item["cooling_load_kind"] == "building_only"
                  else "stale" if item.get("result_stale") else "current")
         dwelling, windows = job_summary_service._window_state(project["review_dir"]) if project.get("review_dir") else (False, None)
-        # The job page also checks uncounted rooms; the list skips that expensive count.
-        item["cooling_load_ready"], item["cooling_load_not_ready_reason"] = job_summary_service._readiness(
-            state, windows, None, dwelling)
+        # Uncounted rooms come from the job page's own count, saved for these reports; without one the list doesn't
+        # call the load ready, since it can't tell.
+        uncounted = job_summary_service.saved_uncounted(project) if project.get("review_dir") else None
+        ready, reason = job_summary_service._readiness(state, windows, uncounted, dwelling)
+        if ready and uncounted is None:
+            ready, reason = False, "Open the job to check that every cooled room is counted."
+        item["cooling_load_ready"], item["cooling_load_not_ready_reason"] = ready, reason
         result.append(item)
     return group_site_jobs(result)
 
