@@ -212,6 +212,28 @@ class SummaryTests(unittest.TestCase):
             self.assertIsNone(service.saved_uncounted(project))
             self.assertFalse(Path(folder, service.VERDICT_FILE).exists())
 
+    def test_an_out_of_date_load_says_so_instead_of_counting_every_room_as_uncounted(self):
+        summary = self.summary([room("bed", "Bedroom 1", state="finding_surfaces", kw=None),
+                                room("liv", "Living", state="finding_surfaces", kw=None)],
+                               status={"results_ready": True, "result_stale": True})
+        self.assertEqual(summary["answer"]["state"], "stale")
+        self.assertTrue(summary["completeness"]["text"].startswith("Out of date: update the load to count the rooms."),
+                        summary["completeness"]["text"])
+
+    def test_a_room_needing_an_area_points_to_a_likely_duplicate_with_another_spelling(self):
+        # Full sample-house run, 10 Dec 2026: the drawing's labels "BED 2" and "MASTER BED" (no area) duplicated the traced
+        # "Bedroom 2" and "Master Bedroom"; the hint only matched identical names.
+        rooms = [{**room("b2", "BED 2", None, state="needs_area", kw=None), "level": "FIRST"},
+                 {**room("mb", "MASTER BED", None, state="needs_area", kw=None), "level": "FIRST"},
+                 {**room("b3", "BED 3", None, state="needs_area", kw=None), "level": "FIRST"},
+                 {**room("bedroom-2", "Bedroom 2", 12.3), "level": "FIRST"},
+                 {**room("master", "Master Bedroom", 17.7), "level": "FIRST"},
+                 {**room("bedroom-1", "Bedroom 1", 11.6), "level": "FIRST"}]
+        details = {todo["id"]: todo["detail"] for todo in self.summary(rooms)["todos"] if todo["kind"] == "room_area"}
+        self.assertIn("Bedroom 2 on the FIRST is 12.3 m²; if this is the same room, mark it not cooled.", details["area:b2"])
+        self.assertIn("Master Bedroom on the FIRST is 17.7 m²; if this is the same room", details["area:mb"])
+        self.assertNotIn("same room", details["area:b3"])  # no bedroom 3 traced: no guess
+
     def test_answer_states_and_failures(self):
         building = self.summary([room("a", "Office", kw=.8)], final=None, base=1.1)
         self.assertEqual((building["answer"]["state"], building["answer"]["total_kw"],
@@ -306,7 +328,10 @@ class ReadinessTests(unittest.TestCase):
 
     def test_rule_5_uncounted_rooms(self):
         self.assertEqual(service._readiness("current", self.placed, 1), (False, "1 cooled room isn't counted yet."))
-        self.assertEqual(service._readiness("stale", self.placed, 3), (False, "3 cooled rooms aren't counted yet."))
+        # Out of date comes first (owner's decision, 10 Dec 2026): until the load is updated, no room counts, so a count of
+        # uncounted rooms then says nothing true (Turramurra read "22 cooled rooms aren't counted yet").
+        self.assertEqual(service._readiness("stale", self.placed, 3),
+                         (False, "Out of date: rooms changed after it was worked out."))
 
     def test_rule_6_stale(self):
         self.assertEqual(service._readiness("stale", self.placed, 0),

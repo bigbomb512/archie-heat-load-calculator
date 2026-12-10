@@ -56,10 +56,12 @@ def _readiness(state, windows, uncounted, dwelling=True):
                        "so the real answer will be much higher.")
     if state == "building_only":
         return False, "People, lights and appliances aren't included yet."
-    if uncounted is not None and uncounted > 0:
-        return False, f"{_plural(uncounted, 'cooled room isn\'t', 'cooled rooms aren\'t')} counted yet."
+    # Out of date first: until the load is updated no room counts, so a count of uncounted rooms says nothing true
+    # (owner's decision, 10 Dec 2026; Turramurra had read "22 cooled rooms aren't counted yet").
     if state == "stale":
         return False, "Out of date: rooms changed after it was worked out."
+    if uncounted is not None and uncounted > 0:
+        return False, f"{_plural(uncounted, 'cooled room isn\'t', 'cooled rooms aren\'t')} counted yet."
     return True, ""
 
 
@@ -313,6 +315,18 @@ def _answer(plan, calculation, failed):
             "note": notes[state]}
 
 
+# Plan abbreviations, so a drawing's label ("BED 2", "MASTER BED") finds the same room traced under its full name
+# ("Bedroom 2", "Master Bedroom") (full sample-house run, 10 Dec 2026).
+_SAME_WORDS = {"bedroom": "bed", "ensuite": "ens", "bathroom": "bath", "laundry": "ldy"}
+
+
+def _same_name(first, second):
+    def words(name):
+        text = re.sub(r"walk[\s-]*in[\s-]*robe", "wir", str(name or "").casefold())
+        return [_SAME_WORDS.get(word, word) for word in re.findall(r"[a-z0-9]+", text)]
+    return bool(words(first)) and words(first) == words(second)
+
+
 def _room_items(rooms, field):
     items = []
     missing = [room for room in rooms if room.get("state") == "needs_area"]
@@ -328,7 +342,8 @@ def _room_items(rooms, field):
         cooled = _cooled(room)
         use_id = str((room.get("use") or {}).get("taxonomy_id") or "")
         if state == "needs_area" and cooled:
-            match = next((other for other in rooms if other is not room and other.get("name") == room.get("name")
+            match = next((other for other in rooms if other is not room
+                          and _same_name(other.get("name"), room.get("name"))
                           and other.get("level") and _area(other) is not None), None)
             detail = "This room needs an area before it can be counted."
             if match:
@@ -566,6 +581,8 @@ def get(web, project):
         save_verdict(project, stamps, uncounted)
     if answer["total_kw"] is None:
         level, text = "none", "No load has been calculated yet."
+    elif answer["state"] == "stale":
+        level, text = "partial", "Out of date: update the load to count the rooms."
     elif counts["blocks"] or counts["changes_number"] or uncounted:
         # The to-do button carries the count of things to check; this line says what the number covers.
         level = "partial"
