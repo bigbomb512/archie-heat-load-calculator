@@ -1449,7 +1449,8 @@ def api_save_report_package(request):
                                           related_fingerprint=result["manifest"]["report_fingerprint"], result="success")
         return {"id": project["id"], "report_type": report_type, "status": "current" if current and not stale else "historical",
                 "package": result, "artifact_url": safe_link(Path(result["artifact_url"]) / "manifest.json"),
-                "html_url": safe_link(result["html_path"]), "pdf_url": safe_link(result["pdf_path"])}
+                "html_url": safe_link(result["html_path"]), "pdf_url": safe_link(result["pdf_path"]),
+                "comparison_url": safe_link(result["comparison_path"])}
     report = load_json(report_path)
     if current and not source and not report.get("input_fingerprints", {}).get("calculator_input_set_fingerprint"):
         raise ValueError("A current report package requires an immutable calculator-input snapshot.")
