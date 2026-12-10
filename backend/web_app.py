@@ -1449,7 +1449,8 @@ def api_save_report_package(request):
                                           related_fingerprint=result["manifest"]["report_fingerprint"], result="success")
         return {"id": project["id"], "report_type": report_type, "status": "current" if current and not stale else "historical",
                 "package": result, "artifact_url": safe_link(Path(result["artifact_url"]) / "manifest.json"),
-                "html_url": safe_link(result["html_path"]), "pdf_url": safe_link(result["pdf_path"])}
+                "html_url": safe_link(result["html_path"]), "pdf_url": safe_link(result["pdf_path"]),
+                "comparison_url": safe_link(result["comparison_path"])}
     report = load_json(report_path)
     if current and not source and not report.get("input_fingerprints", {}).get("calculator_input_set_fingerprint"):
         raise ValueError("A current report package requires an immutable calculator-input snapshot.")
@@ -2660,10 +2661,9 @@ def api_save_quick_fix(request):
     project = project_by_id(data.get("project_id") or "")
     ensure_review_dir(project)
     security.require_project_role(project, request._identity(), "editor")
-    if calculation_service._JOB.status(project).get("status") in {"queued", "running", "stopping"}:
-        raise ValueError("A calculation is running. Wait for it to finish, then save the fixes.")
     reviewer = " ".join(str(data.get("reviewer") or "").split())[:80] or "Quick fixes"
-    return quick_fix_service.save(sys.modules[__name__], project, data, reviewer)
+    return calculation_service.save_when_idle(
+        project, lambda: quick_fix_service.save(sys.modules[__name__], project, data, reviewer))
 
 
 def api_result_status(request):
@@ -3892,6 +3892,8 @@ def group_site_jobs(items):
 
 
 def project_list(identity=None):
+    from backend import job_summary_service
+
     projects = list(load_projects().values())
     # Isolated local walkthroughs can leave metadata in the project registry;
     # they belong only in the test workspace, not the user's project sidebar.
@@ -3934,6 +3936,18 @@ def project_list(identity=None):
                          "address": "", "found_site": "", "result_stale": False,
                          "display_name": str(project["name"]).removesuffix(".pdf")})
         item["cooling_load_kw"], item["cooling_load_kind"] = _saved_cooling_load(project)
+        try:
+            busy = calculation_service._JOB.status(project).get("status") in {"queued", "running", "stopping"}
+        except Exception:
+            busy = False
+        state = ("none" if item["cooling_load_kind"] == "none" or item["cooling_load_kw"] is None
+                 else "working" if busy
+                 else "building_only" if item["cooling_load_kind"] == "building_only"
+                 else "stale" if item.get("result_stale") else "current")
+        dwelling, windows = job_summary_service._window_state(project["review_dir"]) if project.get("review_dir") else (False, None)
+        # The job page also checks uncounted rooms; the list skips that expensive count.
+        item["cooling_load_ready"], item["cooling_load_not_ready_reason"] = job_summary_service._readiness(
+            state, windows, None, dwelling)
         result.append(item)
     return group_site_jobs(result)
 

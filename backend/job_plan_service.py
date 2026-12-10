@@ -277,7 +277,8 @@ def _get(web, project):
         return f"{room['name']} ({level_display_name(room['level'])})" if repeated and room.get("level") else room["name"]
     for room in rooms:
         room["has_outline"] = room["room_id"] in outlined
-        room["display_name"] = shown.get(room["room_id"]) or default_name(room)
+        room["default_name"] = default_name(room)
+        room["display_name"] = shown.get(room["room_id"]) or room["default_name"]
     for outline in outlines:
         outline["display_name"] = shown.get(outline["room_id"]) or room_by_id[outline["room_id"]]["display_name"]
 

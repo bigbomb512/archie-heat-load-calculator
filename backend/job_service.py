@@ -27,6 +27,7 @@ ROOF_ANSWER = {"roof": "roof_directly_above", "floor": "floor_tenancy_above", "n
 MAX_AREA_M2 = 20000.0
 HEIGHT_RANGE_MM = (1800.0, 15000.0)
 TYPED_HEIGHT_REVIEWER = "Entered in the job workspace"
+TYPED_HEIGHT_NOTE = "Ceiling height entered in the job workspace."
 
 
 def _now():
@@ -266,19 +267,28 @@ def with_typed_heights(existing, root):
     dropped afterwards by drop_typed_height_stubs, so a typed height never leaves a half-empty record.
     """
     typed = {row["room_id"]: row for row in height_overrides(root)}
-    if not typed:
-        return existing
     base = dict(existing) if isinstance(existing, dict) else {}
     records = [dict(row) for row in base.get("records", []) if isinstance(row, dict)]
+    # A typed height that has since been cleared leaves its override behind in the last artifact: drop it, so the
+    # drawing's (or the default) height comes back. Overrides from anywhere else stay.
+    cleared = [row for row in records if row.get("room_id") not in typed and _from_typed_height(row.get("override"))]
+    if not typed and not cleared:
+        return existing
+    for row in cleared:
+        row.pop("override", None)
     known = {row.get("room_id") for row in records}
     records += [{"room_id": room_id, "typed_height_stub": True} for room_id in typed if room_id not in known]
     for row in records:
         if row.get("room_id") in typed:
             entry = typed[row["room_id"]]
             row["override"] = {"height_mm": float(entry["ceiling_height_mm"]), "reviewer": entry.get("edited_by") or TYPED_HEIGHT_REVIEWER,
-                               "note": "Ceiling height entered in the job workspace.", "updated_at": entry.get("edited_at", "")}
+                               "note": TYPED_HEIGHT_NOTE, "updated_at": entry.get("edited_at", "")}
     base["records"] = records
     return base
+
+
+def _from_typed_height(override):
+    return isinstance(override, dict) and override.get("note") == TYPED_HEIGHT_NOTE
 
 
 def drop_typed_height_stubs(artifact):

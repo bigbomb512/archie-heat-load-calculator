@@ -117,7 +117,8 @@ class JoinTests(unittest.TestCase):
                   "kind": "not_cooled", "state": "not_cooled", "included": False, "final_kw": None}
                  for key, name in (("a", "Ensuite"), ("b", "Ensuite (1)"))]
         item = next(row for row in job_summary_service._room_items(rooms, "final_kw") if row["kind"] == "split_room")
-        self.assertEqual(item["actions"][0], {"type": "join", "room_ids": ["a", "b"], "name": "Ensuite", "label": "Join into one room"})
+        # Joining happens on the Rooms page beside the plan, never blind from the to-do list (freeze fixes, 2026-12-08).
+        self.assertEqual(item["actions"], [{"type": "link", "step": "rooms", "label": "Check on the plan"}])
         plan = {"rooms": [{**row, "join_id": "join:x", "join_name": "Ensuite"} for row in rooms],
                 "joined_rooms": [{"id": "join:x", "name": "Ensuite", "member_ids": ["a", "b"],
                                   "area_m2": 8, "final_kw": 3, "cooled": True}]}

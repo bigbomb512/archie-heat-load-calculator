@@ -222,10 +222,13 @@ def api(web, project, data, reviewer):
 
 def _api(web, project, data, reviewer):
     from backend import calculation_service
-    if calculation_service._JOB.status(project).get("status") in {"queued", "running", "stopping"}:
-        raise ValueError("A calculation is running. Wait for it to finish, then change the rooms.")
-    if data.get("action") == "join":
-        return join(web, project, data, reviewer)
-    if data.get("action") == "split":
+    if data.get("action") not in {"join", "split"}:
+        raise ValueError("Action must be join or split.")
+
+    def change():
+        if data.get("action") == "join":
+            return join(web, project, data, reviewer)
         return split(web, project, data.get("join_id"), reviewer)
-    raise ValueError("Action must be join or split.")
+    # Under the job lock, like every quick-fix save: a split reads quick_fixes.json and writes it back, so a rename saved
+    # in between was undone (Codex review, 9 Dec 2026).
+    return calculation_service.save_when_idle(project, change, "A calculation is running. Wait for it to finish, then change the rooms.")

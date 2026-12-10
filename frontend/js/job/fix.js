@@ -96,8 +96,6 @@ function content(data, projectId) {
   ].join("");
   return `<section class="job-panel" aria-labelledby="fix-title">
       <h1 id="fix-title">Fix rooms and windows</h1>
-      <p>Correct what the drawings got wrong. Nothing is read again: saving updates the load in a few seconds.
-      Renaming a room changes the name shown here and in the report; set its use and people in their own columns.</p>
     </section>
     <form id="job-fix-form" novalidate>
       <section class="job-panel" aria-labelledby="fix-rooms-title">
@@ -117,6 +115,7 @@ function content(data, projectId) {
       </section>
       <div class="job-fix-actions">
         <button class="job-button" type="submit" id="job-fix-save">Save and update the load</button>
+        <p class="job-caption" data-fix-save-note>Saving updates the load in a few seconds; the drawings aren't read again.</p>
         <a class="job-link-button" href="#/job/${encodeURIComponent(projectId)}/${data.status?.results_ready ? "results" : "rooms"}" data-fix-cancel>Cancel</a>
         <div class="job-fix-discard" role="alertdialog" aria-labelledby="job-fix-discard-title" data-fix-discard hidden>
           <p id="job-fix-discard-title">Discard unsaved fixes?</p>
@@ -205,11 +204,26 @@ async function runCalculation(projectId, phase, line, label) {
   if (job.status !== "done") throw new Error(job.error || "The load didn't update.");
 }
 
+// After quick fixes are saved: brings the building load, then the final load, up to date, as far as the job has got.
+// Returns what was updated: "final", "building" or "" (no load yet). Shared by the Fix tab and the Rooms tab.
+export async function updateLoadAfterFixes(projectId, status, line) {
+  let updated = "";
+  if (status.phase1_complete || status.result_exists) {
+    await runCalculation(projectId, "phase1_base_room", line, "Updating the building load…");
+    updated = "building";
+  }
+  if (status.phase2_complete || status.results_ready || status.result_exists) {
+    await runCalculation(projectId, "full", line, "Updating the final load…");
+    updated = "final";
+  }
+  return updated;
+}
+
 export async function renderFix(projectId) {
   const data = await getJson(`/api/quick-fix${query(projectId)}`);
   return {
     status: data.status,
-    statusLine: "Fix a room or its windows, then save: the drawings aren't read again.",
+    statusLine: null,
     content: content(data, projectId),
     bind: () => {
       const form = document.querySelector("#job-fix-form");
@@ -274,15 +288,7 @@ export async function renderFix(projectId) {
           saved = await sendJson("/api/quick-fix", { project_id: projectId, ...changes, reviewer: "Quick fixes" });
           savedState = JSON.stringify(changes);
           line.textContent = `Saved: ${saved.applied.join(" ")} Updating the load…`;
-          const status = data.status || {};
-          if (status.phase1_complete || status.result_exists)
-            await runCalculation(projectId, "phase1_base_room", line, "Updating the building load…");
-          if (status.phase2_complete || status.results_ready || status.result_exists) {
-            await runCalculation(projectId, "full", line, "Updating the final load…");
-            navigate(projectId, "results");
-          } else {
-            navigate(projectId, "rooms");
-          }
+          navigate(projectId, await updateLoadAfterFixes(projectId, data.status || {}, line) === "final" ? "results" : "rooms");
         } catch (error) {
           // Once the fixes are saved, a failed update must not read as a failed save: saving again only retries it.
           line.textContent = saved

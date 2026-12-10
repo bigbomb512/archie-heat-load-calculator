@@ -58,6 +58,99 @@ def column_table():
     return words
 
 
+def combined_size_table():
+    """The sample house's DA-400: one "W x H (mm)" column, BASIX notes printed to the right on the same lines."""
+    words = line(40, ("WINDOW", 45), ("SCHEDULE", 87), ("BASIX", 833), ("/", 860), ("ENERGY", 865))
+    words += line(55, ("ID", 45), ("W", 96), ("x", 104), ("H", 109), ("(mm)", 115), ("SILL", 187), ("OPERATION", 244),
+                  ("FRAME", 343), ("GLAZING", 448), ("REMARKS", 646), ("Read", 833), ("with", 851))
+    words += line(70, ("W01", 45), ("2400", 96), ("x", 112), ("1500", 116), ("600", 187), ("SLIDING", 244),
+                  ("ALUMINIUM", 343), ("clear", 448), ("single", 463), ("glazed", 480),
+                  ("External", 833), ("framed", 859), ("walls:", 881), ("minimum", 899), ("R2.5", 927))
+    words += line(85, ("W07", 45), ("1800", 96), ("x", 112), ("600", 116), ("1800", 187), ("FIXED", 244),
+                  ("HIGHLIGHT", 263), ("ALUMINIUM", 343), ("clear", 448), ("single", 463), ("glazed", 480),
+                  ("Maintain", 833), ("450", 860), ("eaves", 872))
+    words += line(100, ("W08", 45), ("2,400", 96), ("×", 120), ("1,500", 126), ("750", 187), ("SLIDING", 244),
+                  ("ALUMINIUM", 343), ("double", 448), ("glazed", 468), ("low-e", 488))
+    words += line(115, ("W15", 45), ("1200x900", 96), ("1400", 187), ("AWNING", 244), ("ALUMINIUM", 343),
+                  ("obscure", 448), ("single", 471), ("glazed", 489), ("PRIVACY", 646))
+    return words
+
+
+def door_header(y):
+    """The sample's door schedule header, printed twice on one line (two tables side by side)."""
+    return line(y, ("ID", 45), ("W", 96), ("x", 104), ("H", 109), ("(mm)", 115), ("TYPE", 187), ("MATERIAL", 290),
+                ("/", 330), ("GLAZING", 336),
+                ("ID", 431), ("W", 482), ("x", 490), ("H", 495), ("(mm)", 501), ("TYPE", 573), ("MATERIAL", 676),
+                ("/", 716), ("GLAZING", 722))
+
+
+class CombinedSizeColumn(unittest.TestCase):
+    def test_reads_every_row_with_size_and_sill(self):
+        result = hw.read_schedules(combined_size_table(), 9)
+        got = {r["mark"]: (r["width_mm"], r["height_mm"], r["sill_mm"]) for r in result["windows"]}
+        self.assertEqual(got, {"W01": (2400, 1500, 600), "W07": (1800, 600, 1800),
+                               "W08": (2400, 1500, 750), "W15": (1200, 900, 1400)})
+        self.assertEqual(result["unread"], [])
+
+    def test_notes_to_the_right_never_enter_a_field(self):
+        rows = {r["mark"]: r for r in hw.read_schedules(combined_size_table(), 9)["windows"]}
+        self.assertNotIn("R2.5", rows["W01"]["evidence"])
+        self.assertNotIn("eaves", rows["W07"]["evidence"])
+
+    def test_operation_and_glazing_are_kept(self):
+        rows = {r["mark"]: r for r in hw.read_schedules(combined_size_table(), 9)["windows"]}
+        self.assertEqual(rows["W01"]["type"], "SLIDING")
+        self.assertEqual(rows["W08"]["glazing"], "double glazed low-e")
+
+
+class GlazedDoors(unittest.TestCase):
+    def test_glazed_door_counts_as_window(self):
+        words = line(30, ("DOOR", 45), ("SCHEDULE", 75)) + door_header(45)
+        words += line(60, ("D03", 45), ("3000", 96), ("x", 112), ("2400", 116), ("SLIDING", 187), ("DOOR", 220),
+                      ("AL", 290), ("/", 302), ("DG", 306), ("LOW-E", 318),
+                      ("D13", 431), ("770", 482), ("x", 498), ("2100", 502), ("HINGED", 573), ("SOLID", 676),
+                      ("CORE", 703))
+        result = hw.read_schedules(words, 9)
+        self.assertEqual([r["mark"] for r in result["windows"]], ["D03"])
+        self.assertIn("D13", [r["mark"] for r in result["doors"]])
+
+    def test_solid_door_is_never_glass(self):
+        words = line(30, ("DOOR", 45), ("SCHEDULE", 75)) + door_header(45)
+        words += line(60, ("D01", 45), ("1020", 96), ("x", 112), ("2400", 116), ("HINGED", 187), ("SOLID", 290),
+                      ("TIMBER", 317))
+        result = hw.read_schedules(words, 9)
+        self.assertEqual(result["windows"], [])
+        self.assertEqual([r["mark"] for r in result["doors"]], ["D01"])
+
+    def test_a_door_marked_no_glazing_is_not_glass(self):
+        words = line(10, ("Mark", 50), ("Width", 130), ("Height", 210), ("Description", 300))
+        words += line(30, ("D01", 50), ("900", 130), ("2100", 210), ("SOLID", 300), ("CORE", 330), ("-", 355),
+                      ("NO", 362), ("GLAZING", 376))
+        words += line(45, ("D02", 50), ("900", 130), ("2100", 210), ("UNGLAZED", 300), ("TIMBER", 345))
+        result = hw.read_schedules(words, 9)
+        self.assertEqual(result["windows"], [])
+        self.assertEqual([r["mark"] for r in result["doors"]], ["D01", "D02"])
+
+    def test_glazing_wrapped_to_the_next_line_completes_the_row(self):
+        words = line(10, ("Mark", 50), ("Width", 130), ("Height", 210), ("Type", 300), ("Glazing", 350))
+        words += line(30, ("D01", 50), ("900", 130), ("2100", 210))
+        words += line(42, ("GLASS", 350))
+        self.assertEqual([r["mark"] for r in hw.read_schedules(words, 9)["windows"]], ["D01"])
+
+    def test_operation_beside_description_stays_one_table(self):
+        words = line(10, ("Mark", 50), ("Operation", 130), ("Width", 240), ("Height", 320), ("Description", 430),
+                     ("Count", 560))
+        words += line(30, ("D01", 50), ("HINGED", 130), ("900", 240), ("2100", 320), ("Glass", 430), ("Door", 455),
+                      ("1", 560))
+        windows = hw.read_schedules(words, 9)["windows"]
+        self.assertEqual([(r["mark"], r["type"], r["quantity"]) for r in windows], [("D01", "Glass Door", 1)])
+
+    def test_also_marks_tags_glazed_doors(self):
+        words = line(100, ("D03", 100)) + line(600, ("D05", 700))
+        self.assertEqual([t["mark"] for t in hw.find_window_tags(words, 3)], [])
+        self.assertEqual([t["mark"] for t in hw.find_window_tags(words, 3, also_marks=frozenset({"D03"}))], ["D03"])
+
+
 class ScheduleTests(unittest.TestCase):
     def test_window_list_id_and_w_by_h_columns(self):
         # Set 17 prints two horizontal WINDOW LIST blocks, not WINDOW NUMBER.
