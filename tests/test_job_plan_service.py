@@ -167,6 +167,24 @@ class JobPlanServiceTests(unittest.TestCase):
         self.assertEqual([rooms[key]["state"] for key in ("room-use:basement:storage", "room-use:first:storage")],
                          ["finding_surfaces", "done"])
 
+    def test_each_room_carries_the_persons_cooled_answer(self):
+        # Full sample-house run, 10 Dec 2026: rooms marked "Not a cooled room" still counted as cooled rooms left out.
+        candidates = [{"key": key, "label": key.title(), "include": True, "status": "calculated", "area_m2": 12}
+                      for key in ("bed", "dup", "store")]
+        with patch("backend.quick_fix_service.cooled_choices", return_value={"dup": False, "store": True}):
+            _, rooms = self.plan(candidates)
+        self.assertEqual({key: rooms[key]["cooled_choice"] for key in rooms}, {"bed": None, "dup": False, "store": True})
+        # Codex review: a room marked not cooled is not cooled on every screen, even with no area (no "type its area").
+        candidates.append({"key": "bed-2", "label": "BED 2", "include": False, "status": "no_area"})
+        with patch("backend.quick_fix_service.cooled_choices", return_value={"dup": False, "bed-2": False}):
+            _, rooms = self.plan(candidates)
+        self.assertEqual((rooms["dup"]["state"], rooms["bed-2"]["state"], rooms["bed"]["state"]),
+                         ("not_cooled", "not_cooled", "finding_surfaces"))
+        # A room the drawings call not cooled that the person marked cooled is worked out like any cooled room.
+        self.assertEqual(job_plan_service._room_state({"include": False, "status": "no_area"}, "not_cooled", None, None,
+                                                      False, True, cooled_choice=True), "needs_area")
+        self.assertEqual(job_plan_service._room_state({}, "not_cooled", 9, None, False, True), "not_cooled")
+
 class OpenInformationNeedsTests(unittest.TestCase):
     def test_counts_only_unanswered_undecided_needs_of_the_current_run(self):
         with tempfile.TemporaryDirectory() as tmp:
