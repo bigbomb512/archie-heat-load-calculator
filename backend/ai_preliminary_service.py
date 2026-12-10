@@ -284,7 +284,23 @@ def _sources(paths):
         # results of every job without one stay current.
         **({"room_joins": _file_fingerprint(paths["root"] / "room_joins.json", {})}
            if (_read(paths["root"] / "room_joins.json", {}) or {}).get("joins") else {}),
+        **_height_fingerprint(paths),
     }
+
+
+def _height_fingerprint(paths):
+    """Typed ceiling heights (job_service.save_height_override) reach the model when the ceiling heights are resolved
+    during a rebuild, but weren't an input: a typed height alone never made the model out of date, so an update could
+    skip the rebuild and leave it unused (Codex review, confirmed on a job copy, 9 Dec 2026). Only a job with typed
+    heights carries the key, so every other job's results stay current."""
+    path = Path(paths["root"]) / "room_height_overrides.json"
+    return ({"room_height_overrides": _file_fingerprint(path, {})}
+            if (_read(path, {}) or {}).get("overrides") else {})
+
+
+# Inputs whose fingerprint exists only while their file holds something: a key the last rebuild recorded that is gone
+# now means every answer was cleared (every joined room split, every typed height removed), so the model is out of date.
+OPTIONAL_SOURCES = ("room_joins", "room_height_overrides")
 
 
 def _certificate_answers(paths):
@@ -2301,6 +2317,41 @@ _SOURCES_MEMO_LOCK = threading.Lock()
 _SOURCES_MEMO_LIMIT = 8
 
 
+# Files only a person writes (assembly never does; checked on two saved jobs, 9 Dec 2026) and the input fingerprint each
+# feeds. Glass answers, typed areas and room joins are saved without the job lock, so one can land mid-rebuild.
+PERSON_ANSWER_FILES = {"quick_fixes.json": "quick_fixes", "glazing_answers.json": "glazing_answers",
+                       "construction_answers.json": "construction_answers", "unconditioned_answers.json": "unconditioned_answers",
+                       "exhaust_answers.json": "exhaust_answers", "hours_answers.json": "hours_answers",
+                       "room_joins.json": "room_joins", "room_area_overrides.json": "preliminary_geometry_resolution",
+                       "room_height_overrides.json": "room_height_overrides"}
+ANSWERED_DURING_REBUILD = "answer saved while the model was being rebuilt"
+
+
+def _person_answers_signature(paths):
+    """{file: contents hash or None} for the files only a person writes."""
+    root = Path(paths["root"])
+    signature = {}
+    for name in PERSON_ANSWER_FILES:
+        try:
+            signature[name] = hashlib.sha256((root / name).read_bytes()).hexdigest()
+        except OSError:
+            signature[name] = None
+    return signature
+
+
+def _sources_unless_answered_meanwhile(paths, started):
+    """The input fingerprints to record for a rebuild that began with `started` (_person_answers_signature). An answer
+    saved since then may not be in the model, so its fingerprint is replaced by a marker no real fingerprint equals: the
+    model then reads out of date, and the next update rebuilds it with the answer, instead of reading current without it.
+    An answer saved after this call is caught anyway: the fingerprint recorded here is the older one."""
+    sources = _sources(paths)
+    now = _person_answers_signature(paths)
+    for name, key in PERSON_ANSWER_FILES.items():
+        if now.get(name) != started.get(name):
+            sources[key] = ANSWERED_DURING_REBUILD
+    return sources
+
+
 def _current_sources(paths):
     """Source fingerprints for the freshness check, worked out once per set of saved job files.
 
@@ -2329,7 +2380,11 @@ def _stale_reasons(paths, input_set):
         return []
     current = _current_sources(paths)
     previous = input_set.get("dependency_fingerprints", {})
-    return [name for name, value in current.items() if previous.get(name) != value]
+    # An answer saved during the rebuild is marked; an input whose file was then deleted has no current key, but is
+    # still out of date.
+    gone = [name for name, value in previous.items()
+            if name not in current and (value == ANSWERED_DURING_REBUILD or name in OPTIONAL_SOURCES)]
+    return [name for name, value in current.items() if previous.get(name) != value] + gone
 
 
 def _workspace_value_resolution(resolution):
@@ -3072,6 +3127,7 @@ def _with_certificate_constructions(paths, proposal, room_use):
 
 def _assemble_inputs(web, project, source):
     paths = _paths(project)
+    answers_at_start = _person_answers_signature(paths)
     building, vision = _read(paths["building"], {}), _read(paths["vision"], {})
     if not building:
         raise ValueError("Analyse the PDF before assembling an AI preliminary model.")
@@ -3117,7 +3173,8 @@ def _assemble_inputs(web, project, source):
     proposal = _with_certificate_constructions(paths, proposal, room_use)
     from backend import need_answers_service
     input_set = ai_preliminary.assemble(
-        building, vision, source_fingerprints=_sources(paths), preliminary_proposal=proposal,
+        building, vision, source_fingerprints=_sources_unless_answered_meanwhile(paths, answers_at_start),
+        preliminary_proposal=proposal,
         value_resolution=resolution, research_cache=validate_cache(_read(paths["research_cache"], empty_research_cache())),
         site_location=_read(paths["site_location"], {}),
         site_design_weather=_read(paths["site_design_weather"], {}),

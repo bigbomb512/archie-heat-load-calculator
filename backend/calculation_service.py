@@ -63,6 +63,30 @@ def _phase1_drawing_problems(project, include_supervisor=True):
     return reasons
 
 
+def _rebuild_out_of_date_inputs(web, project, source, statuses=("stale",)):
+    """Assemble the model again when its inputs are out of date (call under the job's mutation lock), and record the
+    review as taken in, so the rebuilt files don't make the review itself look out of date. Returns the model."""
+    from backend import ai_preliminary_service, skill_workflow_service
+    from backend.job_runner import read_json
+    model = ai_preliminary_service.get(web, project, "workspace", check_freshness=True)
+    if model.get("status") in statuses:
+        ai_preliminary_service._assemble(web, project, source=source)
+        manifest = read_json(Path(project["review_dir"]) / "skill_workflow_run.json")
+        skill_workflow_service.take_in_downstream(project, manifest.get("run_id"))
+        model = ai_preliminary_service.get(web, project, "workspace", check_freshness=True)
+    return model
+
+
+def save_when_idle(project, save, refused="A calculation is running. Wait for it to finish, then save the fixes."):
+    """Run save() only while no calculation runs for the job, holding the job's lock, so a save can't land while start()
+    rebuilds the inputs (the model would be built from the old fix but marked current), nor between another save's read
+    and write of the same file (a join or split rewriting quick_fixes.json): it waits, then is refused if one started."""
+    with _JOB.mutation_lock(project):
+        if _JOB.status(project).get("status") in {"queued", "running", "stopping"}:
+            raise ValueError(refused)
+        return save()
+
+
 def phase1_readiness(web, project):
     """No elapsed-time fallback: settled drawing evidence and a usable room are required."""
     from backend import ai_preliminary_service
@@ -178,13 +202,7 @@ def maybe_start_phase1(web, project):
         return None
     # Serialize automatic handoffs from different finishing jobs and browser recovery requests.
     with _JOB.mutation_lock(current):
-        model = ai_preliminary_service.get(web, current, "workspace", check_freshness=True)
-        if model.get("status") in {"stale", "not_calculated"}:
-            ai_preliminary_service._assemble(web, current, source="automatic_phase1_handoff")
-            from backend import skill_workflow_service
-            manifest = read_json(Path(current["review_dir"]) / "skill_workflow_run.json")
-            skill_workflow_service.take_in_downstream(current, manifest.get("run_id"))
-            model = ai_preliminary_service.get(web, current, "workspace", check_freshness=True)
+        model = _rebuild_out_of_date_inputs(web, current, "automatic_phase1_handoff", {"stale", "not_calculated"})
         ready = phase1_readiness(web, current)
         if not ready["ready"]:
             return None
@@ -368,6 +386,11 @@ def start(web, project, data):
 
     with _JOB.mutation_lock(project):
         if phase == "phase1_base_room" and _JOB.status(project).get("status") not in {"running", "queued", "stopping"}:
+            # A saved fix (Fix tab, a rename on Rooms) leaves the inputs out of date; with the drawings settled, rebuild
+            # them here rather than refuse (8 Dec 2026: every update after a quick-fix save was refused). Only this
+            # request writes: the readiness check pages call on every visit stays read-only.
+            if not _phase1_drawing_problems(project):
+                _rebuild_out_of_date_inputs(web, project, "phase1_start_after_fixes")
             readiness = phase1_readiness(web, project)
             if not readiness["ready"]:
                 raise ValueError(" ".join(readiness["reasons"]))

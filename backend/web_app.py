@@ -2660,10 +2660,9 @@ def api_save_quick_fix(request):
     project = project_by_id(data.get("project_id") or "")
     ensure_review_dir(project)
     security.require_project_role(project, request._identity(), "editor")
-    if calculation_service._JOB.status(project).get("status") in {"queued", "running", "stopping"}:
-        raise ValueError("A calculation is running. Wait for it to finish, then save the fixes.")
     reviewer = " ".join(str(data.get("reviewer") or "").split())[:80] or "Quick fixes"
-    return quick_fix_service.save(sys.modules[__name__], project, data, reviewer)
+    return calculation_service.save_when_idle(
+        project, lambda: quick_fix_service.save(sys.modules[__name__], project, data, reviewer))
 
 
 def api_result_status(request):
