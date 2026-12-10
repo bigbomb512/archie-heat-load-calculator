@@ -102,7 +102,7 @@ def _room_data(room):
     use = room.get("use") or {}
     return {"room_id": room.get("room_id"), "name": _name(room), "level": room.get("level") or "",
             "area_m2": _area(room), "use_id": use.get("taxonomy_id"),
-            "use_label": use.get("taxonomy_label"), "cooled": bool(room.get("included") or room.get("kind") == "comfort")}
+            "use_label": use.get("taxonomy_label"), "cooled": _cooled(room)}
 
 
 def _link(step, label):
@@ -124,6 +124,14 @@ def _peak(report):
     return (report or {}).get("included_scope_peak") or {}
 
 
+def _cooled(room):
+    """A cooled room: one included, or one the drawings call a comfort room, unless the person said it isn't cooled
+    (full sample-house run, 10 Dec 2026: their "Not a cooled room" answer still left the room counted as cooled)."""
+    if room.get("cooled_choice") is False:
+        return False
+    return bool(room.get("included") or room.get("kind") == "comfort")
+
+
 def _display_rooms(plan):
     rooms = [row for row in plan.get("rooms", []) if isinstance(row, dict)]
     joined = plan.get("joined_rooms") or []
@@ -132,12 +140,15 @@ def _display_rooms(plan):
     for join in joined:
         primary = next((row for row in rooms if row.get("room_id") == join.get("member_ids", [None])[0]), {})
         # Done only when every piece is: otherwise the first piece that isn't, so its warning isn't hidden.
-        pieces = [row for member in join.get("member_ids", []) for row in rooms if row.get("room_id") == member]
+        # Pieces marked not cooled are left out of that: they don't stand for the joined room (Codex review, 10 Dec 2026).
+        pieces = [row for member in join.get("member_ids", []) for row in rooms
+                  if row.get("room_id") == member and row.get("state") != "not_cooled"]
         state = next((row.get("state") for row in pieces if row.get("state") != "done"), "done" if pieces else primary.get("state"))
         shown.append({**primary, "state": state, "room_id": join["id"], "name": join["name"], "display_name": join["name"],
                       "area_m2": join.get("area_m2"), "final_kw": join.get("final_kw"),
                       "phase1_kw": join.get("phase1_kw"), "join_id": join["id"],
                       "included": join.get("cooled"), "kind": "comfort" if join.get("cooled") else "not_cooled",
+                      "cooled_choice": None,  # the joined room's own answer above decides, not its first piece's
                       "use": join.get("use") or primary.get("use")})
     return shown
 
@@ -160,13 +171,20 @@ NOT_COUNTED_GROUPS = (("needs_area", "need an area", "needs an area"),
                       ("not_in_result", "aren't in the latest calculation", "isn't in the latest calculation"))
 
 
+def _counted(room, field):
+    """In the load: included with a figure; a joined room only once every cooled piece is in, since its figure can
+    cover only some of them (Codex review, 10 Dec 2026). One rule for the count and the list of rooms not counted."""
+    return (bool(room.get("included")) and _number(room.get(field)) is not None
+            and (not room.get("join_id") or room.get("state") == "done"))
+
+
 def _not_counted(rooms, field):
     """The cooled rooms not in the load, each with why: [{room_id, name, why, reason}] and a one-line breakdown."""
     rows = []
     for room in rooms:
-        if not (room.get("kind") == "comfort" or room.get("included")):
+        if not _cooled(room):
             continue
-        if room.get("included") and _number(room.get(field)) is not None:
+        if _counted(room, field):
             continue
         why, reason = NOT_COUNTED_REASONS.get(room.get("state"), ("not_in_result", "not in the latest calculation; update the load"))
         rows.append({"room_id": str(room.get("room_id") or ""), "name": str(room.get("display_name") or room.get("name") or "A room"),
@@ -197,7 +215,7 @@ def _answer(plan, calculation, failed):
     total = final_kw if final_kw is not None else base_kw
     rooms = _display_rooms(plan)
     field = "final_kw" if final_kw is not None else "phase1_kw"
-    counted = sum(bool(row.get("included")) and _number(row.get(field)) is not None for row in rooms)
+    counted = sum(_counted(row, field) for row in rooms)
     not_counted, not_counted_text = _not_counted(rooms, field) if state != "none" else ([], "")
     notes = {"none": "Not calculated yet.", "working": "The load is being calculated.",
              "building_only": "People, lights and appliances are not included yet.",
@@ -215,7 +233,7 @@ def _answer(plan, calculation, failed):
             "month": str(peak.get("month") or peak.get("representative_month") or ""),
             "hour": peak.get("display_hour", peak.get("hour")) if type(peak.get("display_hour", peak.get("hour"))) is int else None,
             "suggested_system": suggestion, "rooms_counted": counted,
-            "rooms_found": sum(bool(row.get("included") or row.get("kind") == "comfort") for row in rooms),
+            "rooms_found": sum(_cooled(row) for row in rooms),
             "rooms_not_counted": not_counted, "not_counted_text": not_counted_text,
             "note": notes[state]}
 
@@ -232,9 +250,9 @@ def _room_items(rooms, field):
         rid, name, area = str(room.get("room_id") or room.get("name")), _name(room), _area(room)
         not_counted = None
         kind, state = room.get("kind"), room.get("state")
-        cooled = bool(room.get("included") or kind == "comfort")
+        cooled = _cooled(room)
         use_id = str((room.get("use") or {}).get("taxonomy_id") or "")
-        if state == "needs_area":
+        if state == "needs_area" and cooled:
             match = next((other for other in rooms if other is not room and other.get("name") == room.get("name")
                           and other.get("level") and _area(other) is not None), None)
             detail = "This room needs an area before it can be counted."
@@ -463,7 +481,7 @@ def get(web, project):
                    row["title"].casefold()))
     counts = {"total": len(todos), **{key: sum(row["severity"] == key for row in todos) for key in SEVERITY},
               "by_step": {step: sum(row["step"] == step for row in todos) for step in STEPS}}
-    cooled = sum(row.get("kind") == "comfort" or row.get("included") for row in rooms)
+    cooled = sum(_cooled(row) for row in rooms)
     unchecked = counts["check"]
     uncounted = max(0, cooled - answer["rooms_counted"])
     dwelling, windows = _window_state(project["review_dir"]) if project.get("review_dir") else (False, None)

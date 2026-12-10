@@ -73,7 +73,8 @@ def _kind(space_scope):
     return "comfort"
 
 
-def _room_state(candidate, kind, area, load, areas_still_being_found, phase1_current, final_kw=None):
+def _room_state(candidate, kind, area, load, areas_still_being_found, phase1_current, final_kw=None,
+                cooled_choice=None):
     """Where one room is: sized_separately, left_out, needs_use, finding_area, needs_area, finding_surfaces or done.
 
     A room the model left out only because it has no area is not "left out": its area is still being found,
@@ -83,7 +84,9 @@ def _room_state(candidate, kind, area, load, areas_still_being_found, phase1_cur
         return "sized_separately"
     if kind == "not_a_room":
         return "left_out"
-    if kind == "not_cooled":
+    # Not cooled by the drawings unless the person marked it cooled, or by the person's own "Not a cooled room" (full
+    # sample-house run and Codex review, 10 Dec 2026).
+    if (kind == "not_cooled" and cooled_choice is not True) or cooled_choice is False:
         return "not_cooled"
     if candidate.get("status") == "needs_use":
         return "needs_use"
@@ -222,10 +225,14 @@ def _get(web, project):
                 "w_m2": round(load * 1000 / area, 1) if load is not None and area else None,
                 "final_w_m2": round(final_kw * 1000 / area, 1) if final_kw is not None and area else None,
                 "kind": kind, "included": cooled_choices.get(room_id, kind == "comfort" and candidate.get("include") is not False),
+                # The person's own answer (True, False, or None if they haven't given one): "not cooled" from a person is
+                # not a room the selection left out (10 Dec 2026).
+                "cooled_choice": cooled_choices.get(room_id),
                 # A full-load figure counts the room only when it is this room's own: matched by its id, or by a name
                 # no other room shares (two "Storage" rooms would both match one figure by name).
                 "state": _room_state(candidate, kind, area, load, areas_still_being_found, phase1_current,
-                                     final_kw if room_id in final_peaks or name_counts.get(identity, 0) == 1 else None),
+                                     final_kw if room_id in final_peaks or name_counts.get(identity, 0) == 1 else None,
+                                     cooled_choices.get(room_id)),
                 "source_pages": source_pages}
 
     rooms = [room_row(str(row.get("key", "")), row.get("label") or str(row.get("key", "")), row.get("level"),

@@ -441,6 +441,22 @@ function renderLayout(plan, status, roomId, uses, projectId, editor = {}) {
   };
 }
 
+// A save that stands when the load can't update yet (the model check is still running, say) says so, instead of
+// "Could not save" (full sample-house run, 10 Dec 2026).
+async function updateAfterSave(projectId) {
+  try {
+    await recalculate(projectId);
+  } catch (error) {
+    const saved = new Error(`Saved. The load didn't update yet: ${error.message}`);
+    saved.saved = true;
+    throw saved;
+  }
+}
+
+function saveProblem(error, what) {
+  return error.saved ? error.message : `Could not save${what}: ${error.message}`;
+}
+
 async function recalculate(projectId) {
   let job = await sendJson("/api/job-calculation", {
     project_id: projectId,
@@ -642,11 +658,11 @@ function bindRoomActions(projectId, room, plan, status, uses) {
           area_m2: area,
           edited_by: "Job workspace",
         });
-        await recalculate(projectId);
+        await updateAfterSave(projectId);
         navigate(projectId, "rooms", targetRoom.room_id);
       } catch (error) {
         form.querySelector(".job-note").textContent =
-          `Could not save the area: ${error.message}`;
+          saveProblem(error, " the area");
         button.disabled = false;
       }
     });
@@ -667,7 +683,7 @@ function bindRoomActions(projectId, room, plan, status, uses) {
           reviewer: "Job workspace",
           note: "Use chosen in the job workspace.",
         });
-        await recalculate(projectId);
+        await updateAfterSave(projectId);
         navigate(projectId, "rooms", room.room_id);
       } catch (error) {
         select.disabled = false;
@@ -675,7 +691,7 @@ function bindRoomActions(projectId, room, plan, status, uses) {
           .closest(".job-room-detail")
           ?.querySelector(".job-note");
         if (note)
-          note.textContent = `Could not save the room use: ${error.message}`;
+          note.textContent = saveProblem(error, " the room use");
       }
     });
   });
@@ -718,11 +734,11 @@ function bindRoomActions(projectId, room, plan, status, uses) {
         confirm_roof: true,
         confirmed_edges: [],
       });
-      await recalculate(projectId);
+      await updateAfterSave(projectId);
       navigate(projectId, "rooms", room.room_id);
     } catch (error) {
       form.querySelector("#job-editor-message").textContent =
-        `Could not save: ${error.message}`;
+        saveProblem(error, "");
       button.disabled = false;
     }
   });
@@ -749,11 +765,11 @@ function bindRoomActions(projectId, room, plan, status, uses) {
         ceiling_height_mm: Math.round(metres * 1000),
         edited_by: "Job workspace",
       });
-      await recalculate(projectId);
+      await updateAfterSave(projectId);
       navigate(projectId, "rooms", room.room_id);
     } catch (error) {
       heightForm.querySelector("#job-editor-message").textContent =
-        `Could not save: ${error.message}`;
+        saveProblem(error, "");
       button.disabled = false;
     }
   });

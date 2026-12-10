@@ -133,6 +133,69 @@ class SummaryTests(unittest.TestCase):
         plan["rooms"][1] = room("b", "Living B", kw=0.5)
         self.assertEqual(next(row for row in service._display_rooms(plan) if row["room_id"] == "join-1")["state"], "done")
 
+    def test_a_room_marked_not_cooled_is_not_a_cooled_room_left_out(self):
+        # Full sample-house run, 10 Dec 2026: the drawing's labels "BED 2" etc. duplicated traced bedrooms; the to-do's own
+        # "Not a cooled room" answer left them counted as cooled rooms left out, so the job could never be ready.
+        duplicate = {**room("dup", "BED 2", kw=None, state="left_out"), "included": False, "cooled_choice": False}
+        left_out = {**room("stair", "Stair", kw=None, state="left_out"), "included": False, "cooled_choice": None}
+        summary = self.summary([room("bed", "Bedroom 2"), duplicate])
+        self.assertNotIn("not-counted:dup", [todo["id"] for todo in summary["todos"]])
+        self.assertEqual(summary["answer"]["rooms_found"], 1)
+        self.assertNotIn("aren't counted", summary["completeness"]["text"])
+        self.assertNotIn("isn't counted", summary["completeness"]["text"])
+        # A room the room selection left out, with no answer from the person, is still a cooled room not counted.
+        summary = self.summary([room("bed", "Bedroom 2"), left_out])
+        self.assertIn("not-counted:stair", [todo["id"] for todo in summary["todos"]])
+
+    def test_a_joined_room_with_a_piece_still_missing_its_area_isnt_counted(self):
+        # Codex review, 10 Dec 2026 (already so on main): a join counted as soon as it had a load figure.
+        rooms = [room("b", "Living B", kw=2.0), {**room("c", "Living C", None, kw=None, state="needs_area"), "included": True}]
+        with patch.object(service.job_plan_service, "get", return_value={
+                "status": {"phase2_complete": True}, "rooms": rooms, "room_use_options": {},
+                "final_report": {"included_scope_peak": {"final_design_total_kw": 2.0}}, "phase1_report": {},
+                "joined_rooms": [{"id": "join-1", "name": "Living", "member_ids": ["b", "c"], "cooled": True,
+                                  "final_kw": 2.0}]}), \
+             patch.object(service.result_status_service, "gather", return_value={}), \
+             patch.object(service.drawing_tasks_service, "status", return_value={}), \
+             patch.object(service.phase1_supervisor_service, "status", return_value={}), \
+             patch.object(service.calculation_service._JOB, "status", return_value={}), \
+             patch.object(service.contractor_report, "ducted", return_value={"suggested": "1 × 10 kW"}):
+            summary = service.get(None, {"id": "job"})
+        self.assertEqual(summary["answer"]["rooms_counted"], 0)
+        self.assertFalse(summary["answer"]["ready_for_sizing"])
+        self.assertEqual([(row["name"], row["why"]) for row in summary["answer"]["rooms_not_counted"]], [("Living", "needs_area")])
+
+    def test_a_room_marked_not_cooled_isnt_asked_for_its_area(self):
+        duplicate = {**room("dup", "BED 2", None, state="needs_area", kw=None), "included": False, "cooled_choice": False}
+        summary = self.summary([room("bed", "Bedroom 2"), duplicate])
+        self.assertNotIn("area:dup", [todo["id"] for todo in summary["todos"]])
+
+    def test_a_cooled_joined_room_is_cooled_whatever_its_first_piece_was_answered(self):
+        # The joined room's own cooled answer decides, not one piece's (a joined row copies its first piece's fields).
+        first = {**room("a", "Living A", kw=None, state="left_out"), "included": False, "cooled_choice": False}
+        plan = {"rooms": [first, room("b", "Living B", kw=None, state="finding_surfaces")],
+                "joined_rooms": [{"id": "join-1", "name": "Living", "member_ids": ["a", "b"], "cooled": True}]}
+        joined = next(row for row in service._display_rooms(plan) if row["room_id"] == "join-1")
+        self.assertTrue(service._cooled(joined))
+
+        # Codex review: a not-cooled piece must not hide a cooled piece that still needs an area.
+        plan = {"rooms": [{**room("a", "Living A", kw=None, state="not_cooled"), "included": False, "cooled_choice": False},
+                          room("b", "Living B", kw=2.0),
+                          {**room("c", "Living C", None, kw=None, state="needs_area"), "included": True}],
+                "joined_rooms": [{"id": "join-1", "name": "Living", "member_ids": ["a", "b", "c"], "cooled": True,
+                                  "final_kw": 2.0}]}
+        joined = next(row for row in service._display_rooms(plan) if row["room_id"] == "join-1")
+        self.assertEqual(joined["state"], "needs_area")
+        plan["rooms"][2] = room("c", "Living C", kw=0.5)
+        self.assertEqual(next(row for row in service._display_rooms(plan) if row["room_id"] == "join-1")["state"], "done")
+
+        # Codex review: a piece the drawings call not cooled but the person marked cooled still counts in the join.
+        plan = {"rooms": [room("a", "Living A", kw=2.0),
+                          {**room("b", "Robe", None, kind="not_cooled", state="needs_area", kw=None), "included": True,
+                           "cooled_choice": True}],
+                "joined_rooms": [{"id": "join-1", "name": "Living", "member_ids": ["a", "b"], "cooled": True, "final_kw": 2.0}]}
+        self.assertEqual(next(row for row in service._display_rooms(plan) if row["room_id"] == "join-1")["state"], "needs_area")
+
     def test_answer_states_and_failures(self):
         building = self.summary([room("a", "Office", kw=.8)], final=None, base=1.1)
         self.assertEqual((building["answer"]["state"], building["answer"]["total_kw"],

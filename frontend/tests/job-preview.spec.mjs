@@ -973,6 +973,39 @@ test("Correct area saves through the existing override and recalculates Phase 1"
   await expect.poll(() => calculated?.phase).toBe("phase1_base_room");
 });
 
+test("a saved area whose load can't update yet says it was saved, not that it couldn't be", async ({
+  page,
+}) => {
+  // Full sample-house run, 10 Dec 2026: the model check was still running, so the update was refused, and the screen
+  // said "Could not save the area" for an area that was saved.
+  await preview(page);
+  let saved;
+  await page.route("**/api/room-area-override", async (route) => {
+    saved = route.request().postDataJSON();
+    await route.fulfill({ json: {} });
+  });
+  await page.route("**/api/job-calculation", async (route) => {
+    if (route.request().method() === "POST")
+      await route.fulfill({
+        status: 400,
+        json: { error: "Finish checking the empty-room model before calculating." },
+      });
+    else
+      await route.fulfill({
+        json: { status: "done", step_state: "done", phase: "phase1_base_room" },
+      });
+  });
+  await page.goto("/?preview=1#/job/job-1/rooms/shop");
+  await page.getByRole("button", { name: "Correct the area" }).click();
+  await page.getByLabel("Correct the area of Shop").fill("53.2");
+  await page.getByRole("button", { name: "Save area" }).click();
+  await expect.poll(() => saved?.area_m2).toBe(53.2);
+  await expect(
+    page.getByText("Saved. The load didn't update yet: Finish checking the empty-room model before calculating."),
+  ).toBeVisible();
+  await expect(page.getByText(/Could not save/)).toHaveCount(0);
+});
+
 test("ceiling height uses the existing override and wall edits use envelope classification", async ({
   page,
 }) => {
