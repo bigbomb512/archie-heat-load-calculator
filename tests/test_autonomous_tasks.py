@@ -751,6 +751,199 @@ class AutonomousTaskTests(unittest.TestCase):
             self.assertEqual(record["applied_value"]["dropped"][0]["room"], "Store")             # mostly the bar: dropped
             self.assertEqual([row["label"] for row in room_proposal.use_named_rooms(root)], ["Dining"])
 
+    def test_untinted_floor_uses_its_printed_label_before_clipping(self):
+        from shapely.geometry import box as shape_box
+        from backend import room_proposal
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            project = {"id": "job", "review_dir": str(root)}
+            record = {"run_id": "run-1", "quality_label": "AI-determined", "accuracy": {"auto_apply": True},
+                      "packet": {"page": 33, "calibration": {"status": "agreed", "mm_per_px": 50.0}}}
+            spaces = [{"room": "Bedroom", "points": [(0, 0), (600, 0), (600, 400), (0, 400)], "reason": "bed"}]
+            saved = {}
+            with patch.object(autonomous_tasks_service, "_p0_context", return_value={}), \
+                    patch.object(autonomous_tasks_service, "_p0_label_points", return_value=[("Bed 2", (50, 50))]), \
+                    patch.object(autonomous_tasks_service, "_p0_page_room_text", return_value=["Bed 2"]), \
+                    patch.object(autonomous_tasks_service, "_p0_is_raster", return_value=True), \
+                    patch.object(autonomous_tasks_service, "_p0_walls_areas", return_value=(None, [], [])), \
+                    patch.object(autonomous_tasks_service, "_tenancy_polygon", return_value=shape_box(0, 100, 600, 400)), \
+                    patch.object(autonomous_tasks_service.reviewer_room_geometry_service, "current_records", return_value=[]), \
+                    patch.object(autonomous_tasks_service, "_p0_trace_rows", side_effect=lambda _root, _record, polygons: polygons), \
+                    patch.object(autonomous_tasks_service.reviewer_room_geometry_service, "persist_ai_determined_traces",
+                                 side_effect=lambda web, project, rows, *args, **kwargs: saved.update(rows=rows, kwargs=kwargs) or []):
+                autonomous_tasks_service._apply_p0_unnamed_space(None, project, root, record, spaces)
+            self.assertEqual([row["label"] for row in saved["rows"]], ["Bed 2"])
+            self.assertIn("Bed 2", saved["kwargs"]["replace_room_labels"])
+            rooms = room_proposal.use_named_rooms(root)
+            self.assertNotIn("Bed 2", [row["label"] for row in rooms if not row.get("named_on_plan")])
+            self.assertNotIn("Bedroom", [row["label"] for row in rooms])
+
+    def _apply_unnamed(self, root, spaces, labels, traced=(), known_rooms=(), level="First Floor"):
+        """Apply a floor-with-no-room reply on page 33 (on `level`) at 50 mm/px with these printed labels and traced
+        rooms. The room list is `known_rooms` ((label, level) or a label on `level`) plus the rooms the steps saved."""
+        from backend import room_proposal
+        def rooms(_paths):
+            listed = [(room, level) if isinstance(room, str) else room for room in known_rooms]
+            listed += [(row["label"], row["level_name"]) for row in room_proposal.use_named_rooms(root)]
+            return [{"label": label, "level_name": where, "room_id": f"{where}:{label}"} for label, where in listed]
+        record = {"run_id": "run-1", "quality_label": "AI-determined", "accuracy": {"auto_apply": True},
+                  "packet": {"page": 33, "calibration": {"status": "agreed", "mm_per_px": 50.0}}}
+        saved = {}
+        with patch.object(autonomous_tasks_service, "_p0_context", return_value={}), \
+                patch.object(autonomous_tasks_service, "_p0_label_points", return_value=labels), \
+                patch.object(autonomous_tasks_service, "_p0_page_room_text", return_value=[name for name, _point in labels]), \
+                patch.object(autonomous_tasks_service, "_p0_is_raster", return_value=True), \
+                patch.object(autonomous_tasks_service, "_p0_walls_areas", return_value=(None, [], [])), \
+                patch.object(autonomous_tasks_service.reviewer_room_geometry_service, "current_records", return_value=list(traced)), \
+                patch.object(autonomous_tasks_service.reviewer_room_geometry_service, "_rooms", side_effect=rooms), \
+                patch.object(autonomous_tasks_service, "_page_level", return_value=level), \
+                patch.object(autonomous_tasks_service, "_outline_plan_level", return_value=level), \
+                patch.object(autonomous_tasks_service, "_p0_trace_rows", side_effect=lambda _root, _record, polygons: polygons), \
+                patch.object(autonomous_tasks_service.reviewer_room_geometry_service, "persist_ai_determined_traces",
+                             side_effect=lambda web, project, rows, *args, **kwargs: saved.update(rows=rows, kwargs=kwargs) or []):
+            autonomous_tasks_service._apply_p0_unnamed_space(None, {"id": "job", "review_dir": str(root)}, root, record, spaces)
+        return saved, record
+
+    def test_untinted_floor_is_not_renamed_to_a_printed_room_already_traced(self):
+        # Codex review, 10 Dec 2026: leftover floor named after a traced Bed 2 replaced the real Bed 2 trace.
+        bed_2 = {"room_label": "Bed 2", "page": 33, "points_image_px": [[0, 0], [300, 0], [300, 400], [0, 400]]}
+        with TemporaryDirectory() as temporary:
+            saved, _record = self._apply_unnamed(Path(temporary), [{"room": "Bedroom", "reason": "bed",
+                                                 "points": [(0, 0), (600, 0), (600, 400), (0, 400)]}],
+                                                 [("Bed 2", (100, 100))], traced=[bed_2], known_rooms=["Bed 2"])
+        self.assertEqual([row["label"] for row in saved["rows"]], ["Bedroom"])
+        self.assertNotIn("Bed 2", saved["kwargs"]["replace_room_labels"])
+
+    def test_two_untinted_spaces_are_not_both_renamed_to_one_printed_room(self):
+        # Codex review, 10 Dec 2026: both became parts of Bed 2, counting its floor twice.
+        square = [(0, 0), (300, 0), (300, 400), (0, 400)]
+        with TemporaryDirectory() as temporary:
+            saved, _record = self._apply_unnamed(Path(temporary), [{"room": "Bedroom", "points": square, "reason": "bed"},
+                                                                   {"room": "Study", "points": square, "reason": "desk"}],
+                                                 [("Bed 2", (100, 100))], known_rooms=["Bed 2"])
+        self.assertEqual([row["label"] for row in saved["rows"]], ["Bed 2", "Study"])
+
+    def test_a_renamed_space_whose_printed_name_is_not_a_room_yet_becomes_one(self):
+        # Codex review, 10 Dec 2026: a printed name with no room yet was dropped when its outline was saved.
+        from backend import room_proposal
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            self._apply_unnamed(root, [{"room": "Bedroom", "reason": "bed",
+                                        "points": [(0, 0), (300, 0), (300, 400), (0, 400)]}], [("Master bed", (100, 100))])
+            rooms = room_proposal.use_named_rooms(root)
+        self.assertEqual([(row["label"], row.get("named_on_plan")) for row in rooms], [("Master bed", True)])
+
+    def test_a_retry_keeps_the_printed_room_it_registered_the_first_time(self):
+        # Codex review, 10 Dec 2026: the second time, its own earlier entry made the name look known, so it was
+        # cleared and not saved again, and the room was dropped.
+        from backend import room_proposal
+        space = [{"room": "Bedroom", "reason": "bed", "points": [(0, 0), (300, 0), (300, 400), (0, 400)]}]
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            self._apply_unnamed(root, space, [("Master bed", (100, 100))])
+            self._apply_unnamed(root, space, [("Master bed", (100, 100))])
+            self.assertEqual([row["label"] for row in room_proposal.use_named_rooms(root)], ["Master bed"])
+
+    def test_a_space_is_not_renamed_to_a_use_name_another_space_in_the_reply_has(self):
+        # Codex review, 10 Dec 2026: Study, holding the printed "DINING", became a second Dining beside the AI's own.
+        square = [(0, 0), (300, 0), (300, 400), (0, 400)]
+        for printed in ("Dining", "DINING"):
+            with self.subTest(printed=printed), TemporaryDirectory() as temporary:
+                saved, _record = self._apply_unnamed(Path(temporary), [{"room": "Study", "points": square, "reason": "desk"},
+                                                                       {"room": "Dining", "points": square, "reason": "table"}],
+                                                     [(printed, (100, 100))], known_rooms=[printed])
+                self.assertEqual(sorted(row["label"] for row in saved["rows"]), ["Dining", "Study"])
+
+    def test_a_printed_room_known_only_on_another_level_is_registered_on_this_one(self):
+        # Codex review, 10 Dec 2026: a Master Bedroom on the ground floor stopped the first floor's being registered.
+        from backend import room_proposal
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            self._apply_unnamed(root, [{"room": "Bedroom", "reason": "bed", "points": [(0, 0), (300, 0), (300, 400), (0, 400)]}],
+                                [("Master Bedroom", (100, 100))], known_rooms=[("Master Bedroom", "Ground Floor")])
+            self.assertEqual([(row["label"], row["level_name"]) for row in room_proposal.use_named_rooms(root)],
+                             [("Master Bedroom", "First Floor")])
+
+    def test_a_space_is_not_renamed_to_a_printed_room_with_no_level_yet(self):
+        # Codex review, 10 Dec 2026: an unplaced "Bed 2" counted as known here, so the outline was refused for its
+        # level; registering a second Bed 2 on this floor left the unplaced one as an extra room. Keep the use name,
+        # as before the renaming.
+        from backend import room_proposal
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            saved, _record = self._apply_unnamed(root, [{"room": "Bedroom", "reason": "bed",
+                                                 "points": [(0, 0), (300, 0), (300, 400), (0, 400)]}],
+                                                 [("Bed 2", (100, 100))], known_rooms=[("Bed 2", "Unassigned level")])
+            self.assertEqual([row["label"] for row in saved["rows"]], ["Bedroom"])
+            self.assertEqual([(row["label"], row.get("named_on_plan")) for row in room_proposal.use_named_rooms(root)],
+                             [("Bedroom", None)])
+
+    def test_a_rerun_replaces_the_earlier_use_named_trace_too(self):
+        # Codex review, 10 Dec 2026: an earlier "Bedroom" trace survived beside the renamed "Bed 2".
+        with TemporaryDirectory() as temporary:
+            saved, _record = self._apply_unnamed(Path(temporary), [{"room": "Bedroom", "reason": "bed",
+                                                 "points": [(0, 0), (300, 0), (300, 400), (0, 400)]}],
+                                                 [("Bed 2", (100, 100))], known_rooms=["Bed 2"])
+        self.assertIn("Bedroom", saved["kwargs"]["replace_room_labels"])
+
+    def test_untinted_floor_without_available_printed_labels_keeps_its_use_name(self):
+        from backend import room_proposal
+        for failing_helper in (None, "_p0_label_points", "_p0_page_room_text"):
+            with self.subTest(failing_helper=failing_helper), TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                project = {"id": "job", "review_dir": str(root)}
+                record = {"run_id": "run-1", "quality_label": "AI-determined", "accuracy": {"auto_apply": True},
+                          "packet": {"page": 33, "calibration": {"status": "agreed", "mm_per_px": 50.0}}}
+                spaces = [{"room": "Dining", "points": [(0, 0), (600, 0), (600, 400), (0, 400)], "reason": "tables"}]
+                # If page text fails after points load, discard those points too.
+                labels = [("Bed 2", (50, 50))] if failing_helper else [("Bed 2", (700, 50))]
+                saved = {}
+                with patch.object(autonomous_tasks_service, "_p0_context", return_value={}), \
+                        patch.object(autonomous_tasks_service, "_p0_label_points", return_value=labels,
+                                     side_effect=OSError("missing labels") if failing_helper == "_p0_label_points" else None), \
+                        patch.object(autonomous_tasks_service, "_p0_page_room_text", return_value=["Bed 2"],
+                                     side_effect=OSError("missing page text") if failing_helper == "_p0_page_room_text" else None), \
+                        patch.object(autonomous_tasks_service, "_p0_is_raster", return_value=True), \
+                        patch.object(autonomous_tasks_service, "_p0_walls_areas", return_value=(None, [], [])), \
+                        patch.object(autonomous_tasks_service.reviewer_room_geometry_service, "current_records", return_value=[]), \
+                        patch.object(autonomous_tasks_service, "_p0_trace_rows", side_effect=lambda _root, _record, polygons: polygons), \
+                        patch.object(autonomous_tasks_service.reviewer_room_geometry_service, "persist_ai_determined_traces",
+                                     side_effect=lambda web, project, rows, *args, **kwargs: saved.update(rows=rows, kwargs=kwargs) or []):
+                    autonomous_tasks_service._apply_p0_unnamed_space(None, project, root, record, spaces)
+                self.assertEqual([row["label"] for row in saved["rows"]], ["Dining"])
+                self.assertIn("Dining", saved["kwargs"]["replace_room_labels"])
+                self.assertEqual([row["label"] for row in room_proposal.use_named_rooms(root)], ["Dining"])
+
+    def test_untinted_floor_keeps_printed_label_conflicts_for_review(self):
+        from backend import room_proposal
+        for labels, page_names in (([("Bed 2", (50, 50)), ("Bed 3", (150, 50))], ["Bed 2", "Bed 3"]),
+                                   ([("Bed 2", (50, 50))], ["Bed 2", "Bedroom"])):
+            with self.subTest(page_names=page_names), TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                project = {"id": "job", "review_dir": str(root)}
+                record = {"run_id": "run-1", "quality_label": "AI-determined", "accuracy": {"auto_apply": True},
+                          "packet": {"page": 33, "calibration": {"status": "agreed", "mm_per_px": 50.0}}}
+                spaces = [{"room": "Bedroom", "points": [(0, 0), (600, 0), (600, 400), (0, 400)], "reason": "bed"}]
+                saved = {}
+                with patch.object(autonomous_tasks_service, "_p0_context", return_value={}), \
+                        patch.object(autonomous_tasks_service, "_p0_label_points", return_value=labels), \
+                        patch.object(autonomous_tasks_service, "_p0_page_room_text", return_value=page_names), \
+                        patch.object(autonomous_tasks_service, "_p0_is_raster", return_value=True), \
+                        patch.object(autonomous_tasks_service, "_p0_walls_areas", return_value=(None, [], [])), \
+                        patch.object(autonomous_tasks_service.reviewer_room_geometry_service, "current_records", return_value=[]), \
+                        patch.object(autonomous_tasks_service, "_p0_trace_rows", side_effect=lambda _root, _record, polygons: polygons), \
+                        patch.object(autonomous_tasks_service.reviewer_room_geometry_service, "persist_ai_determined_traces",
+                                     side_effect=lambda web, project, rows, *args, **kwargs: saved.update(rows=rows) or []):
+                    autonomous_tasks_service._apply_p0_unnamed_space(None, project, root, record, spaces)
+                self.assertEqual([row["label"] for row in saved["rows"]], ["Bedroom"])
+                self.assertEqual([row["label"] for row in room_proposal.use_named_rooms(root)], ["Bedroom"])
+                self.assertIn("needs_review", record["applied_value"])
+                reviews = record["applied_value"]["needs_review"]
+                self.assertEqual(len(reviews), 1)
+                self.assertIn("Bed 2", reviews[0])
+                self.assertIn(reviews[0], saved["rows"][0]["note"])
+                self.assertEqual(record["status"], "below_accuracy_bar")
+
     def test_untinted_floor_is_kept_inside_the_tenancy(self):
         from PIL import Image
         from shapely.geometry import box as shape_box
