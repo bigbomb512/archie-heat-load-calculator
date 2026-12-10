@@ -274,13 +274,15 @@ body.job-preview {
   margin: 6px 0;
   font-size: 13px;
 }
-.job-stage-details > summary {
+.job-stage-details > summary,
+.job-how > summary {
   cursor: pointer;
   min-height: 32px;
   padding: 6px 0;
   color: var(--ink-2);
 }
-.job-stage-details > summary:focus-visible {
+.job-stage-details > summary:focus-visible,
+.job-how > summary:focus-visible {
   outline: 2px solid var(--action);
   outline-offset: 2px;
 }
@@ -305,6 +307,16 @@ body.job-preview {
 }
 .job-progress-panel {
   flex: 1 1 420px !important;
+}
+.job-stopped {
+  border: 1px solid var(--needs-ink);
+  background: var(--needs);
+  color: var(--needs-ink);
+  padding: 12px 16px;
+  margin-bottom: 16px;
+}
+[data-uncounted-group] + [data-uncounted-group] {
+  margin-top: 16px;
 }
 .job-found-panel {
   flex: 1 1 560px !important;

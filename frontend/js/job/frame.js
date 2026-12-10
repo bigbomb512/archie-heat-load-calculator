@@ -60,7 +60,7 @@ export function renderFrame({
       <span class="job-step-num">${index + 1}</span><span class="job-step-copy"><b>${label}</b><small>${key === "results" && !status?.phase2_complete ? "After checking the house" : sub}</small></span></${tag}>`;
     },
   ).join("")}</nav></header>`;
-  const statusBlock = `<div class="job-status-row"><p class="job-status" role="status">${escapeHtml(statusLine || "Reviewing the drawing set. You can close this page and return later.")}</p>${actionLabel ? `<button class="job-button" id="jobPrimaryAction">${escapeHtml(actionLabel)}</button>` : ""}</div>`;
+  const statusBlock = statusLine === null && !actionLabel ? "" : `<div class="job-status-row"><p class="job-status" role="status">${escapeHtml(statusLine || "Reviewing the drawing set. You can close this page and return later.")}</p>${actionLabel ? `<button class="job-button" id="jobPrimaryAction">${escapeHtml(actionLabel)}</button>` : ""}</div>`;
   const summarySlot = `<section class="job-summary" data-job-summary aria-label="The answer so far" hidden></section>`;
   const tabs = active === "house"
     ? `<nav class="job-subtabs" aria-label="Check the house">${HOUSE_TABS.map(([key, label]) => {
@@ -74,7 +74,7 @@ export function renderFrame({
   const stepTitle = active === "house" ? `Check the house: ${(HOUSE_TABS.find(([key]) => key === view) || [null, "Rooms"])[1]}`
     : (STEPS.find(([key]) => key === active) || [null, "Job"])[1];
   const heading = /<h1[\s>]/.test(content) ? "" : `<h1 class="job-sr-only">${escapeHtml(stepTitle)}</h1>`;
-  return `${header}<main class="job-main" id="main" tabindex="-1" data-step="${escapeHtml(active)}">${heading}${summarySlot}${tabs}${statusBlock}${content}</main>`;
+  return `${header}<main class="job-main" id="main" tabindex="-1" data-step="${escapeHtml(active)}">${heading}${summarySlot}${tabs}<div data-todo-slot></div>${statusBlock}${content}</main>`;
 }
 export function bindFrameAction(projectId, step, handler) {
   const button = document.querySelector("#jobPrimaryAction");

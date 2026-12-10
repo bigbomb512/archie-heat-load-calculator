@@ -491,10 +491,9 @@ export async function renderRooms(project, projectId, roomId = "") {
     statusLine = "The building load is calculated for every room the drawings resolved.";
   else if (areaCount)
     statusLine = `The AI is working out the area of ${areaCount} ${areaCount === 1 ? "room" : "rooms"}.`;
-  else if (needsCount)
-    statusLine = `${needsCount} ${needsCount === 1 ? "room needs" : "rooms need"} an area or a use before the building load can finish.`;
   else if (surfaceCount)
     statusLine = `The AI is working out the boundaries of ${surfaceCount} ${surfaceCount === 1 ? "room" : "rooms"}.`;
+  if (needsCount) statusLine = null;
   return {
     content: layout.content,
     status,

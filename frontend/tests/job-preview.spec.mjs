@@ -539,10 +539,13 @@ test("Phase 1 supervisor progress shows its current investigation and bounded cy
   } }));
   await page.goto("/?preview=1#/job/job-1/drawings");
   const supervisor = page.locator('[data-stage="supervisor"]');
-  await expect(supervisor).toContainText("Investigation cycle 2 of 3");
+  await expect(page.locator("[data-how-worked-out]")).toContainText("Investigation cycle 2 of 3");
   await expect(supervisor).toContainText("ceiling plan (page 22)");
   await expect(supervisor).toContainText("5 gaps found · 2 fixed");
-  await expect(supervisor).toContainText("US$0.1234");
+  // The count is on the stage line only, not repeated in How this was worked out.
+  await expect(page.locator("[data-how-worked-out]")).not.toContainText("gaps found");
+  await expect(page.locator("[data-how-worked-out]")).toContainText("US$0.1234");
+  await expect(supervisor).not.toContainText("US$");
   await expect(supervisor.locator("[data-supervisor-exceptions]")).toContainText("north direction remains unresolved");
   await expect(supervisor).not.toContainText("P7_ceiling_heights");
   await page.screenshot({ path: "test-results/supervisor-progress.png", fullPage: true });
@@ -607,7 +610,9 @@ test("a result missing a room is labelled partial, and assumptions are listed se
   await page.goto("/?preview=1#/job/job-1/rooms/shop");
   const partial = page.locator("[data-phase1-partial]");
   await expect(partial.getByRole("heading", { name: "1 of 2 cooled rooms aren't counted yet" })).toBeVisible();
-  await expect(partial).toContainText("Storage: needs an area typed in");
+  // Grouped by reason since the text cuts (2026-12-08): one line per reason, the rooms behind "Show the rooms".
+  await expect(partial.locator("[data-uncounted-line]")).toHaveText("1 room isn't counted: needs an area typed in");
+  await expect(partial.locator("details a", { hasText: "Storage" })).toHaveCount(1);
   const assumptions = page.locator("[data-result-assumptions] details");
   await expect(assumptions).not.toHaveAttribute("open");
   await expect(assumptions.locator("summary")).toHaveText("1 assumption in this result");
@@ -1797,6 +1802,8 @@ test("live activity shows parallel specialists, skill results and retains disclo
   } }));
   await page.clock.install();
   await page.goto("/?preview=1#/job/job-1/drawings");
+  // AI activity sits in "How this was worked out" since the text cuts (2026-12-08); opened, it stays open through updates.
+  await page.locator("[data-how-worked-out] > summary").click();
   const activity = page.locator("[data-ai-activity]");
   await expect(activity.getByText("Check Shop glass on page 26")).toBeVisible();
   await expect(activity.getByText("Check Kitchen roof on page 22")).toBeVisible();
@@ -1815,6 +1822,7 @@ test("live activity shows parallel specialists, skill results and retains disclo
   await page.clock.runFor(5000);
   await expect(activity.getByText("Check Shop glass on page 26")).toHaveCount(0);
   await expect(activity.locator('[data-activity-details="skills"]')).toHaveAttribute("open", "");
+  await expect(page.locator("[data-how-worked-out]")).toHaveAttribute("open", "");
   await activity.getByText("Latest AI answers").click();
   await expect(activity).toContainText("Answer applied");
   await page.screenshot({ path: "test-results/live-ai-activity.png", fullPage: true });
