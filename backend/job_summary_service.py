@@ -131,7 +131,10 @@ def _display_rooms(plan):
     shown = [row for row in rooms if row.get("room_id") not in member_ids]
     for join in joined:
         primary = next((row for row in rooms if row.get("room_id") == join.get("member_ids", [None])[0]), {})
-        shown.append({**primary, "room_id": join["id"], "name": join["name"], "display_name": join["name"],
+        # Done only when every piece is: otherwise the first piece that isn't, so its warning isn't hidden.
+        pieces = [row for member in join.get("member_ids", []) for row in rooms if row.get("room_id") == member]
+        state = next((row.get("state") for row in pieces if row.get("state") != "done"), "done" if pieces else primary.get("state"))
+        shown.append({**primary, "state": state, "room_id": join["id"], "name": join["name"], "display_name": join["name"],
                       "area_m2": join.get("area_m2"), "final_kw": join.get("final_kw"),
                       "phase1_kw": join.get("phase1_kw"), "join_id": join["id"],
                       "included": join.get("cooled"), "kind": "comfort" if join.get("cooled") else "not_cooled",
@@ -444,6 +447,14 @@ def get(web, project):
         todos.append(_item("stale", "update_load", "blocks", "The load is out of date",
                            "Rooms were changed after this load was calculated.", "results",
                            actions=({"type": "recalculate", "phase": phase, "label": "Update the load"},)))
+    elif answer["state"] == "building_only" and calculation_service.full_load_possible(project):
+        # Only the building load exists (walls, roof, glass, air): the full load adds each room's people, lights and
+        # appliances. Without this the summary offered no way on (9 Dec 2026: five saved jobs stopped here). Only when the
+        # full run's own room rule finds a room: otherwise it refuses ("No room has an area yet").
+        todos.append(_item("full_load", "update_load", "blocks", "People, lights and appliances aren't included yet",
+                           "The building load is worked out. The full load adds the people, lights and appliances in "
+                           "each room.", "results",
+                           actions=({"type": "recalculate", "phase": "full", "label": "Work out the full load"},)))
     unique = {row["id"]: row for row in todos}
     todos = sorted(unique.values(), key=lambda row: (SEVERITY[row["severity"]],
                    0 if row["kind"] == "update_load" else 1,

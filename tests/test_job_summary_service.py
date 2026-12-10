@@ -99,6 +99,40 @@ class SummaryTests(unittest.TestCase):
         self.assertEqual(summary["todos"][0]["id"], "stale")
         self.assertEqual(summary["todos"][0]["actions"][0]["phase"], "full")
 
+    def test_a_building_only_load_offers_the_full_load_first(self):
+        # 9 Dec 2026: five saved jobs stopped at the building load with no button for the step that adds people,
+        # lights and appliances; on copies, the full load made every one of them ready.
+        with patch.object(service.calculation_service, "full_load_possible", return_value=True):
+            summary = self.summary([room("a", "Office", kw=.8)], final=None, base=1.1, status={"phase2_complete": False})
+        first = summary["todos"][0]
+        self.assertEqual((first["id"], first["kind"], first["severity"]), ("full_load", "update_load", "blocks"))
+        self.assertEqual(first["actions"][0], {"type": "recalculate", "phase": "full", "label": "Work out the full load"})
+        self.assertIn("people, lights and appliances", first["detail"])
+
+    def test_no_full_load_step_while_calculating_or_once_the_full_load_exists(self):
+        for kwargs in ({"final": None, "base": 1.1, "calculation": {"status": "running"}}, {"final": 2.4, "base": 1.1}):
+            with self.subTest(**{key: str(value) for key, value in kwargs.items()}):
+                self.assertNotIn("full_load", [row["id"] for row in self.summary([room("a", "Office")], **kwargs)["todos"]])
+
+    def test_the_full_load_step_follows_the_full_run_s_own_room_rule(self):
+        # Codex review: the full run refuses ("No room has an area yet") unless a room has a resolved use and area
+        # and isn't marked not cooled, so the button is offered only when that run's own rule finds one.
+        for possible in (True, False):
+            with self.subTest(possible=possible), \
+                    patch.object(service.calculation_service, "full_load_possible", return_value=possible) as asked:
+                summary = self.summary([room("a", "Office", kw=.8)], final=None, base=1.1)
+                self.assertEqual("full_load" in [row["id"] for row in summary["todos"]], possible)
+                asked.assert_called_once()
+
+    def test_a_joined_room_is_done_only_when_every_piece_is(self):
+        # Codex review: the joined row copied its first piece's state, hiding a second piece that still needs an area.
+        plan = {"rooms": [room("a", "Living A", kw=1.0), {**room("b", "Living B", None, state="needs_area", kw=None), "included": True}],
+                "joined_rooms": [{"id": "join-1", "name": "Living", "member_ids": ["a", "b"], "cooled": True, "final_kw": 1.0}]}
+        joined = next(row for row in service._display_rooms(plan) if row["room_id"] == "join-1")
+        self.assertEqual(joined["state"], "needs_area")
+        plan["rooms"][1] = room("b", "Living B", kw=0.5)
+        self.assertEqual(next(row for row in service._display_rooms(plan) if row["room_id"] == "join-1")["state"], "done")
+
     def test_answer_states_and_failures(self):
         building = self.summary([room("a", "Office", kw=.8)], final=None, base=1.1)
         self.assertEqual((building["answer"]["state"], building["answer"]["total_kw"],

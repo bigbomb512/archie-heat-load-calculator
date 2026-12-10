@@ -61,7 +61,7 @@ function answerCard(summary, projectId) {
   ].filter(Boolean);
   const completeness = summary.completeness || {};
   const note = sizing && !answer.ready_for_sizing ? answer.not_ready_reason : answer.note || completeness.text || "";
-  const counts = summary.todos?.length || 0;
+  const counts = listedTodos(summary).length;
   const recalc = (summary.todos || []).find((todo) => todo.kind === "update_load");
   const recalcAction = recalc?.actions?.find((action) => action.type === "recalculate");
   return `<div class="job-answer" data-answer-state="${escapeHtml(state)}">
@@ -132,8 +132,13 @@ function todoItem(todo, projectId, uses, index) {
   </li>`;
 }
 
+// The to-dos shown in the list: an update with a recalculate button is the card's own button instead.
+function listedTodos(summary) {
+  return (summary.todos || []).filter((todo) => todo.kind !== "update_load" || !(todo.actions || []).some((a) => a.type === "recalculate"));
+}
+
 function todoList(summary, projectId) {
-  const todos = (summary.todos || []).filter((todo) => todo.kind !== "update_load" || !(todo.actions || []).some((a) => a.type === "recalculate"));
+  const todos = listedTodos(summary);
   if (!todos.length) return "";
   const more = todos.length - SHOWN;
   return `<div class="job-todos" id="job-todo-list" data-todo-list hidden>

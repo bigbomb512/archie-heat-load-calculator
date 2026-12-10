@@ -130,6 +130,43 @@ class JobPlanServiceTests(unittest.TestCase):
         self.assertIsNone(rooms["shop"]["final_kw"])
 
 
+    def test_a_room_in_a_current_full_load_is_done_even_when_the_building_load_is_out_of_date(self):
+        # 10 Dec 2026, sample house copy: "Work out the full load" rebuilt the inputs (so the building load went out
+        # of date) and calculated only the full load; every room then read "isn't in the total yet" though the total
+        # included it.
+        candidates = [{"key": "shop", "label": "Shop", "include": True, "status": "calculated", "area_m2": 50},
+                      {"key": "bar", "label": "Bar", "include": True, "status": "calculated", "area_m2": 10}]
+        base = {"room_peaks": [{"room_id": "m1", "name": "Shop", "design_total_kw": 2.5}],
+                "phase1_coverage": {"rooms_included": ["Shop"]}}
+        final = {"room_peaks": [{"room_id": "m1", "name": "Shop", "design_total_kw": 9.1}]}
+        _, rooms = self.plan(candidates, base=base, final=final, stale=True, status={"results_ready": True})
+        self.assertEqual((rooms["shop"]["final_kw"], rooms["shop"]["state"]), (9.1, "done"))
+        self.assertEqual(rooms["bar"]["state"], "finding_surfaces")
+        _, rooms = self.plan(candidates, base=base, final=final, stale=True,
+                             status={"results_ready": True, "result_stale": True})
+        self.assertEqual(rooms["shop"]["state"], "finding_surfaces")
+
+    def test_a_full_load_figure_matched_only_by_a_repeated_name_doesnt_count_both_rooms(self):
+        # Codex review: two "Storage" rooms, one calculated; a name match must not mark the other one counted.
+        candidates = [{"key": "room-use:basement:storage", "label": "Storage", "level": "Basement", "include": True,
+                       "status": "calculated", "area_m2": 12},
+                      {"key": "room-use:first:storage", "label": "Storage", "level": "First", "include": True,
+                       "status": "calculated", "area_m2": 9}]
+        for source in ({}, {"source_room_id": "room:unassigned-level:storage"}):
+            with self.subTest(source=source):
+                final = {"room_peaks": [{"name": "Storage", "design_total_kw": 2.0, **source}]}
+                _, rooms = self.plan(candidates, base={}, final=final, stale=True, status={"results_ready": True})
+                self.assertEqual([rooms[key]["state"] for key in ("room-use:basement:storage", "room-use:first:storage")],
+                                 ["finding_surfaces", "finding_surfaces"])
+        spelled = [candidates[0], {**candidates[1], "label": "STORAGE"}]  # one lookup key for both spellings
+        _, rooms = self.plan(spelled, base={}, final={"room_peaks": [{"name": "Storage", "design_total_kw": 2.0}]},
+                             stale=True, status={"results_ready": True})
+        self.assertEqual(rooms["room-use:first:storage"]["state"], "finding_surfaces")
+        final = {"room_peaks": [{"name": "Storage", "design_total_kw": 2.0, "source_room_id": "room-use:first:storage"}]}
+        _, rooms = self.plan(candidates, base={}, final=final, stale=True, status={"results_ready": True})
+        self.assertEqual([rooms[key]["state"] for key in ("room-use:basement:storage", "room-use:first:storage")],
+                         ["finding_surfaces", "done"])
+
 class OpenInformationNeedsTests(unittest.TestCase):
     def test_counts_only_unanswered_undecided_needs_of_the_current_run(self):
         with tempfile.TemporaryDirectory() as tmp:
