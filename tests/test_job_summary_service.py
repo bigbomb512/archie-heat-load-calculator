@@ -133,6 +133,23 @@ class SummaryTests(unittest.TestCase):
         plan["rooms"][1] = room("b", "Living B", kw=0.5)
         self.assertEqual(next(row for row in service._display_rooms(plan) if row["room_id"] == "join-1")["state"], "done")
 
+    def test_the_job_page_saves_its_uncounted_count_for_the_jobs_list(self):
+        with tempfile.TemporaryDirectory() as folder:
+            Path(folder, "hourly_ai_preliminary_load_report.json").write_text("{}")
+            rooms = [room("bed", "Bedroom 1"), {**room("wir", "Wir", None, state="needs_area", kw=None), "included": True}]
+            with patch.object(service.calculation_service, "full_load_possible", return_value=False):
+                self.summary(rooms, review_dir=folder)
+            project = {"id": "job", "review_dir": folder}
+            self.assertEqual(service.saved_uncounted(project), 1)
+            first = Path(folder, service.VERDICT_FILE).stat().st_ino
+            with patch.object(service.calculation_service, "full_load_possible", return_value=False):
+                self.summary(rooms, review_dir=folder)  # the page polls again, nothing changed
+            self.assertEqual(Path(folder, service.VERDICT_FILE).stat().st_ino, first)
+            Path(folder, service.VERDICT_FILE).unlink()
+            self.summary(rooms, review_dir=folder, failure="get")  # the room list couldn't be read: nothing saved
+            self.assertIsNone(service.saved_uncounted(project))
+            self.assertFalse(Path(folder, service.VERDICT_FILE).exists())
+
     def test_answer_states_and_failures(self):
         building = self.summary([room("a", "Office", kw=.8)], final=None, base=1.1)
         self.assertEqual((building["answer"]["state"], building["answer"]["total_kw"],

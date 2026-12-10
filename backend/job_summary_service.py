@@ -1,8 +1,11 @@
 """Read-only answer card and ranked work list for a job."""
 
+import hashlib
 import json
 import math
+import os
 import re
+import uuid
 from pathlib import Path
 
 from ai.room_use_resolution import is_kitchen_only
@@ -58,6 +61,78 @@ def _readiness(state, windows, uncounted, dwelling=True):
     if state == "stale":
         return False, "Out of date: rooms changed after it was worked out."
     return True, ""
+
+
+# The job page's count of cooled rooms that aren't counted, saved for the Jobs list, which can't afford to work it out
+# for every job. Stamped with the job folder as it was: any change to it (a new calculation, a room marked cooled, a
+# typed area, a new trace) makes the count out of date, and the list then doesn't call the load ready.
+VERDICT_FILE = "job_summary_verdict.json"
+# Written without changing the job: by viewing it (caches), by the Jobs list itself, or as a save in progress.
+_NOT_THE_JOB = {VERDICT_FILE, "job_list_load.json"}
+
+
+def folder_stamp(project):
+    """[files, hash of every file's path, change time and size] of the job folder, leaving out what viewing a job writes; None if the folder
+    can't be read (then nothing is saved and the list doesn't call the load ready)."""
+    try:
+        return _stamp(Path(project["review_dir"]))
+    except (OSError, ValueError, TypeError):
+        return None
+
+
+def _stamp(folder):
+    entries, pending = [], [(str(folder), "")]
+    while pending:
+        directory, prefix = pending.pop()
+        with os.scandir(directory) as listing:
+            for entry in listing:
+                name = entry.name
+                if name.startswith("."):
+                    continue
+                if entry.is_dir(follow_symlinks=False):
+                    pending.append((entry.path, f"{prefix}{name}/"))
+                elif name not in _NOT_THE_JOB and not name.endswith((".cache", ".lock")):
+                    try:
+                        stat = entry.stat()
+                    except OSError:
+                        continue
+                    entries.append(f"{prefix}{name}\0{stat.st_mtime_ns}\0{stat.st_size}")
+    # Every file's own version, so any one edit shows, whatever the other files' dates (10 Dec 2026, Codex review).
+    return [len(entries), hashlib.sha256("\n".join(sorted(entries)).encode()).hexdigest()]
+
+
+def save_verdict(project, stamps, uncounted):
+    """Save the count against the folder stamp taken before it was worked out, and only if the folder still matches it,
+    so a slower, older request never replaces a newer count. Only in a job folder that has files."""
+    folder = Path(project["review_dir"])
+    if not stamps or not stamps[0] or not folder.is_dir():
+        return
+    if folder_stamp(project) != stamps:
+        return  # the job changed while this count was worked out: a newer request saves the right one
+    value = {"version": 1, "stamps": stamps, "uncounted": uncounted}
+    try:
+        if json.loads((folder / VERDICT_FILE).read_text(encoding="utf-8")) == value:
+            return  # the job page polls its summary: write only when the count or the reports changed
+    except (OSError, ValueError):
+        pass
+    stage = folder / f".{VERDICT_FILE}.{uuid.uuid4().hex}.stage"
+    try:
+        stage.write_text(json.dumps(value), encoding="utf-8")
+        os.replace(stage, folder / VERDICT_FILE)
+    except OSError:
+        stage.unlink(missing_ok=True)
+
+
+def saved_uncounted(project):
+    """The job page's count if the job folder hasn't changed since, else None (the list must then not say ready)."""
+    try:
+        saved = json.loads((Path(project["review_dir"]) / VERDICT_FILE).read_text(encoding="utf-8"))
+    except (OSError, ValueError, TypeError, KeyError):
+        return None
+    if not isinstance(saved, dict) or saved.get("version") != 1 or saved.get("stamps") != folder_stamp(project) or saved.get("stamps") is None:
+        return None
+    count = saved.get("uncounted")
+    return count if isinstance(count, int) and not isinstance(count, bool) and count >= 0 else None
 
 
 def _window_state(review_dir):
@@ -413,6 +488,7 @@ def _other_items(drawing, supervisor, result, rooms, status, overlaps=()):
 def get(web, project):
     """Gather each source independently; one failed source does not hide the rest."""
     failed = []
+    stamps = folder_stamp(project) if project.get("review_dir") else None
 
     def gather(name, call):
         try:
@@ -468,6 +544,8 @@ def get(web, project):
     uncounted = max(0, cooled - answer["rooms_counted"])
     dwelling, windows = _window_state(project["review_dir"]) if project.get("review_dir") else (False, None)
     answer["ready_for_sizing"], answer["not_ready_reason"] = _readiness(answer["state"], windows, uncounted, dwelling)
+    if stamps and not failed and answer["state"] not in {"none", "working"}:
+        save_verdict(project, stamps, uncounted)
     if answer["total_kw"] is None:
         level, text = "none", "No load has been calculated yet."
     elif counts["blocks"] or counts["changes_number"] or uncounted:
