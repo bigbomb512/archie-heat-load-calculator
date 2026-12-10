@@ -740,6 +740,7 @@ body.job-preview {
   margin-top: 6px;
 }
 .job-inline-edit input,
+.job-room-name input,
 .job-field select,
 .job-field input {
   min-height: 44px;
@@ -759,6 +760,26 @@ body.job-preview {
 .job-room-title {
   font-size: 36px !important;
   margin-bottom: 0 !important;
+}
+.job-room-name {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 12px 0;
+}
+.job-room-name label {
+  color: var(--ink-2);
+  font-size: 13px;
+}
+.job-room-name input {
+  flex: 1 1 160px;
+  min-width: 0;
+  max-width: 100%;
+}
+.job-room-name .job-note {
+  flex-basis: 100%;
+  margin: 0;
 }
 .job-room-use {
   color: var(--ink-2);

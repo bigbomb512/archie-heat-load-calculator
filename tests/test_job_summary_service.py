@@ -155,6 +155,13 @@ class SummaryTests(unittest.TestCase):
         self.assertEqual(len(split), 1)
         self.assertIn("11.4 m² together", split[0]["title"])
 
+    def test_split_pieces_are_checked_on_the_plan_never_joined_blind(self):
+        rooms = [room("a", "Ensuite", 2), room("b", "Ensuite (1)", 4), room("c", "Ensuite (2)", 5.4)]
+        split = [row for row in self.summary(rooms)["todos"] if row["kind"] == "split_room"][0]
+        self.assertEqual(split["title"], "Ensuite was read as 3 pieces (11.4 m² together)")
+        self.assertEqual([action["type"] for action in split["actions"]], ["link"])
+        self.assertEqual(split["actions"][0]["label"], "Check on the plan")
+
 
 
 NO_WINDOWS = "Windows haven't been read from the drawings yet."
