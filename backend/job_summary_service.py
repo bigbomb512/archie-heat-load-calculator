@@ -1,11 +1,13 @@
 """Read-only answer card and ranked work list for a job."""
 
+import json
 import math
 import re
+from pathlib import Path
 
 from ai.room_use_resolution import is_kitchen_only
 from backend import (calculation_service, contractor_report, drawing_tasks_service,
-                     job_plan_service, phase1_supervisor_service, result_status_service, reviewer_room_geometry_service)
+                     house_windows_service, job_plan_service, phase1_supervisor_service, result_status_service, reviewer_room_geometry_service)
 
 
 STEPS = ("drawings", "rooms", "operating", "results", "details")
@@ -37,6 +39,42 @@ def _join(names):
 
 def _plural(count, one, many):
     return f"{count} {one if count == 1 else many}"
+
+
+def _readiness(state, windows, uncounted, dwelling=True):
+    if state in {"none", "working"}:
+        return False, ""
+    if dwelling and windows is None:
+        return False, "Windows haven't been read from the drawings yet."
+    # Scans before coverage_status (v1) are unresolved only when they placed nothing.
+    status = windows.get("coverage_status") if dwelling else None
+    if dwelling and (status == "unresolved" or status is None and not windows.get("placed")):
+        return False, ("This figure leaves out every window. Glass is usually the largest summer load, "
+                       "so the real answer will be much higher.")
+    if state == "building_only":
+        return False, "People, lights and appliances aren't included yet."
+    if uncounted is not None and uncounted > 0:
+        return False, f"{_plural(uncounted, 'cooled room isn\'t', 'cooled rooms aren\'t')} counted yet."
+    if state == "stale":
+        return False, "Out of date: rooms changed after it was worked out."
+    return True, ""
+
+
+def _window_state(review_dir):
+    def read(name):
+        try:
+            data = json.loads((Path(review_dir) / name).read_text(encoding="utf-8"))
+        except (OSError, ValueError, TypeError):
+            return None
+        return data if isinstance(data, dict) else None
+
+    # The windows scan's own test, so a house is never judged a shop just because room use hasn't been saved yet.
+    # If its files can't be read, check the job as a house: a broken file may hold a load back, never call it ready.
+    try:
+        dwelling = house_windows_service.is_dwelling(review_dir)
+    except (OSError, ValueError, TypeError, AttributeError):
+        dwelling = True
+    return dwelling, read(house_windows_service.RESULT_FILE)
 
 
 def _plain_count(text):
@@ -418,6 +456,8 @@ def get(web, project):
     cooled = sum(row.get("kind") == "comfort" or row.get("included") for row in rooms)
     unchecked = counts["check"]
     uncounted = max(0, cooled - answer["rooms_counted"])
+    dwelling, windows = _window_state(project["review_dir"]) if project.get("review_dir") else (False, None)
+    answer["ready_for_sizing"], answer["not_ready_reason"] = _readiness(answer["state"], windows, uncounted, dwelling)
     if answer["total_kw"] is None:
         level, text = "none", "No load has been calculated yet."
     elif counts["blocks"] or counts["changes_number"] or uncounted:

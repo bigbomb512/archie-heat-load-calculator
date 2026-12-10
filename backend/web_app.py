@@ -3892,6 +3892,8 @@ def group_site_jobs(items):
 
 
 def project_list(identity=None):
+    from backend import job_summary_service
+
     projects = list(load_projects().values())
     # Isolated local walkthroughs can leave metadata in the project registry;
     # they belong only in the test workspace, not the user's project sidebar.
@@ -3934,6 +3936,18 @@ def project_list(identity=None):
                          "address": "", "found_site": "", "result_stale": False,
                          "display_name": str(project["name"]).removesuffix(".pdf")})
         item["cooling_load_kw"], item["cooling_load_kind"] = _saved_cooling_load(project)
+        try:
+            busy = calculation_service._JOB.status(project).get("status") in {"queued", "running", "stopping"}
+        except Exception:
+            busy = False
+        state = ("none" if item["cooling_load_kind"] == "none" or item["cooling_load_kw"] is None
+                 else "working" if busy
+                 else "building_only" if item["cooling_load_kind"] == "building_only"
+                 else "stale" if item.get("result_stale") else "current")
+        dwelling, windows = job_summary_service._window_state(project["review_dir"]) if project.get("review_dir") else (False, None)
+        # The job page also checks uncounted rooms; the list skips that expensive count.
+        item["cooling_load_ready"], item["cooling_load_not_ready_reason"] = job_summary_service._readiness(
+            state, windows, None, dwelling)
         result.append(item)
     return group_site_jobs(result)
 

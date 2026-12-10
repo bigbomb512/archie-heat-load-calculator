@@ -43,11 +43,14 @@ function hourText(hour) {
 function answerCard(summary, projectId) {
   const answer = summary.answer || {};
   const state = answer.state || "none";
-  const [badge, tone] = STATE_BADGE[state] || STATE_BADGE.none;
   const hasTotal = Number.isFinite(Number(answer.total_kw)) && state !== "none";
+  const sizing = typeof answer.ready_for_sizing === "boolean" && hasTotal && state !== "working";
+  const [badge, tone] = sizing
+    ? answer.ready_for_sizing ? ["Ready for sizing", "ok"] : ["Not ready for sizing", "warn"]
+    : STATE_BADGE[state] || STATE_BADGE.none;
   const when = [answer.month, hourText(answer.hour)].filter(Boolean).join(" ");
   const figure = hasTotal
-    ? `<strong class="job-answer-total" data-answer-total>${fmt(answer.total_kw)} kW</strong>`
+    ? `<strong class="job-answer-total${sizing && !answer.ready_for_sizing ? " hollow" : ""}" data-answer-total>${fmt(answer.total_kw)} kW</strong>`
     : `<strong class="job-answer-total none" data-answer-total>Not calculated</strong>`;
   const facts = [
     hasTotal && when ? `Peak ${escapeHtml(when)}` : "",
@@ -57,6 +60,7 @@ function answerCard(summary, projectId) {
       : "",
   ].filter(Boolean);
   const completeness = summary.completeness || {};
+  const note = sizing && !answer.ready_for_sizing ? answer.not_ready_reason : answer.note || completeness.text || "";
   const counts = summary.todos?.length || 0;
   const recalc = (summary.todos || []).find((todo) => todo.kind === "update_load");
   const recalcAction = recalc?.actions?.find((action) => action.type === "recalculate");
@@ -69,14 +73,14 @@ function answerCard(summary, projectId) {
     </div>
     <div class="job-answer-status">
       <p><span class="job-answer-badge ${tone}" data-answer-badge>${escapeHtml(badge)}</span>${
-        completeness.level === "partial"
+        !sizing && completeness.level === "partial"
           ? ` <span class="job-answer-badge warn" data-completeness>Partial</span>`
-          : completeness.level === "complete"
+          : !sizing && completeness.level === "complete"
             ? ` <span class="job-answer-badge ok" data-completeness>Complete</span>`
             : ""
       }</p>
-      <p class="job-answer-note" data-answer-note>${escapeHtml(answer.note || completeness.text || "")}</p>
-      ${answer.note && completeness.text ? `<p class="job-answer-note">${escapeHtml(completeness.text)}</p>` : ""}
+      <p class="job-answer-note" data-answer-note>${escapeHtml(note)}</p>
+      ${!sizing && answer.note && completeness.text ? `<p class="job-answer-note">${escapeHtml(completeness.text)}</p>` : ""}
     </div>
     <div class="job-answer-actions">
       ${recalcAction ? actionButton(recalcAction, recalc, "primary") : ""}
