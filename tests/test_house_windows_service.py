@@ -173,6 +173,28 @@ class HouseWindowsServiceTests(unittest.TestCase):
             self.assertTrue(post.call_args.kwargs["_defer_evidence_rebuild"])
             build.assert_called_once()
 
+    def test_version_is_v16(self):
+        self.assertTrue(house_windows_service.VERSION.startswith("house-windows-text-v16"))
+
+    def test_a_glazed_door_in_the_schedule_is_tagged_and_placed(self):
+        schedule = SCHEDULE + [word("Ground", 44, 237), word("Floor", 73, 237), word("D10", 130, 237),
+                               word("1640", 173, 237), word("2400", 214, 237), word("2400", 261, 237),
+                               word("Glass", 321, 237), word("Door", 346, 237), word("1", 429, 237)]
+        plan = PLAN + [word("D10", 450, 18), word("D11", 450, 300)]
+
+        def reader(number):
+            return (1000, 700, schedule if number == 20 else plan)
+        with tempfile.TemporaryDirectory() as folder:
+            writes = []
+            with patch.object(reviewer_room_geometry_service, "current_records", return_value=[TRACE]), \
+                 patch.object(reviewer_room_geometry_service, "post", side_effect=lambda _web, _project, body, **_kwargs: writes.append(body)), \
+                 patch.object(autonomous_tasks_service, "room_ceiling_height", return_value=2700):
+                result = house_windows_service.apply(None, {"id": "house"}, job(folder), read_page=reader)
+            new = sorted(row["mark"] for row in writes[0]["openings"] if row.get("declaration_source") == "drawing_text")
+            self.assertEqual(new, ["D10", "W4", "W6"])
+            # D11 is not a glazed door in the schedule, so it is not a window tag at all.
+            self.assertNotIn("D11", [row.get("mark") for row in result["unplaced"]])
+
     def test_windows_go_on_the_walls_their_tags_stand_against_and_those_walls_become_outside(self):
         with tempfile.TemporaryDirectory() as folder:
             root = job(folder)
