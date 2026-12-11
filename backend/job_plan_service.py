@@ -292,7 +292,8 @@ def _get(web, project):
                          "join_id": room.get("join_id"), "join_name": room.get("join_name"),
                          "page": page_number, "points": points, "label_point": _label_point(points),
                          "line_style": AREA_BASIS[basis][1], "area_basis": basis,
-                         "kind": room["kind"], "state": room["state"], "source": source})
+                         "kind": room["kind"], "state": room["state"], "source": source,
+                         "trace_id": trace.get("trace_id")})
 
     outlined = {row["room_id"] for row in outlines}
     # Names given on the quick-fix screen are shown in place of the drawing's label ("name" stays the label: it is the
