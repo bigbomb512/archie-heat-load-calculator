@@ -864,19 +864,19 @@ class AutonomousTaskTests(unittest.TestCase):
             self.assertEqual([(row["label"], row["level_name"]) for row in room_proposal.use_named_rooms(root)],
                              [("Master Bedroom", "First Floor")])
 
-    def test_a_space_is_not_renamed_to_a_printed_room_with_no_level_yet(self):
-        # Codex review, 10 Dec 2026: an unplaced "Bed 2" counted as known here, so the outline was refused for its
-        # level; registering a second Bed 2 on this floor left the unplaced one as an extra room. Keep the use name,
-        # as before the renaming.
+    def test_a_space_takes_a_printed_room_still_listed_with_no_level_and_registers_it_on_this_level(self):
+        # The sample house's full run (11 Dec 2026): when this step ran, BED 2 and BED 3 were still listed with no level
+        # (they get theirs later in the run), so a guard kept the use name and they came back as Bedroom 1 and 2 again.
+        # The listing with no level is replaced once the room has one, so no extra room is left (none in that run).
         from backend import room_proposal
         with TemporaryDirectory() as temporary:
             root = Path(temporary)
             saved, _record = self._apply_unnamed(root, [{"room": "Bedroom", "reason": "bed",
                                                  "points": [(0, 0), (300, 0), (300, 400), (0, 400)]}],
                                                  [("Bed 2", (100, 100))], known_rooms=[("Bed 2", "Unassigned level")])
-            self.assertEqual([row["label"] for row in saved["rows"]], ["Bedroom"])
-            self.assertEqual([(row["label"], row.get("named_on_plan")) for row in room_proposal.use_named_rooms(root)],
-                             [("Bedroom", None)])
+            self.assertEqual([row["label"] for row in saved["rows"]], ["Bed 2"])
+            self.assertEqual([(row["label"], row["level_name"], row.get("named_on_plan")) for row in room_proposal.use_named_rooms(root)],
+                             [("Bed 2", "First Floor", True)])
 
     def test_a_rerun_replaces_the_earlier_use_named_trace_too(self):
         # Codex review, 10 Dec 2026: an earlier "Bedroom" trace survived beside the renamed "Bed 2".
