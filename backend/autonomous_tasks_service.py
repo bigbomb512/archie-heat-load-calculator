@@ -4028,7 +4028,8 @@ def _apply_p0_outlines(web, project, root, record, validated, *, defer=False):
 
 def _apply_p0_unnamed_space(web, project, root, record, validated, *, defer=False):
     """Save the untinted spaces as rooms named by their use: snapped to the drawn lines, less any traced room they
-    overlap, and only when what is left is room-sized."""
+    overlap, and only when what is left is room-sized. Prefer a printed label inside the original outline so the
+    sample house's BED 2/BED 3 don't become extra use-named bedrooms (10 Dec 2026)."""
     from shapely.geometry import Polygon
     from shapely.ops import unary_union
     from backend import room_proposal
@@ -4037,6 +4038,11 @@ def _apply_p0_unnamed_space(web, project, root, record, validated, *, defer=Fals
     calibration = packet["calibration"]
     mm_per_px = float(calibration["mm_per_px"])
     context = _p0_context(root, page)
+    try:
+        labels = _p0_label_points(root, page, context)
+        page_names = _p0_page_room_text(root, page)
+    except (OSError, ValueError, KeyError, TypeError):
+        labels, page_names = [], []
     try:    # the drawn lines the outline snaps to, as for the open-plan outlines
         raster_mode = _p0_is_raster(root, page, context, calibration)
         wall_style_ids = [] if raster_mode else _page_wall_style_ids(root, page)[0]
@@ -4045,13 +4051,33 @@ def _apply_p0_unnamed_space(web, project, root, record, validated, *, defer=Fals
         _walls, _areas, segments = _p0_walls_areas(root, page, context, calibration, wall_style_ids, raster_mode)
     except (OSError, ValueError, KeyError, TypeError):
         segments = []
-    traced = [Polygon(row["points_image_px"]).buffer(0) for row in reviewer_room_geometry_service.current_records(
-                  reviewer_room_geometry_service._paths(project))
-              if row.get("page") == page and len(row.get("points_image_px") or []) >= 4]
+    traced_rows = [row for row in reviewer_room_geometry_service.current_records(reviewer_room_geometry_service._paths(project))
+                   if row.get("page") == page and len(row.get("points_image_px") or []) >= 4]
+    traced = [Polygon(row["points_image_px"]).buffer(0) for row in traced_rows]
     taken = unary_union(traced) if traced else None
+    # A printed room already traced, or already given to an earlier space in this reply, isn't taken again: its trace
+    # would be replaced by the leftover floor, or its floor counted twice (Codex review, 10 Dec 2026).
+    # A printed room the room list has with no level yet isn't taken either: a second one on this level would leave the
+    # unplaced one as an extra room (Codex review, 10 Dec 2026). The space keeps its use name, as before renaming.
+    from ai.page_inventory import level_key
+    here = level_key(_outline_plan_level(root, page))
+    listed = reviewer_room_geometry_service._rooms(reviewer_room_geometry_service._paths({"review_dir": str(root)}))
+    on_level = {str(room.get("label", "")).casefold() for room in listed
+                if not here or level_key(room.get("level_name")) == here}
+    unplaced = {str(room.get("label", "")).casefold() for room in listed
+                if level_key(room.get("level_name")) in {"", "unassigned"}} - on_level
+    # The use names the reply itself gives are claimed too: another space holding that printed name isn't renamed to it.
+    claimed = ({str(row.get("room_label", "")).casefold() for row in traced_rows}
+               | {str(row.get("room", "")).casefold() for row in validated} | unplaced)
     tenancy = _tenancy_polygon(root, page)
     polygons, dropped = [], []
+    reviews, use_named, printed, renamed_from = [], set(), set(), set()
     for row in validated:
+        room, name_review = room_outline.outline_printed_label(row["points"], row["room"], labels, page_names)
+        if room != row["room"] and room.casefold() in claimed:
+            room, name_review = row["room"], ""
+        if name_review:
+            reviews.append(name_review)
         polygon, report = room_outline.snap_polygon(row["points"], segments, 250 / mm_per_px) if segments else (Polygon(row["points"]), {"snapped_edges": 0, "edges": len(row["points"])})
         inside = room_outline.clip_to_tenancy(polygon, tenancy, mm_per_px, min_m2=0)
         polygon = unary_union(inside) if inside else Polygon()
@@ -4059,23 +4085,41 @@ def _apply_p0_unnamed_space(web, project, root, record, validated, *, defer=Fals
         pieces = [piece for piece in getattr(net, "geoms", [net]) if piece.geom_type == "Polygon" and not piece.is_empty
                   and room_outline.area_m2(piece, mm_per_px) >= room_outline.UNNAMED_SPACE_MIN_M2]
         if not pieces:
-            dropped.append({"room": row["room"], "reason": "Mostly inside rooms already traced, or smaller than a room."})
+            dropped.append({"room": room, "reason": "Mostly inside rooms already traced, or smaller than a room."})
             continue
-        note = (f"Named by its use: {row['reason']}; snapped {report['snapped_edges']}/{report['edges']} edges"
-                + ("; the AI's outline crossed itself and was split where it crossed" if row.get("repaired") else ""))
-        polygons.extend({"label": row["room"], "polygon": piece, "method": "ai_outline_snapped", "note": note}
+        if room == row["room"]:
+            use_named.add(room)
+        else:
+            claimed.add(room.casefold())
+            printed.add(room)
+        renamed_from.add(row["room"])
+        note = (f"{'Named by its use' if room == row['room'] else 'Matched to printed label'}: {row['reason']}; "
+                f"snapped {report['snapped_edges']}/{report['edges']} edges"
+                + ("; the AI's outline crossed itself and was split where it crossed" if row.get("repaired") else "")
+                + (f"; {name_review}" if name_review else ""))
+        polygons.extend({"label": room, "polygon": piece, "method": "ai_outline_snapped", "note": note}
                         for piece in pieces)
     names = sorted({row["label"] for row in polygons})
-    room_proposal.save_use_named_rooms(root, "P0_unnamed_space", page, _page_level(root, page), names, record["run_id"])
+    room_proposal.save_use_named_rooms(root, "P0_unnamed_space", page, _page_level(root, page), sorted(use_named), record["run_id"])
+    # A printed name the space was renamed to becomes a room on this plan's level if it isn't one there yet, as in the
+    # outline step. This step's own earlier entry is cleared first, so a retry doesn't take it for another source's.
+    room_proposal.save_use_named_rooms(root, "P0_unnamed_space_read", page, _page_level(root, page), [], record["run_id"],
+                                       named_on_plan=True)
+    known = {str(room.get("label", "")).casefold() for room in reviewer_room_geometry_service._rooms(
+                 reviewer_room_geometry_service._paths({"review_dir": str(root)}))
+             if not here or level_key(room.get("level_name")) == here}
+    room_proposal.save_use_named_rooms(root, "P0_unnamed_space_read", page, _page_level(root, page),
+                                       sorted(name for name in printed if name.casefold() not in known), record["run_id"],
+                                       named_on_plan=True)
     prepared = []
     if polygons:
         rows = _p0_trace_rows(root, record, polygons)
         trace_kwargs = {"defer": True} if defer else {}
         prepared = reviewer_room_geometry_service.persist_ai_determined_traces(web, project, rows,
-            record["run_id"], record["quality_label"], replace_pages=[page], replace_room_labels=[*names, *{row.get("room_label") for row in rows if row.get("room_label")}], **trace_kwargs)
-    record.update({"status": _status_for_accuracy("ai_determined", record["accuracy"]), "source": "ai_determined",
+            record["run_id"], record["quality_label"], replace_pages=[page], replace_room_labels=[*names, *sorted(renamed_from - set(names)), *{row.get("room_label") for row in rows if row.get("room_label")}], **trace_kwargs)
+    record.update({"status": "below_accuracy_bar" if reviews else _status_for_accuracy("ai_determined", record["accuracy"]), "source": "ai_determined",
                    "applied_value": {"rooms": _p0_result_rooms(prepared) if prepared else [], "dropped": dropped,
-                                     "label": record["quality_label"]},
+                                     "label": record["quality_label"], **({"needs_review": reviews} if reviews else {})},
                    "validation": {"spaces": validated}, "block_reason": ""})
     return record
 
