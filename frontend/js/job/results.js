@@ -844,6 +844,8 @@ export async function renderResults(projectId) {
   const reportData = {
     project: { name: status.name, address: status.address || status.found_site },
     total,
+    // final_kw is each room's load on the house's design day, not its own peak over every day.
+    kwLabel: "kW on the design day",
     rooms: resultRooms(plan).map(room => ({ name: room.display_name || room.name,
       area: room.area_m2, kw: room.final_kw, w_m2: room.final_w_m2 })),
     conditions: [["Weather location", day.location || status.weather_location || status.weather_ai_pick],

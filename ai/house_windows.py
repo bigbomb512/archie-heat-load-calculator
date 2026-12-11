@@ -442,7 +442,8 @@ def place_windows(tags, windows, rooms, mm_per_point, reach_mm=3000):
             continue
         if len(sizes) > 1:
             unplaced.append({"mark": tag["mark"], "page": tag["page"],
-                             "reason": "the schedule gives this mark more than one size; which one is here isn't printed"})
+                             "reason": "the schedule gives this mark more than one size; which one is here isn't printed",
+                             "tag_position": {"page": tag["page"], "x": tag["x"], "y": tag["y"]}})
             continue
         point = (tag["x"], tag["y"])
         located = [(0 if _inside_room(point, room["points"]) else 1,
@@ -492,7 +493,8 @@ def place_windows(tags, windows, rooms, mm_per_point, reach_mm=3000):
         available_m = edge_m - used[(room["trace_id"], edge)]
         if available_m <= 1e-8:
             unplaced.append({"mark": tag["mark"], "page": tag["page"],
-                             "reason": f"its wall ({edge_m:.2f} m) is already filled by other windows"})
+                             "reason": f"its wall ({edge_m:.2f} m) is already filled by other windows",
+                             "tag_position": {"page": tag["page"], "x": tag["x"], "y": tag["y"]}})
             continue
         width_m = min(scheduled_width_m, available_m)
         if tag.get("_far_mm"):

@@ -27,7 +27,7 @@ export function reportSheet(data, answer = {}) {
     </section>
     <h2>Room by room</h2>
     <table class="job-report-rooms" data-report-rooms><caption class="job-sr-only">Saved cooling load by room</caption>
-      <thead><tr><th scope="col">Room</th><th scope="col">Area m²</th><th scope="col">Peak kW</th><th scope="col">W/m²</th></tr></thead>
+      <thead><tr><th scope="col">Room</th><th scope="col">Area m²</th><th scope="col">${escapeHtml(data.kwLabel || "Peak kW")}</th><th scope="col">W/m²</th></tr></thead>
       <tbody>${(data.rooms || []).map(room => `<tr><th scope="row">${escapeHtml(room.name)}</th><td>${saved(room.area)}</td><td>${saved(room.kw, "Not calculated")}</td><td>${saved(room.w_m2)}</td></tr>`).join("") || '<tr><td colspan="4">No saved room loads.</td></tr>'}</tbody>
     </table>
     ${conditions.length ? `<section><h2>Design conditions</h2><dl class="job-report-conditions">${conditions.map(([label, value]) => `<dt>${escapeHtml(label)}</dt><dd>${escapeHtml(value)}</dd>`).join("")}</dl></section>` : ""}
@@ -36,13 +36,15 @@ export function reportSheet(data, answer = {}) {
   </article>`;
 }
 
-let summaryListener;
+let summaryListener, errorListener;
 export function bindReportSheet(data) {
   if (summaryListener) window.removeEventListener("archie:summary", summaryListener);
+  if (errorListener) window.removeEventListener("archie:summary-error", errorListener);
   let sheet = document.querySelector("[data-report-sheet]");
   summaryListener = event => {
     if (!sheet?.isConnected) {
       window.removeEventListener("archie:summary", summaryListener);
+      window.removeEventListener("archie:summary-error", errorListener);
       return;
     }
     const answer = event.detail?.answer || {};
@@ -53,4 +55,8 @@ export function bindReportSheet(data) {
     if (control) control.textContent = answer.ready_for_sizing === true ? "Export" : "Export a draft";
   };
   window.addEventListener("archie:summary", summaryListener);
+  // A summary that fails to load leaves readiness unknown: the sheet goes back to a draft.
+  errorListener = event => summaryListener?.({ detail: { answer: { ready_for_sizing: false,
+    not_ready_reason: `Readiness couldn't be checked: ${event.detail}` } } });
+  window.addEventListener("archie:summary-error", errorListener);
 }

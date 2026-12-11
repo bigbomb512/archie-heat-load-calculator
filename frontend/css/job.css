@@ -2644,4 +2644,5 @@ body.job-preview {
   .job-report-sheet footer { flex-direction: row; }
   .job-report-sheet tr { break-inside: avoid; }
   .job-report-sheet thead { display: table-header-group; }
+  .job-report-stamp { position: fixed; top: 148mm; }
 }

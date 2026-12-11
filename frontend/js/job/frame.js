@@ -40,7 +40,11 @@ export function updateFrameSummary(summary, projectId) {
   if (control) {
     control.disabled = !ready;
     control.title = ready ? "Open the Report stage" : answer.not_ready_reason || answer.note || "The report is available once the load is ready for sizing.";
-    control.onclick = ready ? () => { location.hash = `#/job/${encodeURIComponent(projectId)}/results`; } : null;
+    control.onclick = ready ? () => {
+      // On the Report stage the sheet is the export: print it (Save as PDF). Elsewhere, go to the Report stage.
+      if (document.querySelector("[data-report-sheet]")) window.print();
+      else location.hash = `#/job/${encodeURIComponent(projectId)}/results`;
+    } : null;
   }
   const problems = { read: false, review: false, report: false };
   // An amber dot: something to check there. Red: something there keeps a room out of the total or blocks the load.

@@ -60,5 +60,17 @@ class PlanWindowTests(unittest.TestCase):
         self.assertEqual(job_plan_service._plan_windows(None), [])
 
 
+class RejectedTagPositionTests(unittest.TestCase):
+    def test_a_window_refused_by_a_full_wall_keeps_its_tag_position_for_the_plan(self):
+        from ai import house_windows as hw
+        from tests.test_house_windows import PlacementTests as fixture
+        tags = [{"mark": "W2", "x": x, "y": 20, "page": 5, "level": "Ground Floor"} for x in (100, 300, 500, 150)]
+        result = hw.place_windows(tags, fixture.schedule, [fixture.room], 10)
+        refused = [row for row in result["unplaced"] if "already filled" in row["reason"]]
+        self.assertEqual(len(refused), 1)
+        self.assertEqual(refused[0]["tag_position"]["page"], 5)
+        self.assertEqual(refused[0]["tag_position"]["y"], 20)
+
+
 if __name__ == "__main__":
     unittest.main()

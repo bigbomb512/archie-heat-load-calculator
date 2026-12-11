@@ -64,9 +64,11 @@ function questions(summary, projectId, plan) {
   const hasUpdate = summary.todos?.some(todo => todo.kind === "update_load" && todo.actions?.some(action => action.type === "recalculate"));
   // The join panel above the questions asks the same "are these one room?" for split pieces: not asked twice.
   const joinsAsked = !filter || filter === "names" ? joinCandidates(plan).length > 0 : false;
-  const todos = listedTodos(summary).filter(todo => (!hasUpdate || todo.kind !== "room_not_counted") && !(joinsAsked && todo.kind === "split_room"));
+  // Only a room that is already worked out waits on the update; one that still needs an answer stays a question.
+  const waiting = todo => hasUpdate && todo.kind === "room_not_counted" && rooms.find(room => room.room_id === todo.room?.room_id)?.state === "done";
+  const todos = listedTodos(summary).filter(todo => !waiting(todo) && !(joinsAsked && todo.kind === "split_room"));
   const visible = filter ? todos.filter(todo => COVERAGE_KINDS[filter].includes(todo.kind)) : todos;
-  const folded = hasUpdate && (!filter || filter === "rooms") ? summary.todos.filter(todo => todo.kind === "room_not_counted").length : 0;
+  const folded = !filter || filter === "rooms" ? summary.todos.filter(waiting).length : 0;
   const mentioned = new Set((summary.todos || []).flatMap(todo => [todo.room?.room_id, ...(todo.actions || []).flatMap(action => action.room_ids || [])]).filter(Boolean));
   const peopleLink = filter === "people" ? `<p class="job-desk-tools">${plan.status?.phase1_complete ? `<a href="#/job/${encodeURIComponent(projectId)}/operating">Review people and equipment</a>` : "People and equipment are available once the building load is calculated."}</p>` : "";
   const done = rooms.filter(room => !notCooled(room) && room.state === "done" && !mentioned.has(room.room_id));
@@ -119,11 +121,26 @@ export async function renderDesk(project, projectId, roomId = "") {
       const main = desk.closest("main");
       const lifecycle = new AbortController();
       const repaintPlan = () => { left.innerHTML = drawing(); };
+      // Unsaved answers and areas, kept across summary refreshes and Questions/All rooms switches.
+      const kept = new Map(), keptAreas = new Map();
+      const keepDrafts = () => {
+        for (const draft of questionDrafts(pane)) kept.set(draft.id, draft);
+        pane.querySelectorAll(".job-area-need[data-room-id]").forEach(form => {
+          const input = form.elements.area;
+          if (input) keptAreas.set(form.dataset.roomId, { value: input.value, focused: input === document.activeElement });
+        });
+      };
+      const restoreAreas = () => pane.querySelectorAll(".job-area-need[data-room-id]").forEach(form => {
+        const saved = keptAreas.get(form.dataset.roomId), input = form.elements.area;
+        if (!saved || !input) return;
+        if (saved.value) input.value = saved.value;
+        if (saved.focused) input.focus({ preventScroll: true });
+      });
       const repaintPane = (preserveQuestions = false) => {
-        const drafts = preserveQuestions ? questionDrafts(pane) : [];
+        if (preserveQuestions) keepDrafts();
         const scrollTop = pane.scrollTop;
         pane.innerHTML = paneContent();
-        restoreQuestionDrafts(pane, drafts);
+        if (preserveQuestions) { restoreQuestionDrafts(pane, [...kept.values()]); restoreAreas(); }
         pane.scrollTop = preserveQuestions ? scrollTop : 0;
         if (summary) fillCounts(summary, projectId);
         bindJoins(projectId, () => window.dispatchEvent(new HashChangeEvent("hashchange")));
@@ -134,7 +151,11 @@ export async function renderDesk(project, projectId, roomId = "") {
       };
       left.addEventListener("click", event => {
         const floor = event.target.closest("[data-desk-floor]");
-        if (floor) { pageNumber = pages.find(page => String(page.page) === floor.dataset.deskFloor)?.page; repaintPlan(); }
+        if (floor) {
+          pageNumber = pages.find(page => String(page.page) === floor.dataset.deskFloor)?.page;
+          repaintPlan();
+          left.querySelector(`[data-desk-floor="${floor.dataset.deskFloor}"]`)?.focus();
+        }
         const outline = event.target.closest("[data-room-id]");
         if (outline) navigate(projectId, "rooms", outline.dataset.roomId);
       });
@@ -143,7 +164,7 @@ export async function renderDesk(project, projectId, roomId = "") {
       });
       pane.addEventListener("click", event => {
         const tab = event.target.closest("[data-desk-view]");
-        if (tab) { view = tab.dataset.deskView; repaintPane(); pane.querySelector(`[data-desk-view="${view}"]`)?.focus(); return; }
+        if (tab) { view = tab.dataset.deskView; repaintPane(true); pane.scrollTop = 0; pane.querySelector(`[data-desk-view="${view}"]`)?.focus(); return; }
         if (event.target.closest("[data-show-all]")) { event.preventDefault(); setSummaryFilter(projectId, ""); return; }
         const question = event.target.closest("[data-question-room]");
         if (question && !event.target.closest(".job-todo-actions, input, select, details")) {

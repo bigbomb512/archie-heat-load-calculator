@@ -368,6 +368,9 @@ export async function loadJobSummary(projectId, isCurrent = () => true) {
     if (todoSlot) todoSlot.innerHTML = "";
     host.hidden = false;
     host.innerHTML = `<p class="job-answer-note">The summary couldn't load: ${escapeHtml(error.message)}</p>`;
+    // Readiness isn't known, so nothing may still look ready from an earlier summary (Codex review, 12 Dec 2026).
+    lastShown = { projectId: "", html: "", todos: "", summary: null };
+    updateFrameSummary({ answer: { ready_for_sizing: false, not_ready_reason: `Readiness couldn't be checked: ${error.message}` }, todos: [] }, projectId);
     window.dispatchEvent(new CustomEvent("archie:summary-error", { detail: error.message }));
   }
 }
