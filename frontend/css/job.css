@@ -2294,6 +2294,7 @@ body.job-preview {
     "title  facts"
     "total  facts"
     "why    facts"
+    "warnings facts"
     "report report";
   column-gap: 0;
 }
@@ -2326,6 +2327,9 @@ body.job-preview {
   padding: 6px 24px 18px;
   margin: 0;
   max-width: 46ch;
+}
+.job-result-summary [data-self-check-warnings] {
+  grid-area: warnings;
 }
 .job-result-summary > div > p:not(.job-label-why):not(.job-range-line),
 .job-result-summary .job-range-line {
@@ -2360,7 +2364,7 @@ body.job-preview {
 @media (max-width: 760px) {
   .job-result-summary > div {
     grid-template-columns: 1fr;
-    grid-template-areas: "title" "total" "why" "report";
+    grid-template-areas: "title" "total" "why" "warnings" "report";
   }
   .job-result-summary > div > p:not(.job-label-why):not(.job-range-line),
   .job-result-summary .job-range-line {
@@ -2565,4 +2569,79 @@ body.job-preview {
   .job-save-bar { flex-wrap: wrap; padding: 12px 16px; gap: 8px; }
   .job-save-bar > div { max-width: 100%; }
   .job-preview .job-main.job-has-save-bar { padding-bottom: calc(var(--job-save-height, 160px) + 24px); }
+}
+
+/* Read: keep tested stage controls visible, with the main state first. */
+.job-read-status { padding: 0 0 24px; margin-bottom: 24px; border-bottom: 1px solid var(--line); }
+.job-read-stages { flex: 1 1 420px; }
+.job-progress-panel .job-read-status h1 { font-size: 21px; line-height: 1.4; margin: 0 0 16px; }
+.job-read-status [data-read-progress] { margin: 0; color: var(--ink-3); font-size: 15px; }
+.job-read-status .job-stopped { border: 0; border-left: 4px solid var(--desk-stop); background: var(--sheet); color: var(--ink); margin: 0; }
+
+/* Secondary Review screens use the same frame and ruled panels as the desk. */
+.job-preview .job-main:is([data-step="details"], [data-step="operating"], [data-step="fix"]) .job-panel,
+.job-preview .job-list-inner .job-panel {
+  border: 0; border-top: 1px solid var(--line); border-radius: 0; box-shadow: none; padding: 24px;
+}
+.job-back-desk { margin: 0; padding: 16px 0 0; font-size: 15px; }
+.job-back-desk a { color: var(--action); }
+.job-preview .job-main[data-step="details"] > .job-panel { max-width: 800px; width: 100%; }
+.job-preview .job-main[data-step="operating"] .job-operating-room { border-radius: 0; box-shadow: none; border-bottom: 1px solid var(--line); }
+.job-preview .job-main[data-step="fix"] #job-fix-form { min-width: 0; }
+.job-preview .job-main[data-step="fix"] .job-fix-actions { border-radius: 0; box-shadow: none; }
+
+/* Report: a white A4 sheet on the grey workspace, followed by the existing results. */
+.job-report-sheet {
+  position: relative; isolation: isolate; width: 210mm; min-height: 297mm; max-width: 100%;
+  margin: 24px auto 0; padding: 16mm 17mm 14mm; background: var(--sheet); color: var(--ink);
+  display: flex; flex-direction: column; font: 400 15px/1.5 "Manrope", Helvetica, sans-serif;
+  overflow-wrap: anywhere;
+}
+.job-report-heading { display: flex; align-items: baseline; justify-content: space-between; gap: 16px; padding-bottom: 20px; border-bottom: 2px solid var(--action); }
+.job-report-heading strong { font-size: 21px; }
+.job-report-heading span { font-size: 13px; color: var(--ink-3); }
+.job-report-sheet .job-report-title { font-size: 21px; line-height: 1.3; margin: 32px 0 8px; }
+.job-report-sheet h2 { font-size: 17px; line-height: 1.4; margin: 24px 0 12px; }
+.job-report-site { color: var(--ink-3); margin: 0 0 24px; }
+.job-report-reason { border-left: 4px solid var(--desk-stop); padding-left: 12px; margin: 0 0 16px; }
+.job-report-answer { display: grid; grid-template-columns: auto 1fr; align-items: center; gap: 24px; padding: 24px 0; border-block: 1px solid var(--line); }
+.job-report-answer > div { display: flex; flex-direction: column; gap: 8px; }
+.job-report-answer strong { font-size: 48px; line-height: 1.15; letter-spacing: -0.03em; }
+.job-report-answer p { margin: 0; }
+.job-report-rooms { width: 100%; border-collapse: collapse; font-size: 13px; }
+.job-report-rooms th, .job-report-rooms td { padding: 8px 8px 8px 0; border-bottom: 1px solid var(--line); vertical-align: top; text-align: right; }
+.job-report-rooms th:first-child { text-align: left; }
+.job-report-rooms thead th { font-weight: 600; color: var(--ink-3); }
+.job-report-rooms tbody th { font-weight: 400; }
+.job-report-conditions { display: grid; grid-template-columns: auto 1fr; gap: 8px 24px; margin: 0; font-size: 13px; }
+.job-report-conditions dt { color: var(--ink-3); }
+.job-report-conditions dd { margin: 0; }
+.job-report-drawings { list-style: none; padding: 0; margin: 0; font-size: 13px; }
+.job-report-sheet footer { margin-top: auto; padding-top: 24px; display: flex; justify-content: space-between; gap: 16px; border-top: 1px solid var(--line); font-size: 13px; color: var(--ink-3); }
+.job-report-sheet > section:last-of-type { margin-bottom: 32px; }
+.job-report-stamp { position: absolute; top: 155mm; left: 50%; width: max-content; max-width: 95%; transform: translate(-50%, -50%) rotate(-32deg); z-index: 1; pointer-events: none; border-block: 2px solid currentColor; padding: 12px; font-size: 32px; font-weight: 700; color: var(--desk-stop); opacity: .3; text-align: center; }
+.job-appendix-title { margin: 24px 0 0; padding: 24px 0 0; border-top: 1px solid var(--line); font-size: 21px; }
+@media (max-width: 760px) {
+  .job-report-sheet { padding: 24px 16px; }
+  .job-report-answer { grid-template-columns: 1fr; gap: 16px; }
+  .job-report-answer strong { font-size: 32px; }
+  .job-report-conditions { grid-template-columns: 1fr; gap: 4px; }
+  .job-report-conditions dd { margin-bottom: 8px; }
+  .job-report-sheet footer { flex-direction: column; }
+  .job-report-stamp { font-size: 21px; }
+  .job-preview .job-main:is([data-step="details"], [data-step="operating"], [data-step="fix"]) .job-panel { padding: 16px; }
+}
+@media print {
+  @page { size: A4; margin: 0; }
+  body.job-preview:has([data-report-sheet]) { background: white; }
+  body.job-preview:has([data-report-sheet]) > :not(#jobApp),
+  .job-preview:has([data-report-sheet]) #jobApp > :not(main),
+  .job-preview:has([data-report-sheet]) #jobApp > main > :not([data-report-sheet]) { display: none !important; }
+  .job-preview:has([data-report-sheet]) #jobApp, .job-preview:has([data-report-sheet]) #jobApp > main { display: block !important; margin: 0; padding: 0; max-width: none; min-height: 0; }
+  .job-preview .job-report-sheet { width: 210mm; min-height: 297mm; max-width: none; margin: 0; padding: 16mm 17mm 14mm; print-color-adjust: exact; -webkit-print-color-adjust: exact; }
+  .job-report-answer { grid-template-columns: auto 1fr; }
+  .job-report-conditions { grid-template-columns: auto 1fr; }
+  .job-report-sheet footer { flex-direction: row; }
+  .job-report-sheet tr { break-inside: avoid; }
+  .job-report-sheet thead { display: table-header-group; }
 }

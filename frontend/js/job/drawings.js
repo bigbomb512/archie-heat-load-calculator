@@ -482,6 +482,26 @@ function stagesMarkup(data, status, plan) {
         ${stage("Calculate each room’s building load", data.calculation, "calculation", status, plan, "/api/job-calculation")}`;
 }
 
+function readHeader(data, status, plan, projectId) {
+  const notice = stoppedMarkup(data, status, plan);
+  const running = anyWorking(data);
+  const done = !running && !notice && (status.phase1_complete ||
+    ["reading", "equipment", "rooms", "envelope", "supervisor", "calculation"].every(kind => stateOf(data[kind]) === "done"));
+  const title = running
+    ? "Archie is reading the drawings. About 10 to 20 minutes; you can close this page."
+    : notice ? "Stopped. Nothing is running."
+    : done ? "The drawings are read." : "Waiting to read the drawings.";
+  const current = [["preparation", data.newJob], ["pages", data.reading], ["equipment", data.equipment],
+    ["rooms", data.rooms], ["envelope", data.envelope], ["supervisor", data.supervisor], ["calculation", data.calculation]]
+    .find(([, value]) => working(value));
+  const step = current?.[0] === "preparation" ? current[1].step_label || "Reading the PDF."
+    : current && current[0] !== "pages" ? stageLine(current[1], current[0], status, plan) : "";
+  const progress = [stageLine(data.reading, "pages", status, plan), step].filter(Boolean).join(" · ");
+  return `<header class="job-read-status" data-read-status><h1>${title}</h1>
+    ${notice || (done ? `<a class="job-button" href="#/job/${encodeURIComponent(projectId)}/rooms">Go to Review</a>`
+      : `<p data-read-progress>${escapeHtml(progress)}</p>`)}</header>`;
+}
+
 function sentenceFor(data, status, plan) {
   if (data.refreshProblem) return "Unable to refresh status. Showing the last confirmed progress; checking again shortly.";
   const newJob = data.newJob;
@@ -620,6 +640,11 @@ function watchStages(projectId, data, status, plan) {
     }
     shape = stageShape(next);
     list.innerHTML = stagesMarkup(next, status, plan);
+    const header = document.querySelector("[data-read-status]");
+    if (header) {
+      header.outerHTML = readHeader(next, status, plan, projectId);
+      bindStageButtons(projectId, document.querySelector("[data-read-status]"));
+    }
     updateActivity(document.querySelector("[data-ai-activity]"), next, projectId);
     bindStageButtons(projectId, list);
     const sentence = document.querySelector(".job-status");
@@ -636,10 +661,11 @@ export async function renderDrawings(project, projectId) {
   ]);
   const status = plan.status || {};
   const data = withCalculationHints(projectId, stages, status);
-  const content = `<div class="job-columns">
-    <section class="job-panel job-progress-panel" aria-labelledby="doing-title">
+  const content = `<div class="job-read-page job-progress-panel">
+    ${readHeader(data, status, plan, projectId)}
+    <div class="job-columns">
+    <section class="job-panel job-read-stages" aria-labelledby="doing-title">
       <h2 id="doing-title">What the AI is doing</h2>
-      ${stoppedMarkup(data, status, plan)}
       <ol class="job-stage-list">
         ${stagesMarkup(data, status, plan)}
       </ol>
@@ -656,6 +682,7 @@ export async function renderDrawings(project, projectId) {
       ${lineLegend()}
       ${facts(status, plan)}
     </section>
+    </div>
   </div>`;
   return {
     content,

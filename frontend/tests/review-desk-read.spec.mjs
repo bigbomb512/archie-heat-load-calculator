@@ -1,0 +1,63 @@
+import { expect, test } from "@playwright/test";
+import { mockDesk, openDesk, plan, projectId, summary } from "./review-desk-fixtures.mjs";
+
+// Step-state shapes match job-text-cuts.spec.mjs and the live drawings specs.
+async function read(page, overrides = {}, done = false) {
+  await mockDesk(page, { currentPlan: { ...plan, status: { ...plan.status, stage: "drawings", phase1_complete: done } },
+    data: summary({ todos: [], counts: { total: 0, by_step: {} } }) });
+  const stages = {
+    "new-job": { state: "done", step_state: "done", drawings_ready: true, pages: 2 },
+    "page-reading": { status: "done", step_state: "done", pages_read: 2, page_count: 2 },
+    "page-extraction": { status: "done", step_state: "done", findings: [] },
+    "drawing-tasks": { status: "done", step_state: "done", answered: 3 },
+    "skill-workflow": { status: "done", step_state: "done", subskills: [] },
+    "phase1-supervisor": { status: "done", step_state: "done", exceptions: [] },
+    "job-calculation": { status: "done", step_state: "done" },
+    ...overrides,
+  };
+  const posts = [];
+  for (const [endpoint, value] of Object.entries(stages)) {
+    await page.route(`**/api/${endpoint}**`, route => {
+      if (route.request().method() === "POST") posts.push({ endpoint, body: route.request().postDataJSON() });
+      return route.fulfill({ json: value });
+    });
+  }
+  await openDesk(page, "drawings");
+  return posts;
+}
+
+test("running Read has a calm header and one saved progress line", async ({ page }) => {
+  await read(page, { "drawing-tasks": { status: "running", step_state: "active", current_task_label: "Trace Living", task_number: 1, tasks_in_round: 3, rounds: 1 } });
+  const header = page.locator("[data-read-status]");
+  await expect(header.getByRole("heading")).toHaveText("Archie is reading the drawings. About 10 to 20 minutes; you can close this page.");
+  await expect(header.locator("[data-read-progress]")).toHaveCount(1);
+  await expect(header.locator("[data-read-progress]")).toContainText("2 of 2 pages read");
+  await expect(header.locator("[data-read-progress]")).toContainText("Trace Living");
+  await expect(page.locator("[data-how-worked-out] > summary")).toHaveText("How this was worked out");
+  await expect(page.locator("[data-ai-activity]")).toBeHidden();
+});
+
+test("stopped Read puts the existing retry first in its main content and keeps its handler", async ({ page }) => {
+  const posts = await read(page, { "skill-workflow": { status: "failed", step_state: "failed", recovery: { action: "resume", label: "Try again" } } });
+  const header = page.locator("main [data-read-status]");
+  await expect(header.getByRole("heading")).toHaveText("Stopped. Nothing is running.");
+  await expect(header.locator("[data-stopped]")).toContainText("stopped part-way");
+  const retry = page.locator('[data-recover="/api/skill-workflow"]');
+  // Existing job-preview specs click the stage copy; keep both original controls.
+  await expect(retry).toHaveCount(2);
+  await expect(header.locator('[data-recover="/api/skill-workflow"]')).toBeVisible();
+  expect(await header.evaluate(element => Boolean(element.compareDocumentPosition(document.querySelector(".job-stage-list")) & Node.DOCUMENT_POSITION_FOLLOWING))).toBe(true);
+  const firstContentButton = page.locator(".job-progress-panel button").first();
+  await expect(firstContentButton).toHaveAttribute("data-recover", "/api/skill-workflow");
+  await header.locator('[data-recover="/api/skill-workflow"]').click();
+  await expect.poll(() => posts.length).toBe(1);
+  expect(posts[0]).toEqual({ endpoint: "skill-workflow", body: { project_id: projectId, action: "resume", scope: "phase1_envelope" } });
+});
+
+test("done Read links to Review", async ({ page }) => {
+  await read(page, {}, true);
+  const header = page.locator("[data-read-status]");
+  await expect(header.getByRole("heading")).toHaveText("The drawings are read.");
+  await expect(header.getByRole("link", { name: "Go to Review" })).toHaveAttribute("href", `#/job/${projectId}/rooms`);
+  await expect(page.locator("[data-stopped]")).toHaveCount(0);
+});

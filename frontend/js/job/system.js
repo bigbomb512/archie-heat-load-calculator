@@ -2,6 +2,7 @@
 // Reads GET /api/ac-design-input (backend/ac_design_input_service.py; contract in docs/ac-design-input.md).
 // Nothing here estimates a load: a value the calculation didn't save stays "Not calculated".
 import { getJson, escapeHtml, fmt } from "./api.js";
+import { reportSheet, bindReportSheet } from "./report.js";
 
 const query = (projectId) => `?project_id=${encodeURIComponent(projectId)}`;
 const STATE = {
@@ -78,6 +79,19 @@ export async function renderSystem(projectId) {
   const totals = input.totals || {};
   const stale = state !== "current";
   const open = Number(input.open_items?.count) || 0;
+  const c = input.design_conditions || {};
+  const reportData = {
+    project: input.project,
+    total: totals.peak_kw,
+    suggested: totals.suggested_system,
+    rooms: (input.rooms || []).filter(room => room.cooled).map(room => ({ name: room.name,
+      area: room.area_m2, kw: room.peak?.kw })),
+    conditions: [["Weather location", c.location],
+      ["Design day", when(totals)],
+      ["Outdoor dry bulb", c.outdoor_db_c != null ? temp(c.outdoor_db_c) : null],
+      ["Outdoor wet bulb", c.outdoor_wb_c != null ? temp(c.outdoor_wb_c) : null],
+      ["Indoor", c.indoor_db_c != null ? temp(c.indoor_db_c) : null], ["Source", c.source]],
+  };
   const content = `
     <section class="job-panel job-system-summary" data-system-state="${escapeHtml(state)}">
       <h1>What the design starts from</h1>
@@ -104,8 +118,9 @@ export async function renderSystem(projectId) {
       : open
         ? `The load is current, but ${open} ${open === 1 ? "item could change it" : "items could change it"}: check the house before relying on the design.`
         : "The load is ready for the system design.",
-    content,
+    content: `${reportSheet(reportData)}<h2 class="job-appendix-title">Appendix</h2>${content}`,
     bind() {
+      bindReportSheet(reportData);
       document.querySelector("[data-system-download]")?.addEventListener("click", () => download(input));
     },
   };
