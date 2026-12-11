@@ -1,10 +1,36 @@
 """Read-only plan and room data for the redesigned job workspace."""
 
+import json
 from pathlib import Path
 
 from shapely.geometry import Polygon
 
 from backend import ai_preliminary_service, job_service, reviewer_room_geometry_service
+
+
+def _read_windows(project):
+    try:
+        data = json.loads((Path(project["review_dir"]) / "house_windows.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError, TypeError, KeyError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _plan_windows(saved):
+    """The windows the review desk draws: placed ones on their wall edge, missing ones at their tag where known."""
+    rows = []
+    for row in (saved or {}).get("placed") or []:
+        tag = row.get("tag_position") or {}
+        rows.append({"mark": row.get("mark"), "page": tag.get("page", row.get("page")), "state": "placed",
+                     "trace_id": row.get("trace_id"), "edge_index": row.get("edge_index"),
+                     "tag": {"x": tag["x"], "y": tag["y"]} if "x" in tag and "y" in tag else None})
+    for row in [*((saved or {}).get("assigned_without_wall") or []), *((saved or {}).get("unplaced") or [])]:
+        if not row.get("mark") or row.get("skipped"):
+            continue
+        tag = row.get("tag_position") or {}
+        rows.append({"mark": row["mark"], "page": row.get("page"), "state": "missing", "trace_id": None,
+                     "edge_index": None, "tag": {"x": tag["x"], "y": tag["y"]} if "x" in tag and "y" in tag else None})
+    return rows
 
 
 def _number(value):
@@ -307,7 +333,7 @@ def _get(web, project):
     return {"project_id": project["id"], "status": status, "rooms": rooms,
             "joined_rooms": joined_rooms,
             "room_use_options": {key: row["label"] for key, row in load_taxonomy()["categories"].items()},
-            "outlines": outlines, "pages": pages,
+            "outlines": outlines, "pages": pages, "windows": _plan_windows(_read_windows(project)),
             "rooms_without_outline": [row for row in rooms if row["room_id"] not in outlined],
             "rooms_not_on_plan": _rooms_not_on_plan(project),
             "area_basis_labels": {key: {"label": label, "line_style": style}

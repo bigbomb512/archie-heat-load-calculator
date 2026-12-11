@@ -474,7 +474,8 @@ def place_windows(tags, windows, rooms, mm_per_point, reach_mm=3000):
                         best = (distance, room, edge)
         if best is None or best[0] > reach_mm:
             unplaced.append({"mark": tag["mark"], "page": tag["page"],
-                             "reason": f"no outside wall within {reach_mm} mm of the tag"})
+                             "reason": f"no outside wall within {reach_mm} mm of the tag",
+                             "tag_position": {"page": tag["page"], "x": tag["x"], "y": tag["y"]}})
             continue
         candidates.append((best[0], tag, rows[0], best[1], best[2]))
         tag["_far_mm"] = best[0] if best[0] > NEAR_WALL_MM else None
