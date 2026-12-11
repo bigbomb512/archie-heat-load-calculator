@@ -63,11 +63,13 @@ test("closing wall edges are supported and malformed window references draw noth
   assert.match(html, /data-window-mark="LAST"[\s\S]+x1="30" y1="230" x2="30" y2="130"/);
   assert.doesNotMatch(html, /data-window-mark="(?:BAD|ABSENT|NULL)"/);
 });
-test("room cards retain editable values and put their surface evidence in a disclosure", () => {
+test("room cards retain editable values and show their surface evidence and state", () => {
   const html = roomDetails(plan, plan.rooms[0], plan.status, Object.entries(plan.room_use_options), { desk: true });
   assert.match(html, /data-room-name-form/);
   assert.match(html, /data-room-use="bed"/);
-  assert.match(html, /<details class="job-room-evidence"><summary>How this was worked out<\/summary>/);
+  assert.match(html, /What the load is worked out from/);
+  assert.match(html, /data-room-state>Calculated</);
+  assert.doesNotMatch(html, /job-room-evidence/);
   assert.match(html, /data-edit-area/);
   assert.match(roomTable([plan.rooms[2]]), /Untraced room[\s\S]+unknown[\s\S]+unknown/);
 });
