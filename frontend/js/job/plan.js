@@ -2,8 +2,14 @@ import { escapeHtml, fmt } from "./api.js";
 
 const LOAD_COLORS = ["#E3EEF4", "#C9DDE9", "#A9C9DC", "#86B3CE", "#6F9FBF"];
 
-function pageBounds(page, outlines) {
+function pageBounds(page, outlines, windows = []) {
   const points = outlines.flatMap((outline) => outline.points || []);
+  // Schedule tags may stand outside the room extents; keep their missing marks in view.
+  for (const window of windows) {
+    if (window.page !== page.page || window.state !== "missing" || window.tag?.x == null || window.tag?.y == null) continue;
+    const x = Number(window.tag.x), y = Number(window.tag.y);
+    if (Number.isFinite(x) && Number.isFinite(y)) points.push([x - 24, y - 24], [x + 24, y + 12]);
+  }
   const xs = points.map((point) => Number(point[0]));
   const ys = points.map((point) => Number(point[1]));
   const imageWidth = Number(page.image_width_px);
@@ -102,7 +108,7 @@ function shownName(outline, heading) {
 
 // A room left out of the cooling (a garage, a bathroom, a room marked not cooled), so its outline isn't read as cooled.
 function notCooled(outline, room) {
-  return outline.kind === "not_cooled" || (outline.kind !== "refrigeration" && room?.included === false);
+  return outline.kind === "not_cooled" || (outline.kind !== "refrigeration" && (room?.included === false || room?.cooled === false || ["not_cooled", "left_out"].includes(room?.state)));
 }
 
 function roomDetail(room, shadeLoads) {
@@ -150,7 +156,7 @@ function centreOf(points) {
   return [(Math.min(...xs) + Math.max(...xs)) / 2, (Math.min(...ys) + Math.max(...ys)) / 2];
 }
 
-function renderPage(plan, page, options) {
+export function renderPage(plan, page, options = {}) {
   // Largest room first, so a room traced inside a bigger one (a kitchen inside a shop) is drawn on top of it.
   const outlines = (plan.outlines || [])
     .filter((outline) => outline.page === page.page && outline.points?.length >= 3)
@@ -159,7 +165,7 @@ function renderPage(plan, page, options) {
   const values = rooms
     .map((room) => Number(room.final_w_m2))
     .filter(Number.isFinite);
-  const bounds = options.bounds || pageBounds(page, outlines);
+  const bounds = options.bounds || pageBounds(page, outlines, options.windows);
   const traced = outlines.filter((outline) => outline.line_style !== "dotted");
   // Sizes are set against the widest floor shown, so labels and walls match from floor to floor.
   const scaleWidth = options.scaleWidth || bounds.width;
@@ -188,7 +194,7 @@ function renderPage(plan, page, options) {
       const group = outline.join_id ? joined.get(outline.join_id) : null;
       const piece = roomOf(outline);
       const room = group ? { ...piece, area_m2: group.area_m2, final_w_m2: group.final_w_m2 } : piece;
-      const name = group ? group.name : shownName(outline, heading);
+      const name = group ? group.name : shownName({ ...room, ...outline }, heading);
       const key = group ? group.id : outline.room_id;
       if (!seen.has(key)) {
         seen.add(key);
@@ -201,6 +207,7 @@ function renderPage(plan, page, options) {
         outline.kind === "refrigeration" ? "refrigeration" : "",
         notCooled(outline, room) ? "not-cooled" : "",
         outline.room_id === options.selectedRoom ? "selected" : "",
+        options.askRooms?.has(outline.room_id) ? "ask" : "",
         group ? "joined" : "",
         options.shadeLoads ? "load-shaded" : "",
       ]
@@ -225,9 +232,24 @@ function renderPage(plan, page, options) {
         }
         marker = outlineMarker(outline.label_point || centreOf(outline.points), row.number, scaleWidth);
       }
-      return `<g class="job-plan-room"><polygon class="${classes}" points="${points}"${fill ? ` fill="${fill}" style="fill:${fill}"` : ""} data-room-id="${escapeHtml(outline.room_id)}" role="img" aria-label="${escapeHtml(name)}${level}"/><title>${escapeHtml(name)}${level}${detail ? ` · ${escapeHtml(detail)}` : ""}</title>${size ? outlineLabel(outline.label_point, name, detail, size) : marker}</g>`;
+      return `<g class="job-plan-room"><polygon class="${classes}" points="${points}"${fill ? ` fill="${fill}" style="fill:${fill}"` : ""} data-room-id="${escapeHtml(outline.room_id)}" ${options.desk ? 'role="button" tabindex="0"' : 'role="img"'} aria-label="${escapeHtml(name)}${level}"/><title>${escapeHtml(name)}${level}${detail ? ` · ${escapeHtml(detail)}` : ""}</title>${size ? outlineLabel(outline.label_point, name, detail, size) : marker}</g>`;
     })
     .join("");
+  const windowMarks = (options.windows || []).filter(window => window.page === page.page).map(window => {
+    let start, end, label;
+    if (window.state === "placed") {
+      const outline = outlines.find(outline => outline.trace_id === window.trace_id);
+      const index = window.edge_index;
+      if (!outline || !Number.isInteger(index) || index < 0 || index >= outline.points.length) return "";
+      const a = outline.points[index], b = outline.points[(index + 1) % outline.points.length];
+      const along = fraction => [Number(a[0]) + (Number(b[0]) - Number(a[0])) * fraction, Number(a[1]) + (Number(b[1]) - Number(a[1])) * fraction];
+      start = along(1 / 3); end = along(2 / 3); label = along(1 / 2);
+    } else if (window.state === "missing" && window.tag && window.tag.x != null && window.tag.y != null && Number.isFinite(Number(window.tag.x)) && Number.isFinite(Number(window.tag.y))) {
+      label = [Number(window.tag.x), Number(window.tag.y)];
+      start = [label[0] - scaleWidth * 0.02, label[1]]; end = [label[0] + scaleWidth * 0.02, label[1]];
+    } else return "";
+    return `<g class="job-window ${window.state}" data-window-mark="${escapeHtml(window.mark)}" role="img" aria-label="${escapeHtml(window.mark)}: ${window.state === "placed" ? "on the wall" : "not on a wall"}"><line class="${window.state === "placed" ? "win-placed" : "win-missing"}" x1="${start[0]}" y1="${start[1]}" x2="${end[0]}" y2="${end[1]}"/><text class="job-window-label" x="${label[0]}" y="${label[1] - scaleWidth * 0.025}" text-anchor="middle" style="font-size:${scaleWidth * 0.026}px">${escapeHtml(window.mark)}</text></g>`;
+  }).join("");
   const count = seen.size;
   const summary = `${count} room${count === 1 ? "" : "s"}${total > 0 && !options.shadeLoads ? ` · ${fmt(total)} m²` : ""}`;
   const title = `<figcaption><span class="job-plan-level">${escapeHtml(heading || `Plan page ${page.page}`)}</span><span class="job-plan-summary">${escapeHtml(summary)}</span></figcaption>`;
@@ -235,7 +257,7 @@ function renderPage(plan, page, options) {
     ? `<p class="job-plan-small"><span>Numbered on the plan:</span> ${unlabelled.map((row) => `<span class="job-plan-chip" data-plan-key="${row.number}"><b class="job-plan-key-num" aria-hidden="true">${row.number}</b>${escapeHtml(row.name)}${row.detail ? ` <small>${escapeHtml(row.detail)}</small>` : ""}</span>`).join(" ")}</p>`
     : "";
   const accessibleName = outlines.map((outline) => shownName(outline, heading)).join(", ");
-  return `<figure class="job-plan-page">${title}<svg class="job-plan" viewBox="${bounds.x} ${bounds.y} ${bounds.width} ${bounds.height}"${options.widthShare && options.widthShare < 0.999 ? ` style="width:${(options.widthShare * 100).toFixed(1)}%"` : ""} role="img" aria-label="Plan page ${page.page}${page.title ? `: ${escapeHtml(page.title)}` : ""}${accessibleName ? `, rooms: ${escapeHtml(accessibleName)}` : ""}" xmlns="http://www.w3.org/2000/svg"><defs><pattern id="${patternId}" width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><line x1="0" y1="0" x2="0" y2="8" stroke="#9AAAB3" stroke-width="2"/></pattern></defs><g class="job-plan-walls">${walls}</g>${polygons}</svg>${small}</figure>`;
+  return `<figure class="job-plan-page">${title}<svg class="job-plan" viewBox="${bounds.x} ${bounds.y} ${bounds.width} ${bounds.height}"${options.widthShare && options.widthShare < 0.999 ? ` style="width:${(options.widthShare * 100).toFixed(1)}%"` : ""} role="${options.desk ? "group" : "img"}" aria-label="Plan page ${page.page}${page.title ? `: ${escapeHtml(page.title)}` : ""}${accessibleName ? `, rooms: ${escapeHtml(accessibleName)}` : ""}" xmlns="http://www.w3.org/2000/svg"><defs><pattern id="${patternId}" width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><line x1="0" y1="0" x2="0" y2="8" stroke="#9AAAB3" stroke-width="2"/></pattern></defs><g class="job-plan-walls">${walls}</g>${polygons}${windowMarks}</svg>${small}</figure>`;
 }
 
 export function planSvg(

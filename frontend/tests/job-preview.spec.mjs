@@ -313,9 +313,9 @@ test("preview renders the Drawings frame and current room outline", async ({
   await expect(
     page.getByRole("heading", { name: "Found so far" }),
   ).toBeVisible();
-  await expect(page.getByRole("link", { name: /Check the house/ })).toHaveAttribute(
+  await expect(page.getByRole("link", { name: "Review", exact: true })).toHaveAttribute(
     "href",
-    /#\/job\/job-1\/house/,
+    /#\/job\/job-1\/rooms/,
   );
   await expect(
     page.locator(".job-plan polygon[data-room-id=shop]"),
@@ -649,7 +649,7 @@ test("assumptions summary counts multiple items while the panel starts closed", 
   await expect(assumptions.locator("li")).toHaveCount(8);
 });
 
-test("room detail stays in view beside a long list on wide screens only", async ({ page }) => {
+test("the room card stays in view beside the plan on wide screens and goes below it on phones", async ({ page }) => {
   const rooms = Array.from({ length: 24 }, (_, index) => ({
     ...plan.rooms[0],
     room_id: `room-${index}`,
@@ -658,14 +658,15 @@ test("room detail stays in view beside a long list on wide screens only", async 
   await preview(page, { rooms });
   await page.setViewportSize({ width: 1280, height: 700 });
   await page.goto("/?preview=1#/job/job-1/rooms/room-0");
-  const detail = page.locator(".job-room-detail");
-  await expect(detail).toBeVisible();
-  await expect.poll(() => detail.evaluate((element) => getComputedStyle(element).position)).toBe("sticky");
-  const wide = await detail.evaluate((element) => ({ height: element.getBoundingClientRect().height, overflow: getComputedStyle(element).overflowY }));
-  expect(wide.height).toBeLessThanOrEqual(652);
+  // Review desk (12 Dec 2026): the card sits in the desk's right pane, which scrolls on its own within the window.
+  await expect(page.locator(".job-room-detail")).toBeVisible();
+  const pane = page.locator("[data-desk-pane]");
+  const wide = await pane.evaluate((element) => ({ bottom: element.getBoundingClientRect().bottom, overflow: getComputedStyle(element).overflowY }));
+  expect(wide.bottom).toBeLessThanOrEqual(700);
   expect(wide.overflow).toBe("auto");
   await page.setViewportSize({ width: 390, height: 844 });
-  await expect.poll(() => detail.evaluate((element) => getComputedStyle(element).position)).toBe("static");
+  const below = async () => (await pane.boundingBox()).y >= (await page.locator("[data-desk-plan]").boundingBox()).y + 1;
+  await expect.poll(below).toBe(true);
 });
 
 test("each floor keeps cooled rooms visible and collapses clickable non-cooled rooms", async ({ page }) => {
@@ -679,12 +680,14 @@ test("each floor keeps cooled rooms visible and collapses clickable non-cooled r
     room("office", "Office", "First", "done"),
     room("coolroom", "Coolroom", "First", "sized_separately"),
   ] });
-  await page.goto("/?preview=1#/job/job-1/rooms/bed");
-  const floors = page.locator(".job-floor-rooms");
+  // Review desk (12 Dec 2026): every floor's rooms are listed under All rooms, a floor to a section.
+  await page.goto("/?preview=1#/job/job-1/rooms");
+  await page.getByRole("tab", { name: "All rooms" }).click();
+  const floors = page.locator(".job-desk-floor");
   await expect(floors).toHaveCount(2);
-  await expect(floors.nth(0).getByRole("heading", { name: "Rooms on this floor" })).toBeVisible();
+  await expect(floors.nth(0).getByRole("heading", { name: "Ground", exact: true })).toBeVisible();
   await expect(floors.nth(0).getByRole("button", { name: "Bedroom" })).toBeVisible();
-  await expect(floors.nth(1).getByRole("button", { name: "Office" })).toBeHidden();
+  await expect(floors.nth(1).getByRole("button", { name: "Office" })).toBeVisible();
   const groundClosed = floors.nth(0).locator(".job-not-cooled");
   await expect(groundClosed.locator("summary")).toHaveText("2 rooms not cooled on this floor");
   await expect(groundClosed).not.toHaveAttribute("open");
@@ -694,15 +697,14 @@ test("each floor keeps cooled rooms visible and collapses clickable non-cooled r
   await expect(groundClosed.getByRole("button", { name: "Wardrobe" })).toBeVisible();
   await groundClosed.getByRole("button", { name: "Wardrobe" }).click();
   await expect(page.locator(".job-room-detail h2")).toHaveText("Wardrobe");
-  await page.getByLabel("Floor", { exact: true }).selectOption("First");
-  await expect(page).toHaveURL(/#\/job\/job-1\/rooms\/office$/);
-  await expect(page.locator(".job-floor-rooms:not([hidden])").getByRole("button", { name: "Office" })).toBeVisible();
-  const firstClosed = page.locator(".job-floor-rooms:not([hidden]) .job-not-cooled");
+  await page.goto("/?preview=1#/job/job-1/rooms");
+  await page.getByRole("tab", { name: "All rooms" }).click();
+  const firstClosed = page.locator(".job-desk-floor").nth(1).locator(".job-not-cooled");
   await expect(firstClosed.locator("summary")).toHaveText("1 room not cooled on this floor");
   await expect(firstClosed).not.toHaveAttribute("open");
 });
 
-test("Rooms shows one floor's plan and table at a time and opens the routed room's floor", async ({ page }) => {
+test("Rooms shows one floor's plan at a time and opens the routed room's floor", async ({ page }) => {
   const levels = ["Ground", "First", "Second"];
   const rooms = levels.map((level, index) => ({ ...plan.rooms[0], room_id: `room-${index}`,
     name: `${level} room`, level, source_pages: [index + 1] }));
@@ -711,19 +713,18 @@ test("Rooms shows one floor's plan and table at a time and opens the routed room
   const outlines = levels.map((level, index) => ({ ...plan.outlines[0], room_id: `room-${index}`,
     name: `${level} room`, level, page: index + 1 }));
   await preview(page, { rooms, pages, outlines });
+  // Review desk (12 Dec 2026): floor tabs above the plan replace the floor list; the card shows the routed room.
   await page.goto("/?preview=1#/job/job-1/rooms/room-2");
-  const floor = page.getByLabel("Floor", { exact: true });
-  await expect(floor).toHaveValue("Second");
-  await expect(page.locator(".job-floor-rooms:not([hidden]) .job-plan-page")).toHaveCount(1);
-  await expect(page.locator(".job-floor-rooms:not([hidden]) .job-plan-page")).toContainText("Second");
-  await expect(page.locator(".job-floor-rooms:not([hidden]) .job-room-select")).toHaveText("Second room");
-  await expect(page.locator(".job-floor-rooms[hidden]")).toHaveCount(2);
-  // A native <select>: its keyboard behaviour is the platform's (arrow keys open the list on macOS), so choose directly.
-  await floor.selectOption("Ground");
-  await expect(page).toHaveURL(/#\/job\/job-1\/rooms\/room-0$/);
-  await expect(page.getByLabel("Floor", { exact: true })).toHaveValue("Ground");
-  await expect(page.locator(".job-floor-rooms:not([hidden]) .job-plan-page")).toContainText("Ground");
-  await expect(page.locator(".job-floor-rooms:not([hidden]) .job-room-select")).toHaveText("Ground room");
+  await expect(page.getByRole("tablist", { name: "Floor" }).getByRole("tab")).toHaveText(["Ground", "First", "Second"]);
+  await expect(page.getByRole("tab", { name: "Second" })).toHaveAttribute("aria-selected", "true");
+  const plans = page.locator("[data-desk-plan] .job-plan-page");
+  await expect(plans).toHaveCount(1);
+  await expect(plans).toContainText("Second");
+  await expect(page.locator(".job-room-detail h2")).toHaveText("Second room");
+  await page.getByRole("tab", { name: "Ground" }).click();
+  await expect(page.getByRole("tab", { name: "Ground" })).toHaveAttribute("aria-selected", "true");
+  await expect(plans).toHaveCount(1);
+  await expect(plans).toContainText("Ground");
 });
 
 test("a failed envelope step is named with its reason, and Try again resumes it", async ({ page }) => {
@@ -941,7 +942,8 @@ test("Rooms shows per-room Phase 1 evidence without asking anyone to draw", asyn
   ).toBeVisible();
   await expect(page.getByText("Working out walls and roof")).toBeVisible();
   await expect(page.getByText(/draw a room|trace a room/i)).toHaveCount(0);
-  await expect(page.locator(".job-room-table tr.selected")).toBeVisible();
+  // The room table beside the card is gone (review desk, 12 Dec 2026): the room is selected on the plan instead.
+  await expect(page.locator('.job-plan polygon.selected[data-room-id="shop"]')).toBeVisible();
 });
 
 test("Correct area saves through the existing override and recalculates Phase 1", async ({
@@ -1368,21 +1370,15 @@ test("stale Results remain visible and offer a final-load update", async ({
   ).toBeVisible();
 });
 
-test("locked Results are not keyboard links and the preview fits 375 pixels", async ({
+test("Export waits for readiness and the preview fits 375 pixels", async ({
   page,
 }) => {
   await preview(page);
   await page.setViewportSize({ width: 375, height: 812 });
   await page.goto("/?preview=1#/job/job-1/drawings");
-  await expect(
-    page.locator(".job-step.locked").filter({ hasText: "Load and report" }),
-  ).toHaveCount(1);
-  await expect(
-    page.locator(".job-step.locked").filter({ hasText: "Load and report" }),
-  ).not.toHaveAttribute("href", /.*/);
-  await expect(
-    page.locator(".job-step.locked").filter({ hasText: "Design the system" }),
-  ).not.toHaveAttribute("href", /.*/);
+  await expect(page.locator(".job-step")).toHaveCount(3);
+  await expect(page.getByRole("link", { name: "Report", exact: true })).toHaveAttribute("href", "#/job/job-1/results");
+  await expect(page.locator("[data-job-export]")).toBeDisabled();
   await expect
     .poll(() => page.evaluate(() => document.documentElement.scrollWidth))
     .toBe(375);
@@ -1515,6 +1511,7 @@ test("real plan fixture draws only clear outlines, hatches refrigeration, and li
     page.locator(".job-plan defs pattern[id^='refrigeration-']"),
   ).toHaveCount(1);
   await page.goto(`/?preview=1#/job/${needsAreaFixture.status.id}/rooms`);
+  await page.getByRole("tab", { name: "All rooms" }).click(); // review desk: the room table is under All rooms
   const barRow = page.locator(".job-room-table tr").filter({ hasText: "Bar" });
   await expect(barRow).toContainText("No outline");
   await expect(barRow).toContainText("Type the area");
@@ -1591,6 +1588,7 @@ test("every documented room state is distinct and Needs you contains only action
   );
   await realContractPreview(page, fixture);
   await page.goto(`/?preview=1#/job/${fixture.status.id}/rooms`);
+  await page.getByRole("tab", { name: "All rooms" }).click(); // review desk: the room table is under All rooms
   const states = [
     ["Kitchen", "Calculated"],
     ["Surface room", "Working out walls and roof"],

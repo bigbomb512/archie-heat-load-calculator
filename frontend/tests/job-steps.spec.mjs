@@ -1,7 +1,6 @@
 import { expect, test } from "@playwright/test";
 
-// The four steps: Read the drawings → Check the house (Rooms / People and equipment / Fix rooms and windows tabs)
-// → Load and report → Design the system (js/job/frame.js, js/job/system.js).
+// Read → Review → Report; old screen URLs still open in their matching stage.
 const projectId = "steps-job";
 const status = { id: projectId, name: "Steps job", stage: "results", drawings_confirmed: true, phase1_complete: true,
                  phase2_complete: true, results_ready: true, result_stale: false, needs_you: {} };
@@ -38,37 +37,37 @@ async function mock(page, { input = designInput(), jobStatus = status } = {}) {
   await page.route("**/api/quick-fix?**", (route) => route.fulfill({ json: { rooms: [], uses: {}, blinds: [], shade_kinds: [], glass_presets: [], every_window: {}, status: jobStatus } }));
 }
 
-test("the step bar reads in four plain steps", async ({ page }) => {
+test("the step bar reads in three plain stages", async ({ page }) => {
   await mock(page);
   await page.goto(`/?preview=1#/job/${projectId}/rooms`);
   const steps = page.locator(".job-steps .job-step");
-  await expect(steps).toHaveCount(4);
-  await expect(steps.nth(0)).toContainText("Read the drawings");
-  await expect(steps.nth(1)).toContainText("Check the house");
-  await expect(steps.nth(2)).toContainText("Load and report");
-  await expect(steps.nth(3)).toContainText("Design the system");
+  await expect(steps).toHaveCount(3);
+  await expect(steps.nth(0)).toContainText("Read");
+  await expect(steps.nth(1)).toContainText("Review");
+  await expect(steps.nth(2)).toContainText("Report");
   await expect(steps.nth(1)).toHaveAttribute("aria-current", "step");
   await expect(page.locator(".job-steps")).not.toContainText(/Phase [12]/);
 });
 
-test("Check the house holds the rooms, people-and-equipment and windows tabs; old links open the matching tab", async ({ page }) => {
+test("old house and fix links open under Review without sub-tabs", async ({ page }) => {
   await mock(page);
   await page.goto(`/?preview=1#/job/${projectId}/house`);
-  const tabs = page.locator(".job-subtabs .job-subtab");
-  await expect(tabs).toHaveText(["Rooms", "People and equipment", "Fix rooms and windows"]);
-  await expect(page.locator('.job-subtab[aria-current="page"]')).toHaveText("Rooms");
-  await expect(tabs.nth(1)).toHaveAttribute("href", `#/job/${projectId}/operating`);
+  await expect(page.locator(".job-subtabs")).toHaveCount(0);
+  await expect(page.locator('[data-review-desk]')).toBeVisible();
+  await expect(page.locator('.job-step[aria-current="step"]')).toContainText("Review");
   await page.goto(`/?preview=1#/job/${projectId}/fix`);
-  await expect(page.locator('.job-subtab[aria-current="page"]')).toHaveText("Fix rooms and windows");
-  await expect(page.locator('.job-step[aria-current="step"]')).toContainText("Check the house");
+  await expect(page.locator(".job-subtabs")).toHaveCount(0);
+  await expect(page.locator("#fix-title")).toHaveText("Fix rooms and windows");
+  await expect(page.locator('.job-step[aria-current="step"]')).toContainText("Review");
 });
 
 test("people and equipment wait for the building load", async ({ page }) => {
   await mock(page, { jobStatus: { ...status, phase1_complete: false, phase2_complete: false, results_ready: false, stage: "rooms" } });
-  await page.goto(`/?preview=1#/job/${projectId}/rooms`);
-  await expect(page.locator(".job-subtab.locked")).toHaveText("People and equipment");
-  await expect(page.locator(".job-subtab.locked")).not.toHaveAttribute("href", /.*/);
-  await expect(page.locator(".job-step.locked").filter({ hasText: "Design the system" })).toHaveCount(1);
+  await page.goto(`/?preview=1#/job/${projectId}/operating`);
+  await expect(page).toHaveURL(new RegExp(`#/job/${projectId}/rooms$`));
+  await expect(page.locator(".job-subtabs")).toHaveCount(0);
+  await expect(page.locator('.job-step[aria-current="step"]')).toContainText("Review");
+  await expect(page.locator("[data-job-export]")).toBeDisabled();
 });
 
 test("Design the system shows the load it starts from, room by room, and downloads it", async ({ page }) => {

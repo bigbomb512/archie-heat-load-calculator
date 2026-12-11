@@ -46,7 +46,7 @@ const summary = (overrides = {}) => ({
   ...overrides,
 });
 
-async function open(page, data = summary(), step = "rooms") {
+async function open(page, data = summary(), step = "results") {
   const posts = [];
   await page.route("**/api/projects", (route) => route.fulfill({ json: [{ id: projectId, name: "Summary job", phase1_complete: true, phase2_complete: true, results_ready: true }] }));
   await page.route("**/api/job-plan?**", (route) => route.fulfill({ json: plan }));
@@ -75,12 +75,10 @@ test("the answer card shows the saved total, where it peaks, the suggestion and 
   await expect(card.locator("[data-answer-badge]")).toHaveText("Current");
   await expect(card.locator("[data-completeness]")).toHaveText("Partial");
   await expect(card).toContainText("5 cooled rooms aren't counted yet (2 need an area, 3 have walls still being worked out)");
-  // The step bar shows how many items each step holds.
-  // "Check the house" holds the rooms and people-and-equipment items; each tab shows its own.
-  await expect(page.locator('[data-step-todo="house"]')).toHaveText("4");
-  await expect(page.locator('[data-step-todo="drawings"]')).toHaveText("1");
-  await expect(page.locator('[data-step-todo="tab-rooms"]')).toHaveText("3");
-  await expect(page.locator('[data-step-todo="tab-operating"]')).toHaveText("1");
+  // The three-stage bar marks problems; Review no longer has sub-tabs.
+  await expect(page.locator('[data-stage="review"].job-step')).toHaveClass(/problem/);
+  await expect(page.locator('[data-stage="read"].job-step')).toHaveClass(/problem/);
+  await expect(page.locator(".job-subtabs")).toHaveCount(0);
 });
 
 test("the card is on every step", async ({ page }) => {

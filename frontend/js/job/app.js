@@ -1,7 +1,7 @@
 import { getJson, route, navigate, escapeHtml } from "./api.js";
 import { renderFrame } from "./frame.js";
 import { renderDrawings } from "./drawings.js";
-import { renderRooms } from "./rooms.js";
+import { renderDesk } from "./desk.js";
 import { renderOperating } from "./operating.js";
 import { renderResults } from "./results.js";
 import { renderJobs, renderNewJob } from "./jobs.js";
@@ -71,7 +71,7 @@ async function render() {
       name: "Job",
     };
     let step = routeState.step || "drawings";
-    // "Check the house" opens on its Rooms tab.
+    // Old review routes keep their screens in the three-stage frame.
     if (step === "house") step = "rooms";
     if (step === "system" && !project.results_ready) {
       navigate(projectId, project.phase2_complete ? "results" : "rooms");
@@ -89,12 +89,12 @@ async function render() {
       // Drawn at once from what the jobs list knows; the screen replaces it when ready.
       const known = lastStatus.get(projectId) || { name: project.display_name || project.name, phase1_complete: project.phase1_complete,
         phase2_complete: project.phase2_complete, results_ready: project.results_ready, stage: project.stage };
-      root.innerHTML = renderFrame({ project, projectId, step: step === "details" ? "drawings" : step, status: known,
+      root.innerHTML = renderFrame({ project, projectId, step, status: known,
         content: LOADING, statusLine: "Loading this step…" }).replace('id="main"', 'id="main" data-loading="screen"');
     }
     const screen =
       step === "rooms"
-        ? await renderRooms(project, projectId, routeState.roomId)
+        ? await renderDesk(project, projectId, routeState.roomId)
         : step === "operating"
           ? await renderOperating(projectId)
           : step === "results"
@@ -106,7 +106,6 @@ async function render() {
                 : step === "system"
                   ? await renderSystem(projectId)
                   : await renderDrawings(project, projectId);
-    if (step === "details") step = "drawings";
     if (current !== generation) return;
     if (screen.status) lastStatus.set(projectId, screen.status);
     root.innerHTML = renderFrame({

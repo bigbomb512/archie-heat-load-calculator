@@ -76,22 +76,28 @@ function groupSurfaces(surfaces) {
         area: 0,
         weightedU: 0,
         kw: 0,
+        missingArea: false, missingU: false, missingLoad: false,
         surfaces: [],
       });
     }
     const group = groups.get(key);
-    const area = Number(surface.area_m2) || 0;
+    const area = surface.area_m2 == null ? NaN : Number(surface.area_m2);
+    const u = surface.u_value_w_m2k == null ? NaN : Number(surface.u_value_w_m2k);
+    const kw = surface.total_kw == null ? NaN : Number(surface.total_kw);
     group.count += 1;
-    group.area += area;
-    if (Number.isFinite(Number(surface.u_value_w_m2k))) {
-      group.weightedU += area * Number(surface.u_value_w_m2k);
-    }
-    group.kw += Number(surface.total_kw) || 0;
+    if (Number.isFinite(area)) group.area += area;
+    else group.missingArea = true;
+    if (Number.isFinite(area) && Number.isFinite(u)) group.weightedU += area * u;
+    else group.missingU = true;
+    if (Number.isFinite(kw)) group.kw += kw;
+    else group.missingLoad = true;
     group.surfaces.push(surface);
   }
   return [...groups.values()].map((group) => ({
     ...group,
-    u: group.area ? group.weightedU / group.area : null,
+    area: group.missingArea ? null : group.area,
+    kw: group.missingLoad ? null : group.kw,
+    u: !group.missingU && !group.missingArea && group.area ? group.weightedU / group.area : null,
   }));
 }
 
@@ -130,8 +136,8 @@ function roomRows(rooms, selected) {
   return rooms
     .map((room) => {
       const selectedClass = room.room_id === selected.room_id ? "selected" : "";
-      const area = room.area_m2 == null ? "—" : `${fmt(room.area_m2)} m²`;
-      const load = room.phase1_kw == null ? "—" : `${fmt(room.phase1_kw)} kW`;
+      const area = room.area_m2 == null ? "unknown" : `${fmt(room.area_m2)} m²`;
+      const load = room.phase1_kw == null ? "unknown" : `${fmt(room.phase1_kw)} kW`;
       const noOutline = !room.has_outline
         ? `<small class="job-row-source">No outline</small>`
         : "";
@@ -148,7 +154,7 @@ function roomRows(rooms, selected) {
     .join("");
 }
 
-function roomTable(rooms, selected) {
+export function roomTable(rooms, selected = {}) {
   return `<div class="job-table-wrap"><table class="job-room-table">
     <thead><tr><th scope="col">Room</th><th scope="col">Area</th><th scope="col">Building load</th><th scope="col">Status</th></tr></thead>
     <tbody>${roomRows(rooms, selected)}</tbody>
@@ -205,15 +211,15 @@ function surfaceRows(groups) {
     .map(
       (group) => `<tr>
       <th scope="row">${escapeHtml(surfaceTitle(group))}</th>
-      <td>${fmt(group.area)} m²</td>
-      <td>${group.u == null ? "—" : fmt(group.u, 2)}</td>
+      <td>${group.area == null ? "unknown" : `${fmt(group.area)} m²`}</td>
+      <td>${group.u == null ? "unknown" : fmt(group.u, 2)}</td>
       <td title="${escapeHtml(
         group.surfaces
           .map((surface) => surface.boundary_source || "")
           .filter(Boolean)
           .join("; "),
       )}">${escapeHtml(beyondText(group))}</td>
-      <td>${fmt(group.kw)} kW</td>
+      <td>${group.kw == null ? "unknown" : `${fmt(group.kw)} kW`}</td>
     </tr>`,
     )
     .join("");
@@ -233,7 +239,7 @@ function useOptions(uses, room) {
   </label>`;
 }
 
-function roomDetails(plan, room, status, uses, editor = {}) {
+export function roomDetails(plan, room, status, uses, editor = {}) {
   // The name the room shows when nobody has renamed it ("Storage (Basement)" when a label repeats across levels).
   const drawingName = room.default_name || room.name;
   const height = status.room_heights?.[room.room_id];
@@ -304,10 +310,10 @@ function roomDetails(plan, room, status, uses, editor = {}) {
 
   const areaLabel = room.area_label || "Area source not recorded";
   const areaValue =
-    room.area_m2 == null ? "Not available yet" : `${fmt(room.area_m2)} m²`;
+    room.area_m2 == null ? "unknown" : `${fmt(room.area_m2)} m²`;
   const heightValue =
     height?.ceiling_height_mm == null
-      ? "Not available yet"
+      ? "unknown"
       : `${fmt(height.ceiling_height_mm / 1000, 2)} m`;
   const areaNote =
     room.area_label ||
@@ -327,7 +333,7 @@ function roomDetails(plan, room, status, uses, editor = {}) {
           ? `<ol class="job-wall-list">${walls
               .map(
                 (wall) =>
-                  `<li><b>${escapeHtml(wall.label || "Wall")}</b><span>${fmt(wall.area_m2)} m²; U ${fmt(wall.u_value_w_m2k, 2)} W/m²K; ${fmt(wall.total_kw)} kW</span></li>`,
+                  `<li><b>${escapeHtml(wall.label || "Wall")}</b><span>${wall.area_m2 == null ? "unknown" : fmt(wall.area_m2)} m²; U ${wall.u_value_w_m2k == null ? "unknown" : fmt(wall.u_value_w_m2k, 2)} W/m²K; ${wall.total_kw == null ? "unknown" : fmt(wall.total_kw)} kW</span></li>`,
               )
               .join("")}</ol>`
           : ""
@@ -344,9 +350,10 @@ function roomDetails(plan, room, status, uses, editor = {}) {
   const useEditor = room.kind !== "refrigeration" && room.kind !== "not_a_room" ? useOptions(uses, room) : "";
   const useReason = room.use?.rationale ? `<p class="job-caption" data-room-use-reason>${escapeHtml(room.use.rationale)} Confidence: ${escapeHtml(room.use.confidence_band || "not recorded")}.</p>` : "";
   const factors = room.use?.use_assessment?.factors || [];
-  const useFactors = factors.length ? `<details><summary>Why this use was selected</summary><ul class="job-assumptions">${factors.map((factor) => `<li>${escapeHtml(factor.reason)} (${Number(factor.weight) || 0} points)</li>`).join("")}</ul></details>` : "";
+  const useFactors = factors.length ? `<details><summary>Why this use was selected</summary><ul class="job-assumptions">${factors.map((factor) => `<li>${escapeHtml(factor.reason)} (${factor.weight == null ? "unknown" : fmt(factor.weight, 0)} points)</li>`).join("")}</ul></details>` : "";
   return `<section class="job-panel job-room-detail" aria-labelledby="room-detail-title">
     <h2 class="job-room-title" id="room-detail-title">${escapeHtml(room.display_name || room.name)}</h2>
+    ${editor.desk ? `<p class="job-room-state" data-room-state>${roomState(room)}</p>` : ""}
     <form class="job-room-name" data-room-name-form>
       <label for="room-name">Name</label>
       <input id="room-name" name="name" data-room-name value="${escapeHtml(room.display_name || room.name)}" maxlength="80" autocomplete="off">
@@ -362,7 +369,7 @@ function roomDetails(plan, room, status, uses, editor = {}) {
       <div><dt>Ceiling height</dt><dd class="${height?.origin === "preliminary_fallback" ? "assumed" : ""}" title="${escapeHtml(height?.origin || "Height source not recorded")}">${escapeHtml(heightValue)} <button class="job-link-button" data-edit-height>Change</button></dd></div>
       <div><dt>Building load</dt><dd>${room.phase1_kw == null ? "Not calculated yet" : `${fmt(room.phase1_kw)} kW`}</dd></div>
     </dl>
-    <p class="job-caption">Area: ${escapeHtml(areaNote)} Height: ${escapeHtml(height?.origin === "preliminary_fallback" ? "Typical 2.7 m height" : height?.origin ? "Matched to drawing evidence" : "Height not available yet")}.</p>
+    <p class="job-caption">Area: ${escapeHtml(areaNote)} Height: ${escapeHtml(height?.origin === "preliminary_fallback" ? "Typical height" : height?.origin ? "Matched to drawing evidence" : "Height not available yet")}.</p>
     <h3>What the load is worked out from</h3>
     ${surfaceTable}${wallList}
     <h3>What the AI assumed</h3>
@@ -375,7 +382,7 @@ function roomDetails(plan, room, status, uses, editor = {}) {
   </section>`;
 }
 
-function needsYou(plan, projectId) {
+export function needsYou(plan, projectId) {
   const rows = (plan.rooms || []).filter((room) =>
     ["needs_area", "needs_use"].includes(room.state),
   );
@@ -400,6 +407,23 @@ function needsYou(plan, projectId) {
   </section>`;
 }
 
+export function resultEvidence(plan, foldUncounted = false) {
+  const remaining = plan.phase1_report?.supervisor_exceptions || [];
+  const exceptionPanel = remaining.length
+    ? `<section class="job-panel" data-model-exceptions><h2>Unresolved drawing checks</h2><p>The building load covers the supported inputs. These checks remain unresolved.</p><ul>${remaining.map((row) => `<li>${escapeHtml(row.message)}</li>`).join("")}</ul></section>` : "";
+  // Which cooled rooms aren't in the load, and why: filled from the job summary (summary.js fillCounts), the one count
+  // every screen shows. The saved building-load report's own list could lag the live rooms.
+  const partial = `<section class="job-panel" data-uncounted data-phase1-partial aria-live="polite" hidden></section>`;
+  const partialPanel = foldUncounted ? `<details class="job-desk-uncounted"><summary>Rooms not counted in the saved load</summary>${partial}</details>` : partial;
+  const assumed = (plan.phase1_report?.supervisor_assumptions || []).map((row) => row.message);
+  const assumptionPanel = assumed.length
+    ? `<section class="job-panel job-collapsible-panel" data-result-assumptions><details><summary><h2>${assumed.length} ${assumed.length === 1 ? "assumption" : "assumptions"} in this result</h2></summary><p>These parts use a labelled assumption or a check the drawings didn't answer.</p><ul>${assumed.map((text) => `<li>${escapeHtml(plainNote(text))}</li>`).join("")}</ul></details></section>` : "";
+  const notOnPlan = plan.rooms_not_on_plan || [];
+  const notOnPlanPanel = notOnPlan.length
+    ? `<section class="job-panel" data-rooms-not-on-plan><h2>Not counted as rooms</h2><ul>${notOnPlan.map((row) => `<li>${escapeHtml(row.reason)}</li>`).join("")}</ul></section>` : "";
+  return `${exceptionPanel}${partialPanel}${assumptionPanel}${notOnPlanPanel}`;
+}
+
 function renderLayout(plan, status, roomId, uses, projectId, editor = {}) {
   const rooms = plan.rooms || [];
   const room =
@@ -422,22 +446,10 @@ function renderLayout(plan, status, roomId, uses, projectId, editor = {}) {
     <div class="job-section-title"><h2 id="floor-title">${escapeHtml(level)}</h2>${pages ? `<span>${escapeHtml(pages)}</span>` : ""}</div>
     ${floorRoomLists(plan, room, projectId)}
   </section>`;
-  const remaining = plan.phase1_report?.supervisor_exceptions || [];
-  const exceptionPanel = remaining.length
-    ? `<section class="job-panel" data-model-exceptions><h2>Unresolved drawing checks</h2><p>The building load covers the supported inputs. These checks remain unresolved.</p><ul>${remaining.map((row) => `<li>${escapeHtml(row.message)}</li>`).join("")}</ul></section>` : "";
-  // Which cooled rooms aren't in the load, and why: filled from the job summary (summary.js fillCounts), the one count
-  // every screen shows. The saved building-load report's own list could lag the live rooms.
-  const partialPanel = `<section class="job-panel" data-uncounted data-phase1-partial aria-live="polite" hidden></section>`;
-  const assumed = (plan.phase1_report?.supervisor_assumptions || []).map((row) => row.message);
-  const assumptionPanel = assumed.length
-    ? `<section class="job-panel job-collapsible-panel" data-result-assumptions><details><summary><h2>${assumed.length} ${assumed.length === 1 ? "assumption" : "assumptions"} in this result</h2></summary><p>These parts use a labelled assumption or a check the drawings didn't answer.</p><ul>${assumed.map((text) => `<li>${escapeHtml(plainNote(text))}</li>`).join("")}</ul></details></section>` : "";
-  const notOnPlan = plan.rooms_not_on_plan || [];
-  const notOnPlanPanel = notOnPlan.length
-    ? `<section class="job-panel" data-rooms-not-on-plan><h2>Not counted as rooms</h2><ul>${notOnPlan.map((row) => `<li>${escapeHtml(row.reason)}</li>`).join("")}</ul></section>` : "";
   const right = roomDetails(plan, room, status, uses, editor);
   return {
     room,
-    content: `${needsYou(plan, projectId)}${joinPanel(plan)}${exceptionPanel}${partialPanel}${assumptionPanel}${notOnPlanPanel}<div class="job-columns job-rooms-layout">${left}${right}</div>`,
+    content: `${needsYou(plan, projectId)}${joinPanel(plan)}${resultEvidence(plan)}<div class="job-columns job-rooms-layout">${left}${right}</div>`,
   };
 }
 
@@ -521,7 +533,7 @@ export async function renderRooms(project, projectId, roomId = "") {
   };
 }
 
-function bindRoomActions(projectId, room, plan, status, uses) {
+export function bindRoomActions(projectId, room, plan, status, uses, options = {}) {
   document.querySelector("[data-floor-switch]")?.addEventListener("change", (event) => {
     const first = (plan.rooms || []).find((item) => (item.level || "Floor plan") === event.currentTarget.value);
     if (first) navigate(projectId, "rooms", first.room_id);
@@ -535,6 +547,7 @@ function bindRoomActions(projectId, room, plan, status, uses) {
   });
 
   const rerender = (editor = {}) => {
+    if (options.renderDetails) { options.renderDetails(editor); return; }
     const { content } = renderLayout(
       plan,
       status,
@@ -555,7 +568,7 @@ function bindRoomActions(projectId, room, plan, status, uses) {
         .querySelector(".job-main")
         ?.insertAdjacentHTML("beforeend", content);
     needs?.remove();
-    bindRoomActions(projectId, room, plan, status, uses);
+    bindRoomActions(projectId, room, plan, status, uses, options);
   };
 
   const nameForm = document.querySelector("[data-room-name-form]");
@@ -587,8 +600,6 @@ function bindRoomActions(projectId, room, plan, status, uses) {
           reviewer: "Room details",
         });
         saved = true;
-        // The saved fixes are part of the load's freshness check, so a rename alone would leave it "Out of date":
-        // bring it up to date as the Fix tab does. A name never changes the figure.
         message.textContent = "Saved. Updating the load…";
         message.textContent = await updateLoadAfterFixes(projectId, status, message) ? "Saved. The load is up to date." : "Saved.";
         nameFlash = { projectId, roomId: room.room_id, text: message.textContent };
@@ -627,46 +638,11 @@ function bindRoomActions(projectId, room, plan, status, uses) {
         "afterbegin",
         `<form class="job-area-need" data-single-area="true"><label for="correct-area">Correct the area of ${escapeHtml(room.name)}</label><div class="job-inline-edit"><input id="correct-area" name="area" type="number" min="0.1" step="0.1" required value="${room.area_m2 ?? ""}"><span>m²</span><button class="job-button secondary" type="submit">Save area</button></div><p class="job-note" role="status"></p></form>`,
       );
-      bindRoomActions(projectId, room, plan, status, uses);
+      bindRoomActions(projectId, room, plan, status, uses, options);
     });
   });
 
-  document.querySelectorAll(".job-area-need").forEach((form) => {
-    if (form.dataset.bound) return;
-    form.dataset.bound = "1";
-    form.addEventListener("submit", async (event) => {
-      event.preventDefault();
-      const button = form.querySelector("button");
-      const targetRoom =
-        plan.rooms.find((item) => item.room_id === form.dataset.roomId) || room;
-      const area = Number(form.elements.area.value);
-      if (!Number.isFinite(area) || area <= 0) {
-        form.elements.area.setCustomValidity(
-          "Enter an area greater than zero.",
-        );
-        form.elements.area.reportValidity();
-        return;
-      }
-      form.elements.area.setCustomValidity("");
-      button.disabled = true;
-      try {
-        await sendJson("/api/room-area-override", {
-          project_id: projectId,
-          room_id: targetRoom.room_id,
-          label: targetRoom.name,
-          level_name: targetRoom.level || "",
-          area_m2: area,
-          edited_by: "Job workspace",
-        });
-        await updateAfterSave(projectId);
-        navigate(projectId, "rooms", targetRoom.room_id);
-      } catch (error) {
-        form.querySelector(".job-note").textContent =
-          saveProblem(error, " the area");
-        button.disabled = false;
-      }
-    });
-  });
+  bindAreaForms(projectId, plan, room);
 
   document.querySelectorAll("[data-room-use]").forEach((select) => {
     if (select.dataset.bound) return;
@@ -772,5 +748,45 @@ function bindRoomActions(projectId, room, plan, status, uses) {
         saveProblem(error, "");
       button.disabled = false;
     }
+  });
+}
+
+// The area forms ("Type the area of …"), on a room card or in the desk's All rooms list.
+export function bindAreaForms(projectId, plan, room = null) {
+  document.querySelectorAll(".job-area-need").forEach((form) => {
+    if (form.dataset.bound) return;
+    form.dataset.bound = "1";
+    form.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const button = form.querySelector("button");
+      const targetRoom =
+        plan.rooms.find((item) => item.room_id === form.dataset.roomId) || room;
+      const area = Number(form.elements.area.value);
+      if (!Number.isFinite(area) || area <= 0) {
+        form.elements.area.setCustomValidity(
+          "Enter an area greater than zero.",
+        );
+        form.elements.area.reportValidity();
+        return;
+      }
+      form.elements.area.setCustomValidity("");
+      button.disabled = true;
+      try {
+        await sendJson("/api/room-area-override", {
+          project_id: projectId,
+          room_id: targetRoom.room_id,
+          label: targetRoom.name,
+          level_name: targetRoom.level || "",
+          area_m2: area,
+          edited_by: "Job workspace",
+        });
+        await updateAfterSave(projectId);
+        navigate(projectId, "rooms", targetRoom.room_id);
+      } catch (error) {
+        form.querySelector(".job-note").textContent =
+          saveProblem(error, " the area");
+        button.disabled = false;
+      }
+    });
   });
 }

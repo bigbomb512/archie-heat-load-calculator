@@ -148,7 +148,7 @@ test("leaving with unsaved fixes asks first; staying keeps them", async ({ page 
   await living(page).locator('[data-field="name"]').fill("Lounge");
   let asked = "";
   page.once("dialog", (dialog) => { asked = dialog.message(); return dialog.dismiss(); });
-  await page.getByRole("link", { name: "Rooms", exact: true }).click();
+  await page.getByRole("link", { name: "Review", exact: true }).click(); // the stage link replaced "Rooms" (review desk)
   expect(asked).toContain("Leave without saving your fixes?");
   await expect(page).toHaveURL(new RegExp(`#/job/${projectId}/fix$`));
   await expect(living(page).locator('[data-field="name"]')).toHaveValue("Lounge");
