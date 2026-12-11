@@ -80,6 +80,33 @@ manufacturer data from the web), wall-legend U-values, safety-factor, sign-polic
 
 <!-- Autonomous sessions add a dated summary here: done, PRs, blocked, needs a decision. -->
 
+**2026-12-09/10.** Pilot readiness during the freeze. None of these PRs is merged.
+- **Found:** the five saved house jobs reading "People, lights and appliances aren't included yet" had never had their
+  full load run. On copies, running it made every one Ready for sizing (the sample house 17.69 kW, 13 of 15 rooms).
+- [PR #83](https://github.com/bigbomb512/archie-heat-load-calculator/pull/83): a quick-fix save updates the load
+  instead of being refused. Answers saved during a rebuild leave the model out of date, and typed ceiling heights are
+  now an input.
+- [PR #84](https://github.com/bigbomb512/archie-heat-load-calculator/pull/84): `docs/ENGINEER_QUESTIONS.md`, eleven
+  [needs engineer] questions for the January meeting.
+- [PR #85](https://github.com/bigbomb512/archie-heat-load-calculator/pull/85): clearing a typed ceiling height brings
+  back the drawing's height.
+- [PR #86](https://github.com/bigbomb512/archie-heat-load-calculator/pull/86): each job report package also holds
+  `room_comparison.csv`, a room-by-room sheet with blank columns for an engineer's own figures.
+- [PR #87](https://github.com/bigbomb512/archie-heat-load-calculator/pull/87): a building-only load offers "Work out the
+  full load". After a full load, rooms in it no longer read "isn't in the total yet".
+- [PR #82](https://github.com/bigbomb512/archie-heat-load-calculator/pull/82) updated: the gap count isn't repeated
+  in "How this was worked out".
+- **Tested together:** #79, #81, #83, #80, #82, #84, #85, #86 and #87 merged in that order. Smoke gate 259, Playwright
+  157, Turramurra 14.48 kW. There is one small conflict between #81 and #87 in `summary.js`; how to resolve it is in a
+  comment on #87.
+- **[needs engineer]:** inside blinds raise the peak (`window_solar_inside_shade` is 0.0 with no source), with ten more
+  questions in `docs/ENGINEER_QUESTIONS.md`.
+- **Needs a decision:**
+  - the Jobs list can say Ready where the job page counts uncounted rooms (options in a comment on #81);
+  - parking or closing #27 and #42–#46;
+  - a full Codex run on the sample house.
+- **Not found:** the cause of the flaky `test_new_job_service` ('interrupted' != 'done'). CI passes on a re-run.
+
 **2026-11-29.** Compact screens, house window and robe work, and a headless practice run. All are open PRs; none
 are merged.
 - [PR #42](https://github.com/bigbomb512/archie-heat-load-calculator/pull/42) (compact screens and the "Things to check"

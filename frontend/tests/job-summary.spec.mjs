@@ -110,6 +110,21 @@ test("an out-of-date load offers to update it from the card", async ({ page }) =
   await expect(page.locator('[data-todo="stale"]')).toHaveCount(0);
 });
 
+test("a card whose only to-do is the update shows nothing left to check, not an empty list", async ({ page }) => {
+  // Codex review, 9 Dec 2026: "1 thing to check" opened nothing and threw, because the update is the card's button.
+  const errors = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  await open(page, summary({
+    answer: { ...summary().answer, state: "building_only" },
+    todos: [todo("full_load", "update_load", "blocks", "People, lights and appliances aren't included yet",
+                 { actions: [{ type: "recalculate", phase: "full", label: "Work out the full load" }] })],
+  }));
+  await expect(page.locator('.job-answer [data-action="recalculate"]')).toHaveText("Work out the full load");
+  await expect(page.locator("[data-todo-toggle]")).toHaveCount(0);
+  await expect(page.locator("[data-todo-none]")).toHaveText("Nothing left to check");
+  expect(errors).toEqual([]);
+});
+
 test("the list opens, is ordered as given, and shows four before Show more", async ({ page }) => {
   await open(page);
   const list = page.locator("[data-todo-list]");
@@ -187,4 +202,49 @@ test("a summary that fails to load says so without breaking the step", async ({ 
   await page.goto(`/?preview=1#/job/${projectId}/rooms`);
   await expect(page.locator("[data-job-summary]")).toContainText("The summary couldn't load: Project was not found.");
   await expect(page.locator(".job-steps")).toBeVisible();
+});
+
+test("a load that isn't ready for sizing is drawn hollow with one reason", async ({ page }) => {
+  const reason = "This figure leaves out every window. Glass is usually the largest summer load, so the real answer will be much higher.";
+  await open(page, summary({ answer: { ...summary().answer, state: "current", total_kw: 5.94, note: "The saved calculation is current.",
+                                       ready_for_sizing: false, not_ready_reason: reason } }));
+  const card = page.locator(".job-answer");
+  await expect(card.locator("[data-answer-total]")).toHaveText("5.9 kW");
+  await expect(card.locator("[data-answer-total]")).toHaveClass(/\bhollow\b/);
+  await expect(card.locator("[data-answer-badge]")).toHaveText("Not ready for sizing");
+  await expect(card.locator("[data-answer-note]")).toHaveText(reason);
+  await expect(card.locator(".job-answer-note")).toHaveCount(1);
+  await expect(card.locator("[data-completeness]")).toHaveCount(0);
+  await expect(card).not.toContainText("Building only");
+  await expect(card).toContainText("Peak January 17:00");
+});
+
+test("a building-only load that isn't ready says why, without a Building only badge", async ({ page }) => {
+  await open(page, summary({ answer: { ...summary().answer, state: "building_only", total_kw: 4.2, ready_for_sizing: false,
+                                       not_ready_reason: "People, lights and appliances aren't included yet." } }));
+  await expect(page.locator("[data-answer-badge]")).toHaveText("Not ready for sizing");
+  await expect(page.locator("[data-answer-total]")).toHaveClass(/\bhollow\b/);
+  await expect(page.locator(".job-answer")).not.toContainText("Building only");
+});
+
+test("a load ready for sizing is solid and says so", async ({ page }) => {
+  await open(page, summary({ answer: { ...summary().answer, ready_for_sizing: true, not_ready_reason: "" },
+                             completeness: { level: "complete", text: "Complete: all 16 cooled rooms counted." } }));
+  await expect(page.locator("[data-answer-total]")).toHaveText("21.7 kW");
+  await expect(page.locator("[data-answer-total]")).not.toHaveClass(/\bhollow\b/);
+  await expect(page.locator("[data-answer-badge]")).toHaveText("Ready for sizing");
+  await expect(page.locator("[data-completeness]")).toHaveCount(0);
+});
+
+test("while calculating or before any result there is no hollow figure", async ({ page }) => {
+  await open(page, summary({ answer: { state: "none", headline: "Cooling load", total_kw: null, rooms_counted: 0, rooms_found: 0,
+                                       note: "Not calculated yet.", ready_for_sizing: false, not_ready_reason: "" },
+                             completeness: { level: "none", text: "" }, todos: [], counts: { total: 0, by_step: {} } }));
+  await expect(page.locator("[data-answer-total]")).toHaveText("Not calculated");
+  await expect(page.locator("[data-answer-total]")).not.toHaveClass(/\bhollow\b/);
+  await expect(page.locator("[data-answer-badge]")).toHaveText("Not calculated");
+  await page.unrouteAll({ behavior: "ignoreErrors" });
+  await open(page, summary({ answer: { ...summary().answer, state: "working", ready_for_sizing: false, not_ready_reason: "" } }));
+  await expect(page.locator("[data-answer-badge]")).toHaveText("Updating");
+  await expect(page.locator("[data-answer-total]")).not.toHaveClass(/\bhollow\b/);
 });

@@ -73,7 +73,8 @@ def _kind(space_scope):
     return "comfort"
 
 
-def _room_state(candidate, kind, area, load, areas_still_being_found, phase1_current):
+def _room_state(candidate, kind, area, load, areas_still_being_found, phase1_current, final_kw=None,
+                cooled_choice=None):
     """Where one room is: sized_separately, left_out, needs_use, finding_area, needs_area, finding_surfaces or done.
 
     A room the model left out only because it has no area is not "left out": its area is still being found,
@@ -83,7 +84,9 @@ def _room_state(candidate, kind, area, load, areas_still_being_found, phase1_cur
         return "sized_separately"
     if kind == "not_a_room":
         return "left_out"
-    if kind == "not_cooled":
+    # Not cooled by the drawings unless the person marked it cooled, or by the person's own "Not a cooled room" (full
+    # sample-house run and Codex review, 10 Dec 2026).
+    if (kind == "not_cooled" and cooled_choice is not True) or cooled_choice is False:
         return "not_cooled"
     if candidate.get("status") == "needs_use":
         return "needs_use"
@@ -91,7 +94,9 @@ def _room_state(candidate, kind, area, load, areas_still_being_found, phase1_cur
         return "finding_area" if areas_still_being_found else "needs_area"
     if candidate.get("include") is False and candidate.get("status") != "no_area":
         return "left_out"
-    if load is not None and phase1_current:
+    # A room in the current full load is counted, even when the building load is out of date: the full run rebuilds
+    # out-of-date inputs and calculates only the full load (10 Dec 2026).
+    if (load is not None and phase1_current) or final_kw is not None:
         return "done"
     return "finding_surfaces"
 
@@ -191,6 +196,13 @@ def _get(web, project):
             return area, _area_basis(candidate.get("area_origin") or candidate.get("area_source"))
         return None, ""
 
+    name_counts = {}
+    for row in candidates:
+        if row.get("key"):
+            # Counted by the name lookup's own key, so two spellings of one name count as one name.
+            label = room_identity(row.get("label") or str(row.get("key", "")), "Unassigned level")
+            name_counts[label] = name_counts.get(label, 0) + 1
+
     def room_row(room_id, name, level, candidate, source_pages):
         join = join_by_member.get(room_id, {})
         use = use_by_id.get(room_id) or use_by_id.get(join.get("primary_id"), {})
@@ -213,7 +225,14 @@ def _get(web, project):
                 "w_m2": round(load * 1000 / area, 1) if load is not None and area else None,
                 "final_w_m2": round(final_kw * 1000 / area, 1) if final_kw is not None and area else None,
                 "kind": kind, "included": cooled_choices.get(room_id, kind == "comfort" and candidate.get("include") is not False),
-                "state": _room_state(candidate, kind, area, load, areas_still_being_found, phase1_current),
+                # The person's own answer (True, False, or None if they haven't given one): "not cooled" from a person is
+                # not a room the selection left out (10 Dec 2026).
+                "cooled_choice": cooled_choices.get(room_id),
+                # A full-load figure counts the room only when it is this room's own: matched by its id, or by a name
+                # no other room shares (two "Storage" rooms would both match one figure by name).
+                "state": _room_state(candidate, kind, area, load, areas_still_being_found, phase1_current,
+                                     final_kw if room_id in final_peaks or name_counts.get(identity, 0) == 1 else None,
+                                     cooled_choices.get(room_id)),
                 "source_pages": source_pages}
 
     rooms = [room_row(str(row.get("key", "")), row.get("label") or str(row.get("key", "")), row.get("level"),
@@ -265,7 +284,8 @@ def _get(web, project):
         return f"{room['name']} ({level_display_name(room['level'])})" if repeated and room.get("level") else room["name"]
     for room in rooms:
         room["has_outline"] = room["room_id"] in outlined
-        room["display_name"] = shown.get(room["room_id"]) or default_name(room)
+        room["default_name"] = default_name(room)
+        room["display_name"] = shown.get(room["room_id"]) or room["default_name"]
     for outline in outlines:
         outline["display_name"] = shown.get(outline["room_id"]) or room_by_id[outline["room_id"]]["display_name"]
 

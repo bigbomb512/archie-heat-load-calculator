@@ -186,7 +186,11 @@ class BackgroundJob:
             return {"id": project["id"], "status": "none", "step_state": "waiting", "recovery": recovery("none")}
         alive = self._alive(project, job)
         if job.get("status") in {"queued", "running"} and not alive:
-            job = {**job, "status": "interrupted", "error": self.interrupted_message}
+            # A run writes its outcome before it stops counting as alive, so read again: the first read may predate a
+            # run that finished meanwhile, which is not an interrupted one (CI, 6-10 Dec 2026).
+            job = read_json(self.path(project)) or job
+            if job.get("status") in {"queued", "running"}:
+                job = {**job, "status": "interrupted", "error": self.interrupted_message}
         if alive and job.get("restart_requested"):
             job = {**job, "status": "stopping"}
             age = time.time() - job.get("restart_requested_at", time.time())

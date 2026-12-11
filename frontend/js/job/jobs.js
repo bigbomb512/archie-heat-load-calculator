@@ -25,8 +25,9 @@ const loadLabel = (project) => {
   // A saved total of zero means no room was counted, not a room that needs no cooling.
   if (value <= 0) return "No rooms counted yet";
   const load = `${value.toFixed(1)} kW`;
-  return project.cooling_load_kind === "building_only" ? `Building only · ${load}`
-    : `${load}${project.result_stale ? " · out of date" : ""}`;
+  if (project.cooling_load_ready === false && project.cooling_load_not_ready_reason) return `<span class="hollow">${escapeHtml(load)}</span> · Not ready`;
+  return escapeHtml(project.cooling_load_ready !== true && project.cooling_load_kind === "building_only" ? `Building only · ${load}`
+    : `${load}${project.result_stale ? " · out of date" : ""}`);
 };
 const jobRow = (project) => {
   const stage = jobStage(project);
@@ -40,7 +41,10 @@ const jobRow = (project) => {
   const archive = project.can_edit === false ? "" : `<button class="job-link-button" type="button" data-archive-job="${escapeHtml(project.id)}" data-archived="${project.archived ? "true" : "false"}">${project.archived ? "Unarchive" : "Archive"}</button>`;
   // Delete is offered only on archived jobs, so a job is archived (one click) before it can be deleted (a second, confirmed).
   const remove = project.archived && project.can_delete ? `<button class="job-link-button" type="button" data-delete-job="${escapeHtml(project.id)}" data-delete-title="${escapeHtml(title)}">Delete</button>` : "";
-  return `<tr data-job-id="${escapeHtml(project.id)}"><th><a href="#/job/${encodeURIComponent(project.id)}/${stage}">${escapeHtml(title)}</a>${subtitle}</th><td>${stageLabel(stage)}</td><td class="job-load-value">${escapeHtml(loadLabel(project))}</td><td>${needCount(project) || ""}</td><td>${escapeHtml(updatedDate(project.created_at || project.updated_at))}</td><td class="job-row-actions"><button class="job-link-button" type="button" data-export-job="${escapeHtml(project.id)}">Export</button>${archive}${remove}</td></tr>`;
+  const loadTitle = project.cooling_load_ready === false && Number(project.cooling_load_kw) > 0
+    && Number.isFinite(Number(project.cooling_load_kw)) && project.cooling_load_not_ready_reason
+    ? ` title="${escapeHtml(project.cooling_load_not_ready_reason)}"` : "";
+  return `<tr data-job-id="${escapeHtml(project.id)}"><th><a href="#/job/${encodeURIComponent(project.id)}/${stage}">${escapeHtml(title)}</a>${subtitle}</th><td>${stageLabel(stage)}</td><td class="job-load-value"${loadTitle}>${loadLabel(project)}</td><td>${needCount(project) || ""}</td><td>${escapeHtml(updatedDate(project.created_at || project.updated_at))}</td><td class="job-row-actions"><button class="job-link-button" type="button" data-export-job="${escapeHtml(project.id)}">Export</button>${archive}${remove}</td></tr>`;
 };
 const groupedRows = (projects) => projects.map((project) => {
   const earlier = project.earlier_runs || [];

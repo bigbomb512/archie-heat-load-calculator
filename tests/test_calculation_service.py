@@ -269,3 +269,35 @@ class CalculationJobTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class FullLoadPossible(unittest.TestCase):
+    """The summary offers "Work out the full load" only when the full run's own rule (_rows) would include a room."""
+
+    def check(self, candidates, cooled=None, input_set=None, stale=()):
+        from backend import ai_preliminary_service, quick_fix_service
+        compact = {"input_set": {"rooms": []} if input_set is None else input_set}
+        with patch.object(ai_preliminary_service, "_paths", return_value={"current_set": "set", "root": "/tmp/x"}), \
+                patch.object(ai_preliminary_service, "_file_derived", return_value=compact), \
+                patch.object(ai_preliminary_service, "_stale_reasons", return_value=list(stale)), \
+                patch.object(ai_preliminary_service, "_room_scope_state", return_value={"candidates": candidates}), \
+                patch.object(quick_fix_service, "cooled_choices", return_value=cooled or {}):
+            return service.full_load_possible({"id": "p", "review_dir": "/tmp/x"})
+
+    def test_a_room_with_resolved_use_and_area_is_enough(self):
+        self.assertTrue(self.check([{"key": "a", "status": "calculated", "area_m2": 12.0}]))
+
+    def test_unresolved_rooms_or_rooms_marked_not_cooled_are_not(self):
+        self.assertFalse(self.check([{"key": "a", "status": "needs_use", "area_m2": 20.0},
+                                     {"key": "b", "status": "calculated", "area_m2": None}]))
+        self.assertFalse(self.check([{"key": "a", "status": "calculated", "area_m2": 12.0}], cooled={"a": False}))
+
+    def test_out_of_date_inputs_offer_it_because_the_run_rebuilds_them_first(self):
+        # Codex review: a correction saved since the last rebuild can make a room calculable; the run sees it.
+        self.assertTrue(self.check([{"key": "a", "status": "needs_use", "area_m2": None}], stale=["quick_fixes"]))
+
+    def test_no_model_yet_says_no_and_unreadable_files_let_the_run_say_why(self):
+        self.assertFalse(self.check([], input_set={}))
+        from backend import ai_preliminary_service
+        with patch.object(ai_preliminary_service, "_paths", side_effect=OSError("gone")):
+            self.assertTrue(service.full_load_possible({"id": "p", "review_dir": "/tmp/x"}))

@@ -12,7 +12,8 @@ import re
 # name only when the whole line is one of these (or two of them side by side, "STAIR HOME OFFICE"), with an optional
 # room number; notes that mention a room ("CHILLED CELLAR STORAGE", "OUTDOOR DINING") and fittings ("SHOWER") aren't.
 HOUSE_ROOM_NAMES = (
-    ("Bedroom", "bedroom", "bed", "br", "bdrm"), ("Master Bedroom", "master bedroom", "master", "main bedroom"),
+    ("Bedroom", "bedroom", "bed", "br", "bdrm"), ("Master Bedroom", "master bedroom", "master bed", "main bedroom", "main bed",
+    "master"),
     ("Guest Bedroom", "guest bedroom", "guest"), ("Nursery", "nursery"),
     ("Ensuite", "ensuite", "ens", "en suite"), ("Bathroom", "bathroom", "bath"), ("WC", "wc", "toilet", "w.c."),
     ("Powder Room", "powder room", "powder", "pdr"), ("Laundry", "laundry", "ldry", "l'dry", "lndry"),
