@@ -115,6 +115,17 @@ class CalculationJobTests(unittest.TestCase):
                                     {"key": "shop", "include": False, "reason": "Excluded by room selection."},
                                     {"key": "store", "include": False, "reason": "AI could not resolve a supported room use or area."}])
 
+    def test_a_houses_windows_are_placed_on_the_current_rooms_before_the_model_is_built(self):
+        # The sample house's full run (12 Dec 2026): the window step last ran before the rooms were finished, so the load
+        # used 0 of 19 windows on walls (18 once placed on the finished rooms) and still said "Ready for sizing".
+        from backend import house_windows_service
+        with patch.object(house_windows_service, "apply", side_effect=lambda web, project, root: self.calls.append(("windows", str(root)))):
+            _, done = self.run_job({})
+        self.assertEqual(done["status"], "done")
+        names = [call if isinstance(call, str) else call[0] for call in self.calls]
+        self.assertLess(names.index("windows"), names.index("model"))
+        self.assertEqual(self.calls[names.index("windows")][1], str(self.root))
+
     def test_missing_reviewer_defaults_to_operator(self):
         job_service.save_job_setup(self.web.project, {"above": "floor"})
         _, done = self.run_job({"include": {"shop": False, "store": True}})
