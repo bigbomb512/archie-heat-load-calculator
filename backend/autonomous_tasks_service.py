@@ -4057,18 +4057,14 @@ def _apply_p0_unnamed_space(web, project, root, record, validated, *, defer=Fals
     taken = unary_union(traced) if traced else None
     # A printed room already traced, or already given to an earlier space in this reply, isn't taken again: its trace
     # would be replaced by the leftover floor, or its floor counted twice (Codex review, 10 Dec 2026).
-    # A printed room the room list has with no level yet isn't taken either: a second one on this level would leave the
-    # unplaced one as an extra room (Codex review, 10 Dec 2026). The space keeps its use name, as before renaming.
+    # A printed room still listed with no level is taken and registered on this level below: printed names get their
+    # level later in a run, and the listing with no level is then replaced (the sample house's full run, 11 Dec 2026:
+    # skipping them kept BED 2 and BED 3 as Bedroom 1 and 2).
     from ai.page_inventory import level_key
     here = level_key(_outline_plan_level(root, page))
-    listed = reviewer_room_geometry_service._rooms(reviewer_room_geometry_service._paths({"review_dir": str(root)}))
-    on_level = {str(room.get("label", "")).casefold() for room in listed
-                if not here or level_key(room.get("level_name")) == here}
-    unplaced = {str(room.get("label", "")).casefold() for room in listed
-                if level_key(room.get("level_name")) in {"", "unassigned"}} - on_level
     # The use names the reply itself gives are claimed too: another space holding that printed name isn't renamed to it.
     claimed = ({str(row.get("room_label", "")).casefold() for row in traced_rows}
-               | {str(row.get("room", "")).casefold() for row in validated} | unplaced)
+               | {str(row.get("room", "")).casefold() for row in validated})
     tenancy = _tenancy_polygon(root, page)
     polygons, dropped = [], []
     reviews, use_named, printed, renamed_from = [], set(), set(), set()
