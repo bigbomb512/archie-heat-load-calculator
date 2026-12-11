@@ -2429,7 +2429,8 @@ body.job-preview {
 .job-stage-dot { display: inline-grid; place-items: center; width: 9px; height: 9px; border: 2px solid currentColor; border-radius: 50%; font-size: 9px; line-height: 1; }
 .job-step.done .job-stage-dot { background: var(--desk-ok); border-color: var(--desk-ok); color: var(--sheet); width: 12px; height: 12px; }
 .job-step.current .job-stage-dot { background: var(--action); border-color: var(--action); width: 9px; height: 9px; }
-.job-step.problem .job-stage-dot { background: var(--desk-stop); border-color: var(--desk-stop); width: 9px; height: 9px; }
+.job-step.problem .job-stage-dot { background: var(--desk-amber); border-color: var(--desk-amber); width: 9px; height: 9px; }
+.job-step.problem.blocks .job-stage-dot { background: var(--desk-stop); border-color: var(--desk-stop); }
 .job-preview .job-export { min-height: 36px; white-space: nowrap; }
 .job-preview .job-main { max-width: none; padding: 0 32px 32px; }
 .job-preview .job-summary { margin: 0 -32px; gap: 0; }
@@ -2461,7 +2462,7 @@ body.job-preview {
 .job-coverage-cell.stop::before { background: var(--desk-stop); }
 .job-coverage-cell[aria-pressed="true"] { background: var(--select); outline: 1px solid var(--action); outline-offset: -1px; }
 .job-coverage-label { font-size: 13px; font-weight: 700; }
-.job-coverage-text { display: block; width: 100%; font-size: 13px; color: var(--ink-3); white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
+.job-coverage-text { display: block; width: 100%; font-size: 13px; line-height: 1.4; color: var(--ink-3); overflow-wrap: anywhere; }
 .job-coverage-cell.stop .job-coverage-text { color: var(--desk-stop); }
 .job-preview .job-answer-actions { grid-column: 1 / -1; justify-content: flex-end; }
 .job-preview .job-main:has(.job-desk) { display: block; padding: 0; }
@@ -2516,8 +2517,9 @@ body.job-preview {
 .job-desk-pane .job-room-title { font-size: 21px !important; }
 .job-desk-pane .job-todo-actions .job-button { font-size: 13px; }
 .job-desk-pane .job-key-facts { grid-template-columns: 1fr; }
-.job-desk-pane .job-room-name { display: flex; flex-direction: column; align-items: stretch; }
-.job-desk-pane .job-room-name input { width: 100%; min-width: 0; }
+.job-desk-pane .job-room-name { display: flex; flex-flow: row wrap; align-items: center; }
+.job-desk-pane .job-room-name label { flex-basis: 100%; }
+.job-desk-pane .job-room-name input { flex: 1 1 160px; width: auto; min-width: 0; }
 .job-back-questions { color: var(--action); font-size: 13px; }
 .job-room-evidence { margin: 16px 0; }
 .job-room-evidence > summary { cursor: pointer; font-weight: 600; color: var(--action); }

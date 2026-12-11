@@ -236,19 +236,28 @@ export function renderPage(plan, page, options = {}) {
     })
     .join("");
   const windowMarks = (options.windows || []).filter(window => window.page === page.page).map(window => {
-    let start, end, label;
+    let start, end, label, anchor = "middle";
     if (window.state === "placed") {
       const outline = outlines.find(outline => outline.trace_id === window.trace_id);
       const index = window.edge_index;
       if (!outline || !Number.isInteger(index) || index < 0 || index >= outline.points.length) return "";
       const a = outline.points[index], b = outline.points[(index + 1) % outline.points.length];
       const along = fraction => [Number(a[0]) + (Number(b[0]) - Number(a[0])) * fraction, Number(a[1]) + (Number(b[1]) - Number(a[1])) * fraction];
-      start = along(1 / 3); end = along(2 / 3); label = along(1 / 2);
+      start = along(1 / 3); end = along(2 / 3);
+      // The mark sits just outside the wall, away from the room, so it never covers the room's own label.
+      const mid = along(1 / 2), centre = centreOf(outline.points);
+      let nx = -(Number(b[1]) - Number(a[1])), ny = Number(b[0]) - Number(a[0]);
+      const length = Math.hypot(nx, ny) || 1;
+      nx /= length; ny /= length;
+      if (nx * (mid[0] - centre[0]) + ny * (mid[1] - centre[1]) < 0) { nx = -nx; ny = -ny; }
+      label = [mid[0] + nx * scaleWidth * 0.02, mid[1] + ny * scaleWidth * 0.02];
+      anchor = nx > 0.5 ? "start" : nx < -0.5 ? "end" : "middle";
     } else if (window.state === "missing" && window.tag && window.tag.x != null && window.tag.y != null && Number.isFinite(Number(window.tag.x)) && Number.isFinite(Number(window.tag.y))) {
       label = [Number(window.tag.x), Number(window.tag.y)];
       start = [label[0] - scaleWidth * 0.02, label[1]]; end = [label[0] + scaleWidth * 0.02, label[1]];
+      label = [label[0], label[1] - scaleWidth * 0.02];
     } else return "";
-    return `<g class="job-window ${window.state}" data-window-mark="${escapeHtml(window.mark)}" role="img" aria-label="${escapeHtml(window.mark)}: ${window.state === "placed" ? "on the wall" : "not on a wall"}"><line class="${window.state === "placed" ? "win-placed" : "win-missing"}" x1="${start[0]}" y1="${start[1]}" x2="${end[0]}" y2="${end[1]}"/><text class="job-window-label" x="${label[0]}" y="${label[1] - scaleWidth * 0.025}" text-anchor="middle" style="font-size:${scaleWidth * 0.026}px">${escapeHtml(window.mark)}</text></g>`;
+    return `<g class="job-window ${window.state}" data-window-mark="${escapeHtml(window.mark)}" role="img" aria-label="${escapeHtml(window.mark)}: ${window.state === "placed" ? "on the wall" : "not on a wall"}"><line class="${window.state === "placed" ? "win-placed" : "win-missing"}" x1="${start[0]}" y1="${start[1]}" x2="${end[0]}" y2="${end[1]}"/><text class="job-window-label" x="${label[0]}" y="${label[1]}" text-anchor="${anchor}" dominant-baseline="middle" style="font-size:${(scaleWidth * 0.022).toFixed(1)}px">${escapeHtml(window.mark)}</text></g>`;
   }).join("");
   const count = seen.size;
   const summary = `${count} room${count === 1 ? "" : "s"}${total > 0 && !options.shadeLoads ? ` · ${fmt(total)} m²` : ""}`;

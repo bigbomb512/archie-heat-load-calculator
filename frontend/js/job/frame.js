@@ -43,17 +43,17 @@ export function updateFrameSummary(summary, projectId) {
     control.onclick = ready ? () => { location.hash = `#/job/${encodeURIComponent(projectId)}/results`; } : null;
   }
   const problems = { read: false, review: false, report: false };
-  for (const [step, count] of Object.entries(summary.counts?.by_step || {})) {
-    const stage = stageForStep(step);
-    if (count > 0) problems[stage === "details" ? "review" : stage] = true;
-  }
+  // An amber dot: something to check there. Red: something there keeps a room out of the total or blocks the load.
+  const blocks = { read: false, review: false, report: false };
   for (const todo of summary.todos || []) {
     const stage = stageForStep(todo.step || "rooms");
     problems[stage === "details" ? "review" : stage] = true;
+    if (todo.severity === "blocks") blocks[stage === "details" ? "review" : stage] = true;
   }
   document.querySelectorAll(".job-step[data-stage]").forEach(stage => {
     const problem = problems[stage.dataset.stage];
     stage.classList.toggle("problem", problem);
+    stage.classList.toggle("blocks", Boolean(blocks[stage.dataset.stage]));
     const dot = stage.querySelector(".job-stage-dot");
     if (dot) dot.textContent = !problem && stage.classList.contains("done") && !stage.classList.contains("current") ? "✓" : "";
   });
