@@ -81,7 +81,7 @@ function questions(summary, projectId, plan) {
     </article>`).join("")}
     ${folded ? `<p class="job-folded-rooms">${folded} ${folded === 1 ? "room is" : "rooms are"} counted once the load is updated.</p>` : ""}
     ${resultEvidence(plan, hasUpdate && summary.answer?.rooms_not_counted?.length > 0)}
-    <details class="job-desk-done"><summary>${done.length} rooms you don't need to check</summary><ul>${done.map(room => `<li><a href="#/job/${encodeURIComponent(projectId)}/rooms/${encodeURIComponent(room.room_id)}">${escapeHtml(room.display_name || room.name)}</a></li>`).join("")}</ul></details>`;
+    <details class="job-desk-done"><summary>${done.length} ${done.length === 1 ? "room has" : "rooms have"} nothing to check</summary><ul>${done.map(room => `<li><a href="#/job/${encodeURIComponent(projectId)}/rooms/${encodeURIComponent(room.room_id)}">${escapeHtml(room.display_name || room.name)}</a></li>`).join("")}</ul></details>`;
 }
 
 export async function renderDesk(project, projectId, roomId = "") {

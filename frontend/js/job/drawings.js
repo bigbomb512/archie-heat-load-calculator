@@ -392,7 +392,7 @@ function facts(status, plan) {
 
 function statusSentence(data, status, plan) {
   if (status.phase1_complete)
-    return "The building loads are ready. Continue to Rooms when you are.";
+    return "The building loads are worked out.";
   const order = [
     ["pages", data.reading],
     ["equipment", data.equipment],
