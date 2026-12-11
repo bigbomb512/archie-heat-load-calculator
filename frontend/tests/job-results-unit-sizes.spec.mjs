@@ -113,6 +113,25 @@ test("Create the report packages the job's final load and offers the PDF and HTM
   await expect(button).toBeEnabled();
 });
 
+test("Create the report also offers the room-by-room sheet for an engineer's figures", async ({ page }) => {
+  await page.route("**/api/report-package", (route) => route.fulfill({ json: {
+    pdf_url: "/reports/job.pdf", html_url: "/reports/job.html", comparison_url: "/reports/room_comparison.csv" } }));
+  await openResults(page);
+  await page.locator("[data-create-report]").click();
+  const sheet = page.locator("[data-report-status]").getByRole("link", { name: "the room-by-room sheet" });
+  await expect(sheet).toHaveAttribute("href", "/reports/room_comparison.csv");
+  await expect(sheet).toHaveAttribute("download", "");
+});
+
+test("a report without a room-by-room sheet offers only the PDF and the page", async ({ page }) => {
+  await page.route("**/api/report-package", (route) => route.fulfill({ json: { pdf_url: "/reports/job.pdf", html_url: "/reports/job.html" } }));
+  await openResults(page);
+  await page.locator("[data-create-report]").click();
+  const status = page.locator("[data-report-status]");
+  await expect(status.getByRole("link", { name: "Download the PDF" })).toBeVisible();
+  await expect(status).not.toContainText("room-by-room");
+});
+
 test("Create the report says why it failed and can be tried again", async ({ page }) => {
   let calls = 0;
   await page.route("**/api/report-package", (route) => {

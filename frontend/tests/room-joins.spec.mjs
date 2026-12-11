@@ -89,3 +89,9 @@ test("Load and report lists a joined room once, with its own load", async ({ pag
   await expect(rows.filter({ hasText: "Ensuite" })).toContainText("9.4");
   await expect(page.locator(".job-room-row", { hasText: "Ensuite (1)" })).toHaveCount(0);
 });
+
+test("the pieces panel asks whether they are one room", async ({ page }) => {
+  await mock(page, plan());
+  await page.goto(`/?preview=1#/job/${projectId}/rooms`);
+  await expect(page.locator("[data-join-panel] h2")).toHaveText("Are these one room?");
+});

@@ -114,3 +114,25 @@ class ListAndJobAgreeTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class FinishedJobStatusTests(unittest.TestCase):
+    def test_a_run_finishing_while_status_is_read_reads_as_done_not_interrupted(self):
+        # CI, 6-10 Dec 2026: status() read the file ("running"), then the run wrote "done" and left the running set
+        # before the alive check, so a finished job read as "interrupted" for a moment.
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+        from backend import job_runner
+        with tempfile.TemporaryDirectory() as folder:
+            job = job_runner.BackgroundJob("race_job.json", [("work", "Working")], "race", "Stopped.")
+            project = {"id": "p1", "review_dir": folder}
+            path = job.path(project)
+            job_runner._write_json(path, {"job_id": "j1", "status": "running", "step": "work", "pid": None})
+
+            def finishes_now(project, current):
+                job_runner._write_json(path, {**current, "status": "done"})
+                return False
+            with patch.object(job, "_alive", side_effect=finishes_now):
+                self.assertEqual(job.status(project)["status"], "done")
+            self.assertTrue(Path(path).exists())

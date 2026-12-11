@@ -5,6 +5,17 @@ questions the build skipped. A person must decide them.
 
 <!-- Newest first. -->
 
+## 2026-12-09: inside blinds raise the peak load [needs engineer]
+- **Found:** on a copy of job `…1795427419`, light venetian blinds on every window (Fix tab) take the building load from
+  18.43 to 23.84 kW (+29%), and the peak moves from 15:00 to 13:00. The day's heat through the glass falls 38% (178 →
+  110 kWh), as blinds should make it.
+- **Cause:** `config/stored_heat.json` `window_solar_inside_shade` is `0.0` with `"source": "none"`: with blinds, all
+  solar heat counts as reaching the air at once, with no stored-heat credit, because the radiant-split table for shaded
+  glass wasn't available. Unshaded glass is `1.0` (released over the day). So blinds remove the stored-heat credit, and
+  on glass-heavy rooms that outweighs their IAC saving.
+- **Not changed:** a value needs a cited source (ASHRAE Fundamentals Ch 18, the interior-shading radiant fractions).
+  **To do:** an engineer supplies the value and its source; then set it in `config/stored_heat.json` and re-run Turramurra.
+
 ## 2026-11-29: windows in voids, robe joins and the "Things to check" form
 - **Void windows (#44):** a window whose head is above its room's ceiling is placed with its glass cut at the ceiling,
   and the glass above stays listed as not in the load. This only applies when its tag is within 0.9 m of the wall and

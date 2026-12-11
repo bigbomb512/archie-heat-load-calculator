@@ -65,3 +65,25 @@ test("archive hides a job and the archived toggle reveals it", async ({ page }) 
   await expect(page.getByText("Show archived (1)")).toHaveCount(0);
   await expect(page.locator('[data-job-id="building"]')).toBeVisible();
 });
+
+test("a load not ready for sizing is hollow and says Not ready; a ready one is plain", async ({ page }) => {
+  const reason = "Windows haven't been read from the drawings yet.";
+  await page.route("**/api/projects", (route) => route.fulfill({ json: [
+    job("unready", "3 Main St, Ryde", 5.94, { cooling_load_ready: false, cooling_load_not_ready_reason: reason }),
+    job("ready", "4 Main St, Ryde", 21.66, { cooling_load_ready: true, cooling_load_not_ready_reason: "" }),
+    job("nothing", "5 Main St, Ryde", null, { cooling_load_ready: false, cooling_load_not_ready_reason: "" }),
+    job("updating", "6 Main St, Ryde", 7.25, { cooling_load_ready: false, cooling_load_not_ready_reason: "" }),
+  ] }));
+  await page.goto("/?preview=1#/jobs");
+  const unready = page.locator('[data-job-id="unready"] .job-load-value');
+  await expect(unready).toHaveText("5.9 kW · Not ready");
+  await expect(unready.locator(".hollow")).toHaveText("5.9 kW");
+  await expect(unready).toHaveAttribute("title", reason);
+  const ready = page.locator('[data-job-id="ready"] .job-load-value');
+  await expect(ready).toHaveText("21.7 kW");
+  await expect(ready.locator(".hollow")).toHaveCount(0);
+  await expect(page.locator('[data-job-id="nothing"] .job-load-value')).toHaveText("—");
+  // Still calculating: the saved figure, never drawn hollow.
+  await expect(page.locator('[data-job-id="updating"] .job-load-value')).toHaveText("7.3 kW");
+  await expect(page.locator('[data-job-id="updating"] .hollow')).toHaveCount(0);
+});

@@ -808,7 +808,10 @@ function bindReport(projectId) {
     status.textContent = "Creating the report…";
     try {
       const report = await sendJson("/api/report-package", { project_id: projectId, report_type: "cooling", source: "job" });
-      status.innerHTML = `Report ready: <a href="${escapeHtml(report.pdf_url)}" download>Download the PDF</a> or <a href="${escapeHtml(report.html_url)}" target="_blank" rel="noopener">open it in a new tab</a>.`;
+      // The room-by-room sheet (CSV) has blank columns for an engineer's own figures beside Archie's.
+      const sheet = report.comparison_url
+        ? ` To compare with an engineer’s calculation, download <a href="${escapeHtml(report.comparison_url)}" download>the room-by-room sheet</a>.` : "";
+      status.innerHTML = `Report ready: <a href="${escapeHtml(report.pdf_url)}" download>Download the PDF</a> or <a href="${escapeHtml(report.html_url)}" target="_blank" rel="noopener">open it in a new tab</a>.${sheet}`;
     } catch (error) {
       status.textContent = `The report couldn’t be created: ${error.message}`;
     } finally {

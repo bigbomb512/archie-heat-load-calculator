@@ -36,6 +36,12 @@ class HouseRoomLabelTests(unittest.TestCase):
         self.assertGreater(labels[0][1][0], 185)
         self.assertEqual(labels[0][1][1], 105.0)
 
+    def test_master_bed_is_one_room_not_a_master_bedroom_and_a_bedroom(self):
+        # The sample house's first floor (10 Dec 2026) prints "MASTER BED"; it was read as "Master Bedroom" and
+        # "Bedroom" side by side, and each became a room of its own beside the printed label.
+        labels = prn.house_room_labels(text_page(("MASTER BED", 100, 100, 160, 110), ("MAIN BED", 300, 100, 350, 110)))
+        self.assertEqual(labels, [("Master Bedroom", (130.0, 105.0)), ("Master Bedroom", (325.0, 105.0))])
+
     def test_a_note_ending_in_a_slash_is_not_a_name(self):
         # Turramurra's first floor prints "GARAGE /" as the first line of a note.
         self.assertEqual(names(text_page(("GARAGE /", 100, 100, 160, 110))), [])

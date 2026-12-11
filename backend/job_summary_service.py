@@ -1,11 +1,16 @@
 """Read-only answer card and ranked work list for a job."""
 
+import hashlib
+import json
 import math
+import os
 import re
+import uuid
+from pathlib import Path
 
 from ai.room_use_resolution import is_kitchen_only
 from backend import (calculation_service, contractor_report, drawing_tasks_service,
-                     job_plan_service, phase1_supervisor_service, result_status_service, reviewer_room_geometry_service)
+                     house_windows_service, job_plan_service, phase1_supervisor_service, result_status_service, reviewer_room_geometry_service)
 
 
 STEPS = ("drawings", "rooms", "operating", "results", "details")
@@ -39,6 +44,116 @@ def _plural(count, one, many):
     return f"{count} {one if count == 1 else many}"
 
 
+def _readiness(state, windows, uncounted, dwelling=True):
+    if state in {"none", "working"}:
+        return False, ""
+    if dwelling and windows is None:
+        return False, "Windows haven't been read from the drawings yet."
+    # Scans before coverage_status (v1) are unresolved only when they placed nothing.
+    status = windows.get("coverage_status") if dwelling else None
+    if dwelling and (status == "unresolved" or status is None and not windows.get("placed")):
+        return False, ("This figure leaves out every window. Glass is usually the largest summer load, "
+                       "so the real answer will be much higher.")
+    if state == "building_only":
+        return False, "People, lights and appliances aren't included yet."
+    # Out of date first: until the load is updated no room counts, so a count of uncounted rooms says nothing true
+    # (owner's decision, 10 Dec 2026; Turramurra had read "22 cooled rooms aren't counted yet").
+    if state == "stale":
+        return False, "Out of date: rooms changed after it was worked out."
+    if uncounted is not None and uncounted > 0:
+        return False, f"{_plural(uncounted, 'cooled room isn\'t', 'cooled rooms aren\'t')} counted yet."
+    return True, ""
+
+
+# The job page's count of cooled rooms that aren't counted, saved for the Jobs list, which can't afford to work it out
+# for every job. Stamped with the job folder as it was: any change to it (a new calculation, a room marked cooled, a
+# typed area, a new trace) makes the count out of date, and the list then doesn't call the load ready.
+VERDICT_FILE = "job_summary_verdict.json"
+# Written without changing the job: by viewing it (caches), by the Jobs list itself, or as a save in progress.
+_NOT_THE_JOB = {VERDICT_FILE, "job_list_load.json"}
+
+
+def folder_stamp(project):
+    """[files, hash of every file's path, change time and size] of the job folder, leaving out what viewing a job writes; None if the folder
+    can't be read (then nothing is saved and the list doesn't call the load ready)."""
+    try:
+        return _stamp(Path(project["review_dir"]))
+    except (OSError, ValueError, TypeError):
+        return None
+
+
+def _stamp(folder):
+    entries, pending = [], [(str(folder), "")]
+    while pending:
+        directory, prefix = pending.pop()
+        with os.scandir(directory) as listing:
+            for entry in listing:
+                name = entry.name
+                if name.startswith("."):
+                    continue
+                if entry.is_dir(follow_symlinks=False):
+                    pending.append((entry.path, f"{prefix}{name}/"))
+                elif name not in _NOT_THE_JOB and not name.endswith((".cache", ".lock")):
+                    try:
+                        stat = entry.stat()
+                    except OSError:
+                        continue
+                    entries.append(f"{prefix}{name}\0{stat.st_mtime_ns}\0{stat.st_size}")
+    # Every file's own version, so any one edit shows, whatever the other files' dates (10 Dec 2026, Codex review).
+    return [len(entries), hashlib.sha256("\n".join(sorted(entries)).encode()).hexdigest()]
+
+
+def save_verdict(project, stamps, uncounted):
+    """Save the count against the folder stamp taken before it was worked out, and only if the folder still matches it,
+    so a slower, older request never replaces a newer count. Only in a job folder that has files."""
+    folder = Path(project["review_dir"])
+    if not stamps or not stamps[0] or not folder.is_dir():
+        return
+    if folder_stamp(project) != stamps:
+        return  # the job changed while this count was worked out: a newer request saves the right one
+    value = {"version": 1, "stamps": stamps, "uncounted": uncounted}
+    try:
+        if json.loads((folder / VERDICT_FILE).read_text(encoding="utf-8")) == value:
+            return  # the job page polls its summary: write only when the count or the reports changed
+    except (OSError, ValueError):
+        pass
+    stage = folder / f".{VERDICT_FILE}.{uuid.uuid4().hex}.stage"
+    try:
+        stage.write_text(json.dumps(value), encoding="utf-8")
+        os.replace(stage, folder / VERDICT_FILE)
+    except OSError:
+        stage.unlink(missing_ok=True)
+
+
+def saved_uncounted(project):
+    """The job page's count if the job folder hasn't changed since, else None (the list must then not say ready)."""
+    try:
+        saved = json.loads((Path(project["review_dir"]) / VERDICT_FILE).read_text(encoding="utf-8"))
+    except (OSError, ValueError, TypeError, KeyError):
+        return None
+    if not isinstance(saved, dict) or saved.get("version") != 1 or saved.get("stamps") != folder_stamp(project) or saved.get("stamps") is None:
+        return None
+    count = saved.get("uncounted")
+    return count if isinstance(count, int) and not isinstance(count, bool) and count >= 0 else None
+
+
+def _window_state(review_dir):
+    def read(name):
+        try:
+            data = json.loads((Path(review_dir) / name).read_text(encoding="utf-8"))
+        except (OSError, ValueError, TypeError):
+            return None
+        return data if isinstance(data, dict) else None
+
+    # The windows scan's own test, so a house is never judged a shop just because room use hasn't been saved yet.
+    # If its files can't be read, check the job as a house: a broken file may hold a load back, never call it ready.
+    try:
+        dwelling = house_windows_service.is_dwelling(review_dir)
+    except (OSError, ValueError, TypeError, AttributeError):
+        dwelling = True
+    return dwelling, read(house_windows_service.RESULT_FILE)
+
+
 def _plain_count(text):
     """Result-status wording ("1 item(s).") without the (s)."""
     return re.sub(r"\b(\d+) (\w+)\(s\)", r"\1 \2s", re.sub(r"\b1 (\w+)\(s\)", r"1 \1", str(text or "")))
@@ -64,7 +179,7 @@ def _room_data(room):
     use = room.get("use") or {}
     return {"room_id": room.get("room_id"), "name": _name(room), "level": room.get("level") or "",
             "area_m2": _area(room), "use_id": use.get("taxonomy_id"),
-            "use_label": use.get("taxonomy_label"), "cooled": bool(room.get("included") or room.get("kind") == "comfort")}
+            "use_label": use.get("taxonomy_label"), "cooled": _cooled(room)}
 
 
 def _link(step, label):
@@ -86,6 +201,14 @@ def _peak(report):
     return (report or {}).get("included_scope_peak") or {}
 
 
+def _cooled(room):
+    """A cooled room: one included, or one the drawings call a comfort room, unless the person said it isn't cooled
+    (full sample-house run, 10 Dec 2026: their "Not a cooled room" answer still left the room counted as cooled)."""
+    if room.get("cooled_choice") is False:
+        return False
+    return bool(room.get("included") or room.get("kind") == "comfort")
+
+
 def _display_rooms(plan):
     rooms = [row for row in plan.get("rooms", []) if isinstance(row, dict)]
     joined = plan.get("joined_rooms") or []
@@ -93,10 +216,16 @@ def _display_rooms(plan):
     shown = [row for row in rooms if row.get("room_id") not in member_ids]
     for join in joined:
         primary = next((row for row in rooms if row.get("room_id") == join.get("member_ids", [None])[0]), {})
-        shown.append({**primary, "room_id": join["id"], "name": join["name"], "display_name": join["name"],
+        # Done only when every piece is: otherwise the first piece that isn't, so its warning isn't hidden.
+        # Pieces marked not cooled are left out of that: they don't stand for the joined room (Codex review, 10 Dec 2026).
+        pieces = [row for member in join.get("member_ids", []) for row in rooms
+                  if row.get("room_id") == member and row.get("state") != "not_cooled"]
+        state = next((row.get("state") for row in pieces if row.get("state") != "done"), "done" if pieces else primary.get("state"))
+        shown.append({**primary, "state": state, "room_id": join["id"], "name": join["name"], "display_name": join["name"],
                       "area_m2": join.get("area_m2"), "final_kw": join.get("final_kw"),
                       "phase1_kw": join.get("phase1_kw"), "join_id": join["id"],
                       "included": join.get("cooled"), "kind": "comfort" if join.get("cooled") else "not_cooled",
+                      "cooled_choice": None,  # the joined room's own answer above decides, not its first piece's
                       "use": join.get("use") or primary.get("use")})
     return shown
 
@@ -119,13 +248,20 @@ NOT_COUNTED_GROUPS = (("needs_area", "need an area", "needs an area"),
                       ("not_in_result", "aren't in the latest calculation", "isn't in the latest calculation"))
 
 
+def _counted(room, field):
+    """In the load: included with a figure; a joined room only once every cooled piece is in, since its figure can
+    cover only some of them (Codex review, 10 Dec 2026). One rule for the count and the list of rooms not counted."""
+    return (bool(room.get("included")) and _number(room.get(field)) is not None
+            and (not room.get("join_id") or room.get("state") == "done"))
+
+
 def _not_counted(rooms, field):
     """The cooled rooms not in the load, each with why: [{room_id, name, why, reason}] and a one-line breakdown."""
     rows = []
     for room in rooms:
-        if not (room.get("kind") == "comfort" or room.get("included")):
+        if not _cooled(room):
             continue
-        if room.get("included") and _number(room.get(field)) is not None:
+        if _counted(room, field):
             continue
         why, reason = NOT_COUNTED_REASONS.get(room.get("state"), ("not_in_result", "not in the latest calculation; update the load"))
         rows.append({"room_id": str(room.get("room_id") or ""), "name": str(room.get("display_name") or room.get("name") or "A room"),
@@ -156,7 +292,7 @@ def _answer(plan, calculation, failed):
     total = final_kw if final_kw is not None else base_kw
     rooms = _display_rooms(plan)
     field = "final_kw" if final_kw is not None else "phase1_kw"
-    counted = sum(bool(row.get("included")) and _number(row.get(field)) is not None for row in rooms)
+    counted = sum(_counted(row, field) for row in rooms)
     not_counted, not_counted_text = _not_counted(rooms, field) if state != "none" else ([], "")
     notes = {"none": "Not calculated yet.", "working": "The load is being calculated.",
              "building_only": "People, lights and appliances are not included yet.",
@@ -174,9 +310,21 @@ def _answer(plan, calculation, failed):
             "month": str(peak.get("month") or peak.get("representative_month") or ""),
             "hour": peak.get("display_hour", peak.get("hour")) if type(peak.get("display_hour", peak.get("hour"))) is int else None,
             "suggested_system": suggestion, "rooms_counted": counted,
-            "rooms_found": sum(bool(row.get("included") or row.get("kind") == "comfort") for row in rooms),
+            "rooms_found": sum(_cooled(row) for row in rooms),
             "rooms_not_counted": not_counted, "not_counted_text": not_counted_text,
             "note": notes[state]}
+
+
+# Plan abbreviations, so a drawing's label ("BED 2", "MASTER BED") finds the same room traced under its full name
+# ("Bedroom 2", "Master Bedroom") (full sample-house run, 10 Dec 2026).
+_SAME_WORDS = {"bedroom": "bed", "ensuite": "ens", "bathroom": "bath", "laundry": "ldy"}
+
+
+def _same_name(first, second):
+    def words(name):
+        text = re.sub(r"walk[\s-]*in[\s-]*robe", "wir", str(name or "").casefold())
+        return [_SAME_WORDS.get(word, word) for word in re.findall(r"[a-z0-9]+", text)]
+    return bool(words(first)) and words(first) == words(second)
 
 
 def _room_items(rooms, field):
@@ -191,10 +339,11 @@ def _room_items(rooms, field):
         rid, name, area = str(room.get("room_id") or room.get("name")), _name(room), _area(room)
         not_counted = None
         kind, state = room.get("kind"), room.get("state")
-        cooled = bool(room.get("included") or kind == "comfort")
+        cooled = _cooled(room)
         use_id = str((room.get("use") or {}).get("taxonomy_id") or "")
-        if state == "needs_area":
-            match = next((other for other in rooms if other is not room and other.get("name") == room.get("name")
+        if state == "needs_area" and cooled:
+            match = next((other for other in rooms if other is not room
+                          and _same_name(other.get("name"), room.get("name"))
                           and other.get("level") and _area(other) is not None), None)
             detail = "This room needs an area before it can be counted."
             if match:
@@ -271,8 +420,7 @@ def _room_items(rooms, field):
         items.append(_item(f"split:{_level}:{_base}", "split_room", "check",
                            f"{base} was read as {len(group)} pieces ({_area_text(area)} m² together)",
                            "Check whether they are one room or several.", "rooms", actions=(
-                               {"type": "join", "room_ids": [row["room_id"] for row in group], "name": base,
-                                "label": "Join into one room"}, _link("rooms", "Check on the plan"))))
+                               _link("rooms", "Check on the plan"),)))
     return items
 
 
@@ -373,6 +521,7 @@ def _other_items(drawing, supervisor, result, rooms, status, overlaps=()):
 def get(web, project):
     """Gather each source independently; one failed source does not hide the rest."""
     failed = []
+    stamps = folder_stamp(project) if project.get("review_dir") else None
 
     def gather(name, call):
         try:
@@ -407,6 +556,14 @@ def get(web, project):
         todos.append(_item("stale", "update_load", "blocks", "The load is out of date",
                            "Rooms were changed after this load was calculated.", "results",
                            actions=({"type": "recalculate", "phase": phase, "label": "Update the load"},)))
+    elif answer["state"] == "building_only" and calculation_service.full_load_possible(project):
+        # Only the building load exists (walls, roof, glass, air): the full load adds each room's people, lights and
+        # appliances. Without this the summary offered no way on (9 Dec 2026: five saved jobs stopped here). Only when the
+        # full run's own room rule finds a room: otherwise it refuses ("No room has an area yet").
+        todos.append(_item("full_load", "update_load", "blocks", "People, lights and appliances aren't included yet",
+                           "The building load is worked out. The full load adds the people, lights and appliances in "
+                           "each room.", "results",
+                           actions=({"type": "recalculate", "phase": "full", "label": "Work out the full load"},)))
     unique = {row["id"]: row for row in todos}
     todos = sorted(unique.values(), key=lambda row: (SEVERITY[row["severity"]],
                    0 if row["kind"] == "update_load" else 1,
@@ -415,11 +572,17 @@ def get(web, project):
                    row["title"].casefold()))
     counts = {"total": len(todos), **{key: sum(row["severity"] == key for row in todos) for key in SEVERITY},
               "by_step": {step: sum(row["step"] == step for row in todos) for step in STEPS}}
-    cooled = sum(row.get("kind") == "comfort" or row.get("included") for row in rooms)
+    cooled = sum(_cooled(row) for row in rooms)
     unchecked = counts["check"]
     uncounted = max(0, cooled - answer["rooms_counted"])
+    dwelling, windows = _window_state(project["review_dir"]) if project.get("review_dir") else (False, None)
+    answer["ready_for_sizing"], answer["not_ready_reason"] = _readiness(answer["state"], windows, uncounted, dwelling)
+    if stamps and not failed and answer["state"] not in {"none", "working"}:
+        save_verdict(project, stamps, uncounted)
     if answer["total_kw"] is None:
         level, text = "none", "No load has been calculated yet."
+    elif answer["state"] == "stale":
+        level, text = "partial", "Out of date: update the load to count the rooms."
     elif counts["blocks"] or counts["changes_number"] or uncounted:
         # The to-do button carries the count of things to check; this line says what the number covers.
         level = "partial"

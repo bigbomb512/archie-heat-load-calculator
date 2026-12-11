@@ -80,6 +80,18 @@ class JobPlanServiceTests(unittest.TestCase):
         self.assertEqual(rooms["shop"]["kind"], "comfort")
         self.assertEqual(result["outlines"][0]["kind"], "refrigeration")
 
+    def test_each_room_carries_the_name_it_shows_when_nobody_renamed_it(self):
+        # The Rooms tab offers "Use the drawing's name" only when the shown name differs from this one, so Turramurra's
+        # two Storage rooms, shown with their levels, are never offered a bare "Storage".
+        candidates = [{"key": "sb", "label": "Storage", "include": True, "status": "calculated", "level": "Basement"},
+                      {"key": "sf", "label": "Storage", "include": True, "status": "calculated", "level": "First Floor"},
+                      {"key": "bed", "label": "Bedroom 2", "include": True, "status": "calculated", "level": "First Floor"}]
+        _, rooms = self.plan(candidates)
+        self.assertEqual({key: (row["display_name"], row["default_name"]) for key, row in rooms.items()},
+                         {"sb": ("Storage (Basement)", "Storage (Basement)"),
+                          "sf": ("Storage (First Floor)", "Storage (First Floor)"),
+                          "bed": ("Bedroom 2", "Bedroom 2")})
+
     def test_a_room_that_isnt_cooled_says_so_rather_than_waiting_for_a_load(self):
         candidates = [{"key": "ens", "label": "Ensuite", "include": True, "status": "calculated", "area_m2": 8.2}]
         uses = [{"room_id": "ens", "original_label": "Ensuite", "space_scope": "not_cooled"}]
@@ -117,6 +129,61 @@ class JobPlanServiceTests(unittest.TestCase):
         _, rooms = self.plan(candidates, final=final, status={"results_ready": True, "result_stale": True})
         self.assertIsNone(rooms["shop"]["final_kw"])
 
+
+    def test_a_room_in_a_current_full_load_is_done_even_when_the_building_load_is_out_of_date(self):
+        # 10 Dec 2026, sample house copy: "Work out the full load" rebuilt the inputs (so the building load went out
+        # of date) and calculated only the full load; every room then read "isn't in the total yet" though the total
+        # included it.
+        candidates = [{"key": "shop", "label": "Shop", "include": True, "status": "calculated", "area_m2": 50},
+                      {"key": "bar", "label": "Bar", "include": True, "status": "calculated", "area_m2": 10}]
+        base = {"room_peaks": [{"room_id": "m1", "name": "Shop", "design_total_kw": 2.5}],
+                "phase1_coverage": {"rooms_included": ["Shop"]}}
+        final = {"room_peaks": [{"room_id": "m1", "name": "Shop", "design_total_kw": 9.1}]}
+        _, rooms = self.plan(candidates, base=base, final=final, stale=True, status={"results_ready": True})
+        self.assertEqual((rooms["shop"]["final_kw"], rooms["shop"]["state"]), (9.1, "done"))
+        self.assertEqual(rooms["bar"]["state"], "finding_surfaces")
+        _, rooms = self.plan(candidates, base=base, final=final, stale=True,
+                             status={"results_ready": True, "result_stale": True})
+        self.assertEqual(rooms["shop"]["state"], "finding_surfaces")
+
+    def test_a_full_load_figure_matched_only_by_a_repeated_name_doesnt_count_both_rooms(self):
+        # Codex review: two "Storage" rooms, one calculated; a name match must not mark the other one counted.
+        candidates = [{"key": "room-use:basement:storage", "label": "Storage", "level": "Basement", "include": True,
+                       "status": "calculated", "area_m2": 12},
+                      {"key": "room-use:first:storage", "label": "Storage", "level": "First", "include": True,
+                       "status": "calculated", "area_m2": 9}]
+        for source in ({}, {"source_room_id": "room:unassigned-level:storage"}):
+            with self.subTest(source=source):
+                final = {"room_peaks": [{"name": "Storage", "design_total_kw": 2.0, **source}]}
+                _, rooms = self.plan(candidates, base={}, final=final, stale=True, status={"results_ready": True})
+                self.assertEqual([rooms[key]["state"] for key in ("room-use:basement:storage", "room-use:first:storage")],
+                                 ["finding_surfaces", "finding_surfaces"])
+        spelled = [candidates[0], {**candidates[1], "label": "STORAGE"}]  # one lookup key for both spellings
+        _, rooms = self.plan(spelled, base={}, final={"room_peaks": [{"name": "Storage", "design_total_kw": 2.0}]},
+                             stale=True, status={"results_ready": True})
+        self.assertEqual(rooms["room-use:first:storage"]["state"], "finding_surfaces")
+        final = {"room_peaks": [{"name": "Storage", "design_total_kw": 2.0, "source_room_id": "room-use:first:storage"}]}
+        _, rooms = self.plan(candidates, base={}, final=final, stale=True, status={"results_ready": True})
+        self.assertEqual([rooms[key]["state"] for key in ("room-use:basement:storage", "room-use:first:storage")],
+                         ["finding_surfaces", "done"])
+
+    def test_each_room_carries_the_persons_cooled_answer(self):
+        # Full sample-house run, 10 Dec 2026: rooms marked "Not a cooled room" still counted as cooled rooms left out.
+        candidates = [{"key": key, "label": key.title(), "include": True, "status": "calculated", "area_m2": 12}
+                      for key in ("bed", "dup", "store")]
+        with patch("backend.quick_fix_service.cooled_choices", return_value={"dup": False, "store": True}):
+            _, rooms = self.plan(candidates)
+        self.assertEqual({key: rooms[key]["cooled_choice"] for key in rooms}, {"bed": None, "dup": False, "store": True})
+        # Codex review: a room marked not cooled is not cooled on every screen, even with no area (no "type its area").
+        candidates.append({"key": "bed-2", "label": "BED 2", "include": False, "status": "no_area"})
+        with patch("backend.quick_fix_service.cooled_choices", return_value={"dup": False, "bed-2": False}):
+            _, rooms = self.plan(candidates)
+        self.assertEqual((rooms["dup"]["state"], rooms["bed-2"]["state"], rooms["bed"]["state"]),
+                         ("not_cooled", "not_cooled", "finding_surfaces"))
+        # A room the drawings call not cooled that the person marked cooled is worked out like any cooled room.
+        self.assertEqual(job_plan_service._room_state({"include": False, "status": "no_area"}, "not_cooled", None, None,
+                                                      False, True, cooled_choice=True), "needs_area")
+        self.assertEqual(job_plan_service._room_state({}, "not_cooled", 9, None, False, True), "not_cooled")
 
 class OpenInformationNeedsTests(unittest.TestCase):
     def test_counts_only_unanswered_undecided_needs_of_the_current_run(self):

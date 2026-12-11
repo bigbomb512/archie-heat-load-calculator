@@ -293,6 +293,28 @@ class JobServiceTests(unittest.TestCase):
         self.assertEqual(checked["fingerprint"], after["fingerprint"])
         self.assertIs(job_service.with_typed_heights(before, self.root / "none"), before)
 
+    def test_clearing_a_typed_height_brings_back_the_drawing_height_and_keeps_other_overrides(self):
+        # Codex review, 9 Dec 2026: a cleared typed height stayed in the model as a contractor override.
+        from ai import ai_preliminary, ceiling_volume_resolution
+        building = {"spaces": [{"name": "Kitchen", "level_name": "Unassigned level"},
+                               {"name": "Hall", "level_name": "Unassigned level"}]}
+        pack = ai_preliminary.load_pack()
+        resolve = lambda existing: job_service.drop_typed_height_stubs(ceiling_volume_resolution.resolve(
+            building, {}, {"rooms": []}, {}, pack, {}, job_service.with_typed_heights(existing, self.root)))
+        first = ceiling_volume_resolution.resolve(building, {}, {"rooms": []}, {}, pack, {}, None)
+        default = next(row for row in first["records"] if row["room_id"] == "room:unassigned-level:kitchen")["ceiling_height_mm"]
+        hall = next(row for row in first["records"] if row["room_id"] == "room:unassigned-level:hall")
+        hall["override"] = {"height_mm": 2900.0, "reviewer": "Engineer", "note": "Checked on site.", "updated_at": ""}
+        job_service.save_height_override(self.project, {"label": "Kitchen", "ceiling_height_mm": 3600})
+        typed = resolve(first)
+        job_service.save_height_override(self.project, {"label": "Kitchen", "ceiling_height_mm": None})
+        cleared = resolve(typed)
+        rows = {row["room_id"]: row for row in cleared["records"]}
+        self.assertEqual((rows["room:unassigned-level:kitchen"]["ceiling_height_mm"], rows["room:unassigned-level:kitchen"]["origin"]),
+                         (default, "preliminary_fallback"))
+        self.assertEqual((rows["room:unassigned-level:hall"]["ceiling_height_mm"], rows["room:unassigned-level:hall"]["origin"]),
+                         (2900.0, "contractor_override"))
+
     def test_status_reports_heights_per_room_and_flags_typed_inputs_newer_than_the_result(self):
         model = {"room_scope": {"status": "confirmed", "candidates": [
                     {"key": "room-use:unassigned-level:kitchen", "label": "Kitchen", "level": "Unassigned level", "area_m2": 100, "include": True},

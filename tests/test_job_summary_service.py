@@ -1,6 +1,9 @@
 """Behavioral checks for the read-only job summary."""
 
+import json
+import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 from backend import job_summary_service as service
@@ -96,6 +99,141 @@ class SummaryTests(unittest.TestCase):
         self.assertEqual(summary["todos"][0]["id"], "stale")
         self.assertEqual(summary["todos"][0]["actions"][0]["phase"], "full")
 
+    def test_a_building_only_load_offers_the_full_load_first(self):
+        # 9 Dec 2026: five saved jobs stopped at the building load with no button for the step that adds people,
+        # lights and appliances; on copies, the full load made every one of them ready.
+        with patch.object(service.calculation_service, "full_load_possible", return_value=True):
+            summary = self.summary([room("a", "Office", kw=.8)], final=None, base=1.1, status={"phase2_complete": False})
+        first = summary["todos"][0]
+        self.assertEqual((first["id"], first["kind"], first["severity"]), ("full_load", "update_load", "blocks"))
+        self.assertEqual(first["actions"][0], {"type": "recalculate", "phase": "full", "label": "Work out the full load"})
+        self.assertIn("people, lights and appliances", first["detail"])
+
+    def test_no_full_load_step_while_calculating_or_once_the_full_load_exists(self):
+        for kwargs in ({"final": None, "base": 1.1, "calculation": {"status": "running"}}, {"final": 2.4, "base": 1.1}):
+            with self.subTest(**{key: str(value) for key, value in kwargs.items()}):
+                self.assertNotIn("full_load", [row["id"] for row in self.summary([room("a", "Office")], **kwargs)["todos"]])
+
+    def test_the_full_load_step_follows_the_full_run_s_own_room_rule(self):
+        # Codex review: the full run refuses ("No room has an area yet") unless a room has a resolved use and area
+        # and isn't marked not cooled, so the button is offered only when that run's own rule finds one.
+        for possible in (True, False):
+            with self.subTest(possible=possible), \
+                    patch.object(service.calculation_service, "full_load_possible", return_value=possible) as asked:
+                summary = self.summary([room("a", "Office", kw=.8)], final=None, base=1.1)
+                self.assertEqual("full_load" in [row["id"] for row in summary["todos"]], possible)
+                asked.assert_called_once()
+
+    def test_a_joined_room_is_done_only_when_every_piece_is(self):
+        # Codex review: the joined row copied its first piece's state, hiding a second piece that still needs an area.
+        plan = {"rooms": [room("a", "Living A", kw=1.0), {**room("b", "Living B", None, state="needs_area", kw=None), "included": True}],
+                "joined_rooms": [{"id": "join-1", "name": "Living", "member_ids": ["a", "b"], "cooled": True, "final_kw": 1.0}]}
+        joined = next(row for row in service._display_rooms(plan) if row["room_id"] == "join-1")
+        self.assertEqual(joined["state"], "needs_area")
+        plan["rooms"][1] = room("b", "Living B", kw=0.5)
+        self.assertEqual(next(row for row in service._display_rooms(plan) if row["room_id"] == "join-1")["state"], "done")
+
+    def test_a_room_marked_not_cooled_is_not_a_cooled_room_left_out(self):
+        # Full sample-house run, 10 Dec 2026: the drawing's labels "BED 2" etc. duplicated traced bedrooms; the to-do's own
+        # "Not a cooled room" answer left them counted as cooled rooms left out, so the job could never be ready.
+        duplicate = {**room("dup", "BED 2", kw=None, state="left_out"), "included": False, "cooled_choice": False}
+        left_out = {**room("stair", "Stair", kw=None, state="left_out"), "included": False, "cooled_choice": None}
+        summary = self.summary([room("bed", "Bedroom 2"), duplicate])
+        self.assertNotIn("not-counted:dup", [todo["id"] for todo in summary["todos"]])
+        self.assertEqual(summary["answer"]["rooms_found"], 1)
+        self.assertNotIn("aren't counted", summary["completeness"]["text"])
+        self.assertNotIn("isn't counted", summary["completeness"]["text"])
+        # A room the room selection left out, with no answer from the person, is still a cooled room not counted.
+        summary = self.summary([room("bed", "Bedroom 2"), left_out])
+        self.assertIn("not-counted:stair", [todo["id"] for todo in summary["todos"]])
+
+    def test_a_joined_room_with_a_piece_still_missing_its_area_isnt_counted(self):
+        # Codex review, 10 Dec 2026 (already so on main): a join counted as soon as it had a load figure.
+        rooms = [room("b", "Living B", kw=2.0), {**room("c", "Living C", None, kw=None, state="needs_area"), "included": True}]
+        with patch.object(service.job_plan_service, "get", return_value={
+                "status": {"phase2_complete": True}, "rooms": rooms, "room_use_options": {},
+                "final_report": {"included_scope_peak": {"final_design_total_kw": 2.0}}, "phase1_report": {},
+                "joined_rooms": [{"id": "join-1", "name": "Living", "member_ids": ["b", "c"], "cooled": True,
+                                  "final_kw": 2.0}]}), \
+             patch.object(service.result_status_service, "gather", return_value={}), \
+             patch.object(service.drawing_tasks_service, "status", return_value={}), \
+             patch.object(service.phase1_supervisor_service, "status", return_value={}), \
+             patch.object(service.calculation_service._JOB, "status", return_value={}), \
+             patch.object(service.contractor_report, "ducted", return_value={"suggested": "1 × 10 kW"}):
+            summary = service.get(None, {"id": "job"})
+        self.assertEqual(summary["answer"]["rooms_counted"], 0)
+        self.assertFalse(summary["answer"]["ready_for_sizing"])
+        self.assertEqual([(row["name"], row["why"]) for row in summary["answer"]["rooms_not_counted"]], [("Living", "needs_area")])
+
+    def test_a_room_marked_not_cooled_isnt_asked_for_its_area(self):
+        duplicate = {**room("dup", "BED 2", None, state="needs_area", kw=None), "included": False, "cooled_choice": False}
+        summary = self.summary([room("bed", "Bedroom 2"), duplicate])
+        self.assertNotIn("area:dup", [todo["id"] for todo in summary["todos"]])
+
+    def test_a_cooled_joined_room_is_cooled_whatever_its_first_piece_was_answered(self):
+        # The joined room's own cooled answer decides, not one piece's (a joined row copies its first piece's fields).
+        first = {**room("a", "Living A", kw=None, state="left_out"), "included": False, "cooled_choice": False}
+        plan = {"rooms": [first, room("b", "Living B", kw=None, state="finding_surfaces")],
+                "joined_rooms": [{"id": "join-1", "name": "Living", "member_ids": ["a", "b"], "cooled": True}]}
+        joined = next(row for row in service._display_rooms(plan) if row["room_id"] == "join-1")
+        self.assertTrue(service._cooled(joined))
+
+        # Codex review: a not-cooled piece must not hide a cooled piece that still needs an area.
+        plan = {"rooms": [{**room("a", "Living A", kw=None, state="not_cooled"), "included": False, "cooled_choice": False},
+                          room("b", "Living B", kw=2.0),
+                          {**room("c", "Living C", None, kw=None, state="needs_area"), "included": True}],
+                "joined_rooms": [{"id": "join-1", "name": "Living", "member_ids": ["a", "b", "c"], "cooled": True,
+                                  "final_kw": 2.0}]}
+        joined = next(row for row in service._display_rooms(plan) if row["room_id"] == "join-1")
+        self.assertEqual(joined["state"], "needs_area")
+        plan["rooms"][2] = room("c", "Living C", kw=0.5)
+        self.assertEqual(next(row for row in service._display_rooms(plan) if row["room_id"] == "join-1")["state"], "done")
+
+        # Codex review: a piece the drawings call not cooled but the person marked cooled still counts in the join.
+        plan = {"rooms": [room("a", "Living A", kw=2.0),
+                          {**room("b", "Robe", None, kind="not_cooled", state="needs_area", kw=None), "included": True,
+                           "cooled_choice": True}],
+                "joined_rooms": [{"id": "join-1", "name": "Living", "member_ids": ["a", "b"], "cooled": True, "final_kw": 2.0}]}
+        self.assertEqual(next(row for row in service._display_rooms(plan) if row["room_id"] == "join-1")["state"], "needs_area")
+    def test_the_job_page_saves_its_uncounted_count_for_the_jobs_list(self):
+        with tempfile.TemporaryDirectory() as folder:
+            Path(folder, "hourly_ai_preliminary_load_report.json").write_text("{}")
+            rooms = [room("bed", "Bedroom 1"), {**room("wir", "Wir", None, state="needs_area", kw=None), "included": True}]
+            with patch.object(service.calculation_service, "full_load_possible", return_value=False):
+                self.summary(rooms, review_dir=folder)
+            project = {"id": "job", "review_dir": folder}
+            self.assertEqual(service.saved_uncounted(project), 1)
+            first = Path(folder, service.VERDICT_FILE).stat().st_ino
+            with patch.object(service.calculation_service, "full_load_possible", return_value=False):
+                self.summary(rooms, review_dir=folder)  # the page polls again, nothing changed
+            self.assertEqual(Path(folder, service.VERDICT_FILE).stat().st_ino, first)
+            Path(folder, service.VERDICT_FILE).unlink()
+            self.summary(rooms, review_dir=folder, failure="get")  # the room list couldn't be read: nothing saved
+            self.assertIsNone(service.saved_uncounted(project))
+            self.assertFalse(Path(folder, service.VERDICT_FILE).exists())
+
+    def test_an_out_of_date_load_says_so_instead_of_counting_every_room_as_uncounted(self):
+        summary = self.summary([room("bed", "Bedroom 1", state="finding_surfaces", kw=None),
+                                room("liv", "Living", state="finding_surfaces", kw=None)],
+                               status={"results_ready": True, "result_stale": True})
+        self.assertEqual(summary["answer"]["state"], "stale")
+        self.assertTrue(summary["completeness"]["text"].startswith("Out of date: update the load to count the rooms."),
+                        summary["completeness"]["text"])
+
+    def test_a_room_needing_an_area_points_to_a_likely_duplicate_with_another_spelling(self):
+        # Full sample-house run, 10 Dec 2026: the drawing's labels "BED 2" and "MASTER BED" (no area) duplicated the traced
+        # "Bedroom 2" and "Master Bedroom"; the hint only matched identical names.
+        rooms = [{**room("b2", "BED 2", None, state="needs_area", kw=None), "level": "FIRST"},
+                 {**room("mb", "MASTER BED", None, state="needs_area", kw=None), "level": "FIRST"},
+                 {**room("b3", "BED 3", None, state="needs_area", kw=None), "level": "FIRST"},
+                 {**room("bedroom-2", "Bedroom 2", 12.3), "level": "FIRST"},
+                 {**room("master", "Master Bedroom", 17.7), "level": "FIRST"},
+                 {**room("bedroom-1", "Bedroom 1", 11.6), "level": "FIRST"}]
+        details = {todo["id"]: todo["detail"] for todo in self.summary(rooms)["todos"] if todo["kind"] == "room_area"}
+        self.assertIn("Bedroom 2 on the FIRST is 12.3 m²; if this is the same room, mark it not cooled.", details["area:b2"])
+        self.assertIn("Master Bedroom on the FIRST is 17.7 m²; if this is the same room", details["area:mb"])
+        self.assertNotIn("same room", details["area:b3"])  # no bedroom 3 traced: no guess
+
     def test_answer_states_and_failures(self):
         building = self.summary([room("a", "Office", kw=.8)], final=None, base=1.1)
         self.assertEqual((building["answer"]["state"], building["answer"]["total_kw"],
@@ -151,6 +289,104 @@ class SummaryTests(unittest.TestCase):
         split = [row for row in summary["todos"] if row["kind"] == "split_room"]
         self.assertEqual(len(split), 1)
         self.assertIn("11.4 m² together", split[0]["title"])
+
+    def test_split_pieces_are_checked_on_the_plan_never_joined_blind(self):
+        rooms = [room("a", "Ensuite", 2), room("b", "Ensuite (1)", 4), room("c", "Ensuite (2)", 5.4)]
+        split = [row for row in self.summary(rooms)["todos"] if row["kind"] == "split_room"][0]
+        self.assertEqual(split["title"], "Ensuite was read as 3 pieces (11.4 m² together)")
+        self.assertEqual([action["type"] for action in split["actions"]], ["link"])
+        self.assertEqual(split["actions"][0]["label"], "Check on the plan")
+
+
+
+NO_WINDOWS = "Windows haven't been read from the drawings yet."
+UNRESOLVED = ("This figure leaves out every window. Glass is usually the largest summer load, "
+              "so the real answer will be much higher.")
+
+
+class ReadinessTests(unittest.TestCase):
+    placed = {"coverage_status": "placed"}
+
+    def test_rule_1_nothing_to_show_while_none_or_working(self):
+        self.assertEqual(service._readiness("none", None, 3), (False, ""))
+        self.assertEqual(service._readiness("working", self.placed, 0), (False, ""))
+
+    def test_rule_2_windows_not_read(self):
+        self.assertEqual(service._readiness("current", None, 0), (False, NO_WINDOWS))
+
+    def test_rule_3_every_window_left_out(self):
+        self.assertEqual(service._readiness("current", {"coverage_status": "unresolved"}, 0), (False, UNRESOLVED))
+        self.assertEqual(service._readiness("building_only", {}, 2), (False, UNRESOLVED))
+
+    def test_an_old_scan_without_a_status_is_judged_by_what_it_placed(self):
+        self.assertEqual(service._readiness("current", {"placed": []}, 0), (False, UNRESOLVED))
+        self.assertEqual(service._readiness("current", {"placed": [{"mark": "W1"}]}, 0), (True, ""))
+
+    def test_rule_4_building_only(self):
+        self.assertEqual(service._readiness("building_only", self.placed, 2),
+                         (False, "People, lights and appliances aren't included yet."))
+
+    def test_rule_5_uncounted_rooms(self):
+        self.assertEqual(service._readiness("current", self.placed, 1), (False, "1 cooled room isn't counted yet."))
+        # Out of date comes first (owner's decision, 10 Dec 2026): until the load is updated, no room counts, so a count of
+        # uncounted rooms then says nothing true (Turramurra read "22 cooled rooms aren't counted yet").
+        self.assertEqual(service._readiness("stale", self.placed, 3),
+                         (False, "Out of date: rooms changed after it was worked out."))
+
+    def test_rule_6_stale(self):
+        self.assertEqual(service._readiness("stale", self.placed, 0),
+                         (False, "Out of date: rooms changed after it was worked out."))
+
+    def test_rule_7_ready_and_review_states_do_not_block(self):
+        for status in ("placed", "needs_review", "provisional"):
+            self.assertEqual(service._readiness("current", {"coverage_status": status}, 0), (True, ""))
+
+    def test_a_shop_skips_the_window_rules(self):
+        self.assertEqual(service._readiness("current", None, 0, dwelling=False), (True, ""))
+
+    def test_unknown_room_count_skips_rule_5(self):
+        self.assertEqual(service._readiness("current", self.placed, None), (True, ""))
+
+
+class ReadinessInSummaryTests(unittest.TestCase):
+    summary = SummaryTests.summary
+
+    def job(self, folder, windows=None):
+        root = Path(folder)
+        (root / "room_use_resolution.json").write_text(json.dumps({"dwelling_context": {"is_dwelling": True}}))
+        if windows is not None:
+            (root / "house_windows.json").write_text(json.dumps(windows))
+        return str(root)
+
+    def test_answer_carries_readiness(self):
+        with tempfile.TemporaryDirectory() as folder:
+            missing = self.summary([room("bed", "Bedroom 1")], review_dir=self.job(folder))
+            self.assertEqual((missing["answer"]["ready_for_sizing"], missing["answer"]["not_ready_reason"]),
+                             (False, NO_WINDOWS))
+        with tempfile.TemporaryDirectory() as folder:
+            ready = self.summary([room("bed", "Bedroom 1")], review_dir=self.job(folder, {"coverage_status": "placed"}))
+            self.assertEqual((ready["answer"]["ready_for_sizing"], ready["answer"]["not_ready_reason"]), (True, ""))
+        with tempfile.TemporaryDirectory() as folder:
+            broken = Path(self.job(folder))
+            (broken / "house_windows.json").write_text("{not json")
+            unread = self.summary([room("bed", "Bedroom 1")], review_dir=str(broken))
+            self.assertEqual(unread["answer"]["not_ready_reason"], NO_WINDOWS)
+
+    def test_a_corrupt_drawing_list_is_never_an_error_or_a_false_ready(self):
+        # The house check's fallback reads the drawing list; a broken file must not break the Jobs list, and when the
+        # building can't be told apart it is checked as a house, so its load is never called ready by mistake.
+        with tempfile.TemporaryDirectory() as folder:
+            (Path(folder) / "page_inventory.json").write_text("{broken")
+            self.assertEqual(service._window_state(folder), (True, None))
+
+    def test_a_house_without_a_room_use_file_still_gets_the_window_rules(self):
+        # Same test as the windows scan itself: with no saved room-use answer, bedroom labels on the pages make it a house.
+        with tempfile.TemporaryDirectory() as folder:
+            (Path(folder) / "page_inventory.json").write_text(json.dumps({"pages": {
+                "3": {"title": "Proposed dwelling - ground floor plan"}}}))
+            self.assertEqual(service._window_state(folder), (True, None))
+            house = self.summary([room("bed", "Bedroom 1")], review_dir=folder)
+            self.assertEqual(house["answer"]["not_ready_reason"], NO_WINDOWS)
 
 
 if __name__ == "__main__":
