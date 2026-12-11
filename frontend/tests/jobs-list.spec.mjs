@@ -66,6 +66,55 @@ test("archive hides a job and the archived toggle reveals it", async ({ page }) 
   await expect(page.locator('[data-job-id="building"]')).toBeVisible();
 });
 
+test("delete is offered only on archived jobs, asks first, and removes the job", async ({ page }) => {
+  const jobs = [
+    job("live", "1 Main St, Ryde", 12.34, { can_delete: true }),
+    job("old", "2 Main St, Ryde", 9.5, { archived: true, can_delete: true }),
+    job("shared", "3 Main St, Ryde", 8, { archived: true, can_delete: false }),
+  ];
+  const posts = [];
+  await page.route("**/api/projects", (route) => route.fulfill({ json: jobs }));
+  await page.route("**/api/job-delete", (route) => {
+    const body = route.request().postDataJSON();
+    posts.push(body);
+    jobs.splice(jobs.findIndex((item) => item.id === body.project_id), 1);
+    return route.fulfill({ json: { project_id: body.project_id, deleted: true, backups_kept: ["output/backups/old-1"] } });
+  });
+  await page.goto("/?preview=1#/jobs");
+  await expect(page.locator('[data-job-id="live"] [data-delete-job]')).toHaveCount(0);
+  await page.getByText("Show archived (2)").click();
+  await expect(page.locator('[data-job-id="shared"] [data-delete-job]')).toHaveCount(0);
+  const remove = page.locator('[data-job-id="old"] [data-delete-job]');
+  page.once("dialog", (dialog) => dialog.dismiss());
+  await remove.click();
+  await expect(page.locator('[data-job-id="old"]')).toHaveCount(1);
+  expect(posts).toEqual([]);
+  page.once("dialog", (dialog) => {
+    expect(dialog.message()).toContain("2 Main St, Ryde");
+    return dialog.accept();
+  });
+  await remove.click();
+  await expect(page.locator("[data-jobs-status]")).toHaveText(
+    "“2 Main St, Ryde” was deleted. 1 backup copy is kept in output/backups; remove it by hand if needed.",
+  );
+  await expect(page.locator('[data-job-id="old"]')).toHaveCount(0);
+  expect(posts).toEqual([{ project_id: "old", confirm: "old" }]);
+});
+
+test("a refused delete says why and leaves the job", async ({ page }) => {
+  await page.route("**/api/projects", (route) => route.fulfill({ json: [job("old", "2 Main St, Ryde", 9.5, { archived: true, can_delete: true })] }));
+  await page.route("**/api/job-delete", (route) => route.fulfill({ status: 400, json: {
+    error: "The job can't be deleted while the load calculation is running. Stop it or wait for it to finish." } }));
+  await page.goto("/?preview=1#/jobs");
+  await page.getByText("Show archived (1)").click();
+  page.once("dialog", (dialog) => dialog.accept());
+  await page.locator('[data-job-id="old"] [data-delete-job]').click();
+  await expect(page.locator("[data-jobs-status]")).toHaveText(
+    "The job couldn’t be deleted: The job can't be deleted while the load calculation is running. Stop it or wait for it to finish.",
+  );
+  await expect(page.locator('[data-job-id="old"] [data-delete-job]')).toBeEnabled();
+});
+
 test("a load not ready for sizing is hollow and says Not ready; a ready one is plain", async ({ page }) => {
   const reason = "Windows haven't been read from the drawings yet.";
   await page.route("**/api/projects", (route) => route.fulfill({ json: [
