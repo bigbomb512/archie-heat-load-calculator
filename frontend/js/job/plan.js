@@ -123,7 +123,7 @@ function labelSize(outline, name, planWidth, detail = "") {
   const box = boxOf(outline.points);
   const fit = (lines, extra) => {
     const characters = Math.max(3, ...lines.map((line) => line.length), extra.length * 0.78);
-    const size = Math.min(planWidth * 0.026, (box.width * 0.82) / (characters * 0.58), (box.height * 0.26 * 2) / (lines.length + 1));
+    const size = Math.min(planWidth * 0.026, (box.width * 0.82) / (characters * 0.58), (box.height * 0.26 * 2) / (lines.length + (extra ? 1 : 0)));
     return size >= planWidth * 0.011 ? { size, lines, detail: extra } : null;
   };
   const words = name.split(" ");

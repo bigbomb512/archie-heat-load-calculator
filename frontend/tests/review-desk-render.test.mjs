@@ -161,3 +161,11 @@ test("an out-of-date load says updating counts the rooms, never 0 of them", () =
   assert.doesNotMatch(html, /0 of 14 cooled rooms counted/);
   assert.match(html, /14 cooled rooms · update the load to count them/);
 });
+
+// Codex review of the polish branch: a short, wide room dropped its area line but still kept room for it, so its name
+// gave way to a numbered marker.
+test("a short room whose area line is left off still shows its name", () => {
+  const wc = { room_id: "wc", name: "WC", page: 1, points: [[0, 0], [100, 0], [100, 35], [0, 35]], label_point: [50, 17.5], state: "not_cooled", line_style: "solid" };
+  const html = renderPage({ outlines: [wc], rooms: [{ room_id: "wc", name: "WC", area_m2: 4.2, state: "not_cooled" }] }, { page: 1, level_name: "First" }, { scaleWidth: 1000 });
+  assert.match(html, /<tspan class="job-plan-name"[^>]*>WC<\/tspan>/);
+});
