@@ -226,6 +226,36 @@ class HouseWindowsServiceTests(unittest.TestCase):
             self.assertEqual(saved["W4"], ("bed-1", 1))
             self.assertEqual(result["in_rooms_not_cooled"], [])
 
+    def test_a_window_found_in_a_room_not_cooled_is_not_also_given_to_a_room_by_its_name(self):
+        # Codex, 12 Dec 2026: W4 on the ensuite's wall on one sheet and next to "BEDROOM 3" on another ground-floor sheet
+        # was both left out and counted. The two readings compete, as a wall placement and a name do.
+        ensuite = {**TRACE, "trace_id": "ens-1", "room_id": "room-use:ground:ens", "room_label": "Ens", "openings": []}
+        with tempfile.TemporaryDirectory() as folder:
+            root = job(folder)
+            (root / "room_use_resolution.json").write_text(json.dumps({"dwelling_context": {"is_dwelling": True},
+                "records": [{"room_id": ensuite["room_id"], "space_scope": "not_cooled"}]}))
+            vector = json.loads((root / "vector_geometry.json").read_text())
+            vector["geometry_key_points"]["pages"].append({"page": 10, "coordinate_systems": {
+                "image_px": {"image_width": 2000, "image_height": 1400}}})
+            (root / "vector_geometry.json").write_text(json.dumps(vector))
+            (root / "page_inventory.json").write_text(json.dumps({"pages": {"20": {"page_type": "schedule", "title": "Window Schedule"},
+                "9": {"page_type": "floor_plan", "title": "Ground Floor"}, "10": {"page_type": "floor_plan", "title": "Ground Floor"}}}))
+            (root / "spatial_ocr.json").write_text(json.dumps({"pages": [{"page": 10,
+                "standalone_text_items": [{"text": "BEDROOM", "bbox": [700, 180, 760, 190]},
+                                          {"text": "3", "bbox": [762, 180, 770, 190]}]}]}))
+            def pages(number):
+                return (1000, 700, SCHEDULE if number == 20 else [word("W4", 150, 18)] if number == 9 else [word("W4", 750, 200)])
+            with patch.object(reviewer_room_geometry_service, "current_records", return_value=[ensuite]), \
+                 patch.object(reviewer_room_geometry_service, "post"), \
+                 patch.object(autonomous_tasks_service, "_p0_main_geometry_pages", return_value=[
+                     {"page": 9, "level_name": "Ground Floor"}, {"page": 10, "level_name": "Ground Floor"}]), \
+                 patch.object(autonomous_tasks_service, "_p0_context", return_value={"declared_mm_per_px": 5}), \
+                 patch.object(autonomous_tasks_service, "room_ceiling_height", return_value=2700):
+                result = house_windows_service.apply(None, {"review_dir": str(root)}, root, read_page=pages)
+            self.assertEqual([row["mark"] for row in result["in_rooms_not_cooled"]], ["W4"])
+            self.assertEqual(result["assigned_without_wall"], [])
+            self.assertTrue(any(row.get("mark") == "W4" and "competing" in row.get("reason", "") for row in result["unplaced"]))
+
     def test_version_is_v16(self):
         self.assertTrue(house_windows_service.VERSION.startswith("house-windows-text-v16"))
 

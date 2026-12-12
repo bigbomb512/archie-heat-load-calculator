@@ -372,7 +372,9 @@ def apply(web, project, root, read_page=None):
     for row in result["assigned_without_wall"]:
         mark = house_windows.normalized_mark(row["mark"])
         assigned_counts[mark] = assigned_counts.get(mark, 0) + 1
-    conflicted = {mark for mark, count in assigned_counts.items() if count > 1 or mark in placed_marks}
+    # A window already found in a room that isn't cooled competes with a name-only reading too (Codex, 12 Dec 2026).
+    found_marks = placed_marks | {house_windows.normalized_mark(row["mark"]) for row in result["in_rooms_not_cooled"]}
+    conflicted = {mark for mark, count in assigned_counts.items() if count > 1 or mark in found_marks}
     if conflicted:
         result["assigned_without_wall"] = [row for row in result["assigned_without_wall"]
                                             if house_windows.normalized_mark(row["mark"]) not in conflicted]
