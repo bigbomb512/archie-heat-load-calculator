@@ -1888,7 +1888,7 @@ def assemble(building, vision=None, contractor_overrides=None, source_fingerprin
             window_shgc = answered_shgc or (house_glass["shgc"] if house_glass else pack["profiles"].get(opening.get("glazing_choice"), profile)["shgc"])
             # The sun at an angle gets in less: the most similar ASHRAE window's SHGC by incidence angle (glazing_angle).
             angle_glass = glazing_angle.glass_type(window_u, window_shgc)
-            blind_factor, blind_note = glazing_angle.iac(opening.get("internal_shade"), angle_glass, window_shgc)
+            blind_factor, blind_note = glazing_angle.inside_shading(opening.get("internal_shade"), angle_glass, window_shgc)
             if site_sun and glazing_peak:
                 bearing = site_sun_model.surface_azimuth(opening_orientation, opening.get("azimuth_deg", candidate.get("azimuth_deg")))
                 glass_obstruction = _obstruction_values(opening.get("obstruction"))
