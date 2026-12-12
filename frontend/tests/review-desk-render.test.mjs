@@ -149,8 +149,11 @@ test("a small room's label, area line included, fits inside the room", () => {
   const size = Number(label[1]);
   const lines = [...label[2].matchAll(/<tspan class="(job-plan-name|job-plan-detail)"[^>]*>([^<]*)<\/tspan>/g)];
   for (const [, kind, text] of lines) {
-    const width = text.length * 0.58 * size * (kind === "job-plan-detail" ? 0.78 : 1);
-    assert.ok(width <= 60 * 0.82 + 0.01, `"${text}" is ${width.toFixed(1)} wide in a 60-wide room`);
+    // Letter widths of the bold label font in em (digits 0.6, "m" 0.84, space and point 0.26, others 0.6).
+    const em = [...text].reduce((sum, ch) => sum + (" .".includes(ch) ? 0.26 : ch === "m" ? 0.84 : /[A-Z]/.test(ch) ? 0.72 : 0.6), 0);
+    const width = em * size * (kind === "job-plan-detail" ? 0.78 : 1);
+    assert.ok(width <= 60 * 0.82 + 0.2, // the SVG rounds the font size to 0.1px
+      `"${text}" is ${width.toFixed(1)} wide in a 60-wide room`);
   }
   assert.match(label[2], /Ens/);
 });
@@ -178,4 +181,14 @@ test("a long area line gives way rather than shrink the name to a speck", () => 
   const size = Number(html.match(/class="job-plan-label"[^>]*font-size:([\d.]+)px/)[1]);
   assert.ok(size >= 20, `name is ${size}px`);
   assert.match(html, /<tspan class="job-plan-detail"[^>]*>4\.2 m²<\/tspan>/);
+});
+
+// Codex re-review: "WOMEN" in a 60-wide room was drawn at 17px, about 65 wide in the bold font, across both walls.
+// Capitals are wider than the 0.58 em the label maths assumed for every letter.
+test("a name in capitals is sized by its real width", () => {
+  const room = { room_id: "w", name: "WOMEN", page: 1, points: [[0, 0], [60, 0], [60, 40], [0, 40]], label_point: [30, 20], state: "not_cooled", line_style: "solid" };
+  const html = renderPage({ outlines: [room], rooms: [{ room_id: "w", name: "WOMEN", area_m2: 4.2, state: "not_cooled" }] }, { page: 1, level_name: "First" }, { scaleWidth: 1000 });
+  const label = html.match(/class="job-plan-label"[^>]*font-size:([\d.]+)px/);
+  // Manrope 700 capitals W, O, M, E, N together measure about 3.9 em.
+  if (label) assert.ok(Number(label[1]) * 3.9 <= 60 * 0.82 + 0.5, `WOMEN at ${label[1]}px`);
 });

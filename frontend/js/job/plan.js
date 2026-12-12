@@ -116,14 +116,32 @@ function roomDetail(room, shadeLoads) {
   return room.area_m2 == null ? "" : `${fmt(room.area_m2)} m²`;
 }
 
+// A line's width in em in the plan's bold label font (Manrope 700, measured by letter group): capitals are wider than
+// lower case, so "WOMEN" is about 3.9 em where five letters at an average 0.58 em would be 2.9.
+function textEm(text) {
+  let em = 0;
+  for (const ch of String(text)) {
+    if (ch === " " || ".,:'".includes(ch)) em += 0.26;
+    else if ("MW".includes(ch)) em += 0.92;
+    else if ("IJ".includes(ch)) em += 0.36;
+    else if (ch >= "A" && ch <= "Z") em += 0.72;
+    else if ("mw".includes(ch)) em += 0.84;
+    else if ("ijl".includes(ch)) em += 0.26;
+    else if ("frt".includes(ch)) em += 0.38;
+    else if (ch >= "a" && ch <= "z") em += 0.58;
+    else em += 0.6;
+  }
+  return em;
+}
+
 // A label about 2.6% of the plan's width, smaller in a small room; null when even the smallest size would not fit
 // (the room is then listed under the plan instead of crowding it). The area line under the name must fit too: it is
 // shortened to the area alone, then left off (the room card and room list still give it), before the name gives way.
 function labelSize(outline, name, planWidth, detail = "") {
   const box = boxOf(outline.points);
   const fit = (lines, extra) => {
-    const characters = Math.max(3, ...lines.map((line) => line.length), extra.length * 0.78);
-    const size = Math.min(planWidth * 0.026, (box.width * 0.82) / (characters * 0.58), (box.height * 0.26 * 2) / (lines.length + (extra ? 1 : 0)));
+    const widest = Math.max(1.74, ...lines.map(textEm), textEm(extra) * 0.78);
+    const size = Math.min(planWidth * 0.026, (box.width * 0.82) / widest, (box.height * 0.26 * 2) / (lines.length + (extra ? 1 : 0)));
     return size >= planWidth * 0.011 ? { size, lines, detail: extra } : null;
   };
   const words = name.split(" ");
