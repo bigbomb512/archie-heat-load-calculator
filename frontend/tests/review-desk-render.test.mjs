@@ -135,3 +135,22 @@ test("a room surface with missing load or U-value remains unknown", () => {
   assert.doesNotMatch(html, /<td>0\.0(?:0)?(?: kW)?<\/td>/);
   assert.match(html, /<td>unknown<\/td>[\s\S]+<td>unknown<\/td>/);
 });
+
+// Polish, 12 Dec 2026: the first-floor plan's small rooms (Ens, WC) had their "4.2 m² · not cooled" line spill into
+// the next room, because only the name was fitted to the room.
+test("a small room's label, area line included, fits inside the room", () => {
+  const small = { room_id: "ens", name: "Ens", page: 1, points: [[0, 0], [60, 0], [60, 150], [0, 150]], label_point: [30, 75], state: "not_cooled", line_style: "solid" };
+  const big = { room_id: "rumpus", name: "Rumpus", page: 1, points: [[100, 0], [1000, 0], [1000, 600], [100, 600]], label_point: [550, 300], state: "done", line_style: "solid" };
+  const html = renderPage({ outlines: [big, small], rooms: [{ room_id: "ens", name: "Ens", area_m2: 4.2, state: "not_cooled" }, { room_id: "rumpus", name: "Rumpus", area_m2: 31, state: "done" }] },
+    { page: 1, level_name: "First" }, { scaleWidth: 1000 });
+  const group = html.split('<g class="job-plan-room">').find((part) => part.includes('data-room-id="ens"'));
+  const label = group.match(/<text class="job-plan-label"[^>]*font-size:([\d.]+)px">(.*?)<\/text>/);
+  assert.ok(label, "Ens keeps a label");
+  const size = Number(label[1]);
+  const lines = [...label[2].matchAll(/<tspan class="(job-plan-name|job-plan-detail)"[^>]*>([^<]*)<\/tspan>/g)];
+  for (const [, kind, text] of lines) {
+    const width = text.length * 0.58 * size * (kind === "job-plan-detail" ? 0.78 : 1);
+    assert.ok(width <= 60 * 0.82 + 0.01, `"${text}" is ${width.toFixed(1)} wide in a 60-wide room`);
+  }
+  assert.match(label[2], /Ens/);
+});

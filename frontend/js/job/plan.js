@@ -117,13 +117,14 @@ function roomDetail(room, shadeLoads) {
 }
 
 // A label about 2.6% of the plan's width, smaller in a small room; null when even the smallest size would not fit
-// (the room is then listed under the plan instead of crowding it).
-function labelSize(outline, name, planWidth) {
+// (the room is then listed under the plan instead of crowding it). The area line under the name must fit too: it is
+// shortened to the area alone, then left off (the room card and room list still give it), before the name gives way.
+function labelSize(outline, name, planWidth, detail = "") {
   const box = boxOf(outline.points);
-  const fit = (lines) => {
-    const characters = Math.max(3, ...lines.map((line) => line.length));
+  const fit = (lines, extra) => {
+    const characters = Math.max(3, ...lines.map((line) => line.length), extra.length * 0.78);
     const size = Math.min(planWidth * 0.026, (box.width * 0.82) / (characters * 0.58), (box.height * 0.26 * 2) / (lines.length + 1));
-    return size >= planWidth * 0.011 ? { size, lines } : null;
+    return size >= planWidth * 0.011 ? { size, lines, detail: extra } : null;
   };
   const words = name.split(" ");
   // A long name in a narrow room goes on two lines before it gives up its label.
@@ -131,12 +132,17 @@ function labelSize(outline, name, planWidth) {
     ? words.map((_, index) => [words.slice(0, index + 1).join(" "), words.slice(index + 1).join(" ")]).slice(0, -1)
         .sort((a, b) => Math.max(a[0].length, a[1].length) - Math.max(b[0].length, b[1].length))[0]
     : null;
-  return fit([name]) || (split ? fit(split) : null);
+  const details = [...new Set([detail, detail.split(" · ")[0], ""])];
+  for (const extra of details) {
+    const label = fit([name], extra) || (split ? fit(split, extra) : null);
+    if (label) return label;
+  }
+  return null;
 }
 
-function outlineLabel(point, name, detail, label) {
+function outlineLabel(point, name, label) {
   const [x, y] = point;
-  const { size, lines } = label;
+  const { size, lines, detail } = label;
   const rows = lines.length + (detail ? 1 : 0);
   const top = y - size * 0.575 * (rows - 1) + size * 0.35;
   const names = lines.map((line, index) => `<tspan class="job-plan-name" x="${x}"${index ? ' dy="1.15em"' : ""}>${escapeHtml(line)}</tspan>`).join("");
@@ -222,7 +228,7 @@ export function renderPage(plan, page, options = {}) {
       const points = outline.points.map((point) => `${point[0]},${point[1]}`).join(" ");
       const level = outline.level ? `, ${escapeHtml(outline.level)}` : "";
       const detail = [roomDetail(room, options.shadeLoads), notCooled(outline, room) ? "not cooled" : ""].filter(Boolean).join(" · ");
-      const size = !silent && outline.label_point ? labelSize(outline, name, scaleWidth) : null;
+      const size = !silent && outline.label_point ? labelSize(outline, name, scaleWidth, detail) : null;
       let marker = "";
       if (!size && !silent) {
         let row = unlabelled.find((item) => item.name === name);
@@ -232,7 +238,7 @@ export function renderPage(plan, page, options = {}) {
         }
         marker = outlineMarker(outline.label_point || centreOf(outline.points), row.number, scaleWidth);
       }
-      return `<g class="job-plan-room"><polygon class="${classes}" points="${points}"${fill ? ` fill="${fill}" style="fill:${fill}"` : ""} data-room-id="${escapeHtml(outline.room_id)}" ${options.desk ? 'role="button" tabindex="0"' : 'role="img"'} aria-label="${escapeHtml(name)}${level}"/><title>${escapeHtml(name)}${level}${detail ? ` · ${escapeHtml(detail)}` : ""}</title>${size ? outlineLabel(outline.label_point, name, detail, size) : marker}</g>`;
+      return `<g class="job-plan-room"><polygon class="${classes}" points="${points}"${fill ? ` fill="${fill}" style="fill:${fill}"` : ""} data-room-id="${escapeHtml(outline.room_id)}" ${options.desk ? 'role="button" tabindex="0"' : 'role="img"'} aria-label="${escapeHtml(name)}${level}"/><title>${escapeHtml(name)}${level}${detail ? ` · ${escapeHtml(detail)}` : ""}</title>${size ? outlineLabel(outline.label_point, name, size) : marker}</g>`;
     })
     .join("");
   const windowMarks = (options.windows || []).filter(window => window.page === page.page).map(window => {
