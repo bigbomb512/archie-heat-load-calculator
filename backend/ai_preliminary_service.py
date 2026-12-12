@@ -3245,8 +3245,11 @@ def _attach_house_window_coverage(paths, report):
     assigned = len(window_state.get("assigned_without_wall") or [])
     unplaced = len(window_state.get("unplaced") or [])
     status = window_state.get("coverage_status") or "unresolved"
+    # Windows found in rooms that aren't cooled (an ensuite, the laundry) are left out of the load on purpose.
+    not_cooled = len(window_state.get("in_rooms_not_cooled") or [])
     report["glazing_coverage"] = {"status": status, "scheduled": scheduled,
-                                  "placed": placed, "assigned_without_wall": assigned, "unplaced": unplaced}
+                                  "placed": placed, "assigned_without_wall": assigned, "unplaced": unplaced,
+                                  **({"in_rooms_not_cooled": not_cooled} if not_cooled else {})}
     if status != "placed":
         message = (f"Glazing coverage is incomplete: {scheduled} scheduled windows, {placed} placed on walls, "
                    f"{assigned} assigned to rooms without wall outlines, {unplaced} placement issues. "

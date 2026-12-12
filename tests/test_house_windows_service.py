@@ -154,6 +154,18 @@ class HouseWindowsServiceTests(unittest.TestCase):
             self.assertIn("included-scope subtotal", report["warnings"][0])
             self.assertEqual(report["known_exclusions"][0]["component_type"], "glazing and solar")
 
+    def test_the_report_counts_windows_found_in_rooms_that_are_not_cooled(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "room_use_resolution.json").write_text(json.dumps({"dwelling_context": {"is_dwelling": True}}))
+            (root / "house_windows.json").write_text(json.dumps({"coverage_status": "placed", "windows_in_schedule": 3,
+                "placed": [{"mark": "W01"}, {"mark": "W02"}], "in_rooms_not_cooled": [{"mark": "W03"}], "unplaced": []}))
+            report = {"warnings": [], "known_exclusions": []}
+            ai_preliminary_service._attach_house_window_coverage(
+                {"root": root, "room_use": root / "room_use_resolution.json"}, report)
+            self.assertEqual(report["glazing_coverage"]["in_rooms_not_cooled"], 1)
+            self.assertEqual(report["warnings"], [])
+
     def run_apply(self, root, ceiling=2700):
         writes = []
         with patch.object(reviewer_room_geometry_service, "current_records", return_value=[TRACE]), \
