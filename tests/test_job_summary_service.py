@@ -304,6 +304,10 @@ UNRESOLVED = ("This figure leaves out every window. Glass is usually the largest
               "so the real answer will be much higher.")
 
 
+NONE_ON_A_WALL = ("No window is on a wall yet, so the sun on the glass isn't counted. "
+                  "The real answer could be much higher.")
+
+
 class ReadinessTests(unittest.TestCase):
     placed = {"coverage_status": "placed"}
 
@@ -321,6 +325,15 @@ class ReadinessTests(unittest.TestCase):
     def test_an_old_scan_without_a_status_is_judged_by_what_it_placed(self):
         self.assertEqual(service._readiness("current", {"placed": []}, 0), (False, UNRESOLVED))
         self.assertEqual(service._readiness("current", {"placed": [{"mark": "W1"}]}, 0), (True, ""))
+
+    def test_windows_in_the_schedule_with_none_on_a_wall_are_not_ready(self):
+        # The sample house (12 Dec 2026): "needs_review" with 0 windows on walls, 13 counted with no direction to the
+        # sun, was shown as "Ready for sizing".
+        unplaced = {"coverage_status": "needs_review", "windows_in_schedule": 19, "placed": [], "assigned_without_wall": [{"mark": "W05"}]}
+        ready, reason = service._readiness("current", unplaced, 0)
+        self.assertFalse(ready)
+        self.assertEqual(reason, NONE_ON_A_WALL)
+        self.assertEqual(service._readiness("current", {**unplaced, "placed": [{"mark": "W01"}]}, 0), (True, ""))
 
     def test_rule_4_building_only(self):
         self.assertEqual(service._readiness("building_only", self.placed, 2),

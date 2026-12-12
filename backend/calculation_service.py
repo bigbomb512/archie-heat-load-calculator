@@ -341,6 +341,12 @@ def run_job(web, project_id: str, step, fields: dict, project: dict | None = Non
 
     def model_and_calculate():
         step("model")
+        # A house's windows are placed on the rooms as they are now. The window step otherwise runs only when drawing
+        # questions are built, so rooms finished after it left the load with old placements (the sample house's full
+        # run, 12 Dec 2026: 0 of 19 windows on walls, 18 on the finished rooms). Unchanged rooms reuse the saved result;
+        # a change makes the inputs out of date, so the model below is rebuilt.
+        from backend import house_windows_service
+        house_windows_service.apply(web, web.project_by_id(project_id), paths["root"])
         input_set = ai_preliminary_service._read(paths["current_set"], {})
         if not input_set or ai_preliminary_service._stale_reasons(paths, input_set):
             ai_preliminary_service._assemble(web, web.project_by_id(project_id))

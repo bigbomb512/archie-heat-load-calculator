@@ -99,6 +99,11 @@ def _readiness(state, windows, uncounted, dwelling=True):
     if dwelling and (status == "unresolved" or status is None and not windows.get("placed")):
         return False, ("This figure leaves out every window. Glass is usually the largest summer load, "
                        "so the real answer will be much higher.")
+    # Windows in the schedule with none on a wall are counted without their direction to the sun (12 Dec 2026).
+    if (dwelling and windows.get("windows_in_schedule") and isinstance(windows.get("placed"), list)
+            and not windows["placed"]):
+        return False, ("No window is on a wall yet, so the sun on the glass isn't counted. "
+                       "The real answer could be much higher.")
     if state == "building_only":
         return False, "People, lights and appliances aren't included yet."
     # Out of date first: until the load is updated no room counts, so a count of uncounted rooms says nothing true
