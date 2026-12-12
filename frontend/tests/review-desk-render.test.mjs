@@ -169,3 +169,13 @@ test("a short room whose area line is left off still shows its name", () => {
   const html = renderPage({ outlines: [wc], rooms: [{ room_id: "wc", name: "WC", area_m2: 4.2, state: "not_cooled" }] }, { page: 1, level_name: "First" }, { scaleWidth: 1000 });
   assert.match(html, /<tspan class="job-plan-name"[^>]*>WC<\/tspan>/);
 });
+
+// Screenshot check of the polish branch: Ens kept "4.2 m² · not cooled" by shrinking its name to a third of the size
+// "4.2 m²" alone allowed. A long area line gives way when it would shrink the name below three quarters.
+test("a long area line gives way rather than shrink the name to a speck", () => {
+  const ens = { room_id: "ens", name: "Ens", page: 1, points: [[0, 0], [130, 0], [130, 150], [0, 150]], label_point: [65, 75], state: "not_cooled", line_style: "solid" };
+  const html = renderPage({ outlines: [ens], rooms: [{ room_id: "ens", name: "Ens", area_m2: 4.2, state: "not_cooled" }] }, { page: 1, level_name: "First" }, { scaleWidth: 1000 });
+  const size = Number(html.match(/class="job-plan-label"[^>]*font-size:([\d.]+)px/)[1]);
+  assert.ok(size >= 20, `name is ${size}px`);
+  assert.match(html, /<tspan class="job-plan-detail"[^>]*>4\.2 m²<\/tspan>/);
+});

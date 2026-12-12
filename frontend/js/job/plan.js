@@ -133,11 +133,11 @@ function labelSize(outline, name, planWidth, detail = "") {
         .sort((a, b) => Math.max(a[0].length, a[1].length) - Math.max(b[0].length, b[1].length))[0]
     : null;
   const details = [...new Set([detail, detail.split(" · ")[0], ""])];
-  for (const extra of details) {
-    const label = fit([name], extra) || (split ? fit(split, extra) : null);
-    if (label) return label;
-  }
-  return null;
+  const labels = details.map((extra) => fit([name], extra) || (split ? fit(split, extra) : null)).filter(Boolean);
+  if (!labels.length) return null;
+  // The fullest line wins unless it shrinks the name below three quarters of the size a shorter line allows.
+  const largest = Math.max(...labels.map((label) => label.size));
+  return labels.find((label) => label.size >= largest * 0.75);
 }
 
 function outlineLabel(point, name, label) {
