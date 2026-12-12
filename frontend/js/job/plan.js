@@ -116,14 +116,29 @@ function roomDetail(room, shadeLoads) {
   return room.area_m2 == null ? "" : `${fmt(room.area_m2)} m²`;
 }
 
+// Letter widths of the bundled Manrope in hundredths of an em, measured in headless Chromium (12 Dec 2026): names at
+// weight 700, the area line at 400, both with the page's tabular figures (every digit 0.62 em). "WOMEN" is 3.86 em
+// where the old flat 0.58 em a letter gave 2.9. Any other character (an emoji, Chinese) counts as a full em.
+const EM_CHARS = " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~\u00b2\u00b7\u2013";
+const EM_BOLD = new Map([...EM_CHARS].map((ch, index) => [ch, [25,36,47,93,63,90,67,26,45,45,46,57,30,42,30,43,62,62,62,62,62,62,62,62,62,62,34,34,64,75,64,55,91,67,63,74,70,59,52,73,72,28,50,65,53,86,72,75,64,75,66,66,61,72,64,98,66,61,66,42,43,42,68,66,54,58,62,58,62,60,38,62,63,28,29,54,28,90,63,62,62,62,40,54,43,63,55,80,55,56,53,45,30,45,72,41,27,54][index] / 100]));
+const EM_REGULAR = new Map([...EM_CHARS].map((ch, index) => [ch, [25,31,39,92,59,90,65,21,43,43,44,58,27,42,25,39,62,62,62,62,62,62,62,62,62,62,30,31,61,75,61,52,90,63,61,72,67,57,50,71,68,23,46,59,51,84,68,72,60,72,63,62,60,70,60,94,61,56,61,41,39,41,67,66,49,56,59,55,59,58,35,59,59,23,25,50,23,85,59,59,59,59,36,53,40,59,51,77,53,53,53,42,25,42,66,40,23,54][index] / 100]));
+
+function textEm(text, widths = EM_BOLD) {
+  let em = 0;
+  // An accented letter is about as wide as its base letter ("é" as "e").
+  for (const ch of String(text)) em += widths.get(ch) ?? widths.get(ch.normalize("NFD")[0]) ?? 1;
+  return em;
+}
+
 // A label about 2.6% of the plan's width, smaller in a small room; null when even the smallest size would not fit
-// (the room is then listed under the plan instead of crowding it).
-function labelSize(outline, name, planWidth) {
+// (the room is then listed under the plan instead of crowding it). The area line under the name must fit too: it is
+// shortened to the area alone, then left off (the room card and room list still give it), before the name gives way.
+function labelSize(outline, name, planWidth, detail = "") {
   const box = boxOf(outline.points);
-  const fit = (lines) => {
-    const characters = Math.max(3, ...lines.map((line) => line.length));
-    const size = Math.min(planWidth * 0.026, (box.width * 0.82) / (characters * 0.58), (box.height * 0.26 * 2) / (lines.length + 1));
-    return size >= planWidth * 0.011 ? { size, lines } : null;
+  const fit = (lines, extra) => {
+    const widest = Math.max(1.74, ...lines.map((line) => textEm(line)), textEm(extra, EM_REGULAR) * 0.78);
+    const size = Math.min(planWidth * 0.026, (box.width * 0.82) / widest, (box.height * 0.26 * 2) / (lines.length + (extra ? 1 : 0)));
+    return size >= planWidth * 0.011 ? { size, lines, detail: extra } : null;
   };
   const words = name.split(" ");
   // A long name in a narrow room goes on two lines before it gives up its label.
@@ -131,12 +146,17 @@ function labelSize(outline, name, planWidth) {
     ? words.map((_, index) => [words.slice(0, index + 1).join(" "), words.slice(index + 1).join(" ")]).slice(0, -1)
         .sort((a, b) => Math.max(a[0].length, a[1].length) - Math.max(b[0].length, b[1].length))[0]
     : null;
-  return fit([name]) || (split ? fit(split) : null);
+  const details = [...new Set([detail, detail.split(" · ")[0], ""])];
+  const labels = details.map((extra) => fit([name], extra) || (split ? fit(split, extra) : null)).filter(Boolean);
+  if (!labels.length) return null;
+  // The fullest line wins unless it shrinks the name below three quarters of the size a shorter line allows.
+  const largest = Math.max(...labels.map((label) => label.size));
+  return labels.find((label) => label.size >= largest * 0.75);
 }
 
-function outlineLabel(point, name, detail, label) {
+function outlineLabel(point, name, label) {
   const [x, y] = point;
-  const { size, lines } = label;
+  const { size, lines, detail } = label;
   const rows = lines.length + (detail ? 1 : 0);
   const top = y - size * 0.575 * (rows - 1) + size * 0.35;
   const names = lines.map((line, index) => `<tspan class="job-plan-name" x="${x}"${index ? ' dy="1.15em"' : ""}>${escapeHtml(line)}</tspan>`).join("");
@@ -222,7 +242,7 @@ export function renderPage(plan, page, options = {}) {
       const points = outline.points.map((point) => `${point[0]},${point[1]}`).join(" ");
       const level = outline.level ? `, ${escapeHtml(outline.level)}` : "";
       const detail = [roomDetail(room, options.shadeLoads), notCooled(outline, room) ? "not cooled" : ""].filter(Boolean).join(" · ");
-      const size = !silent && outline.label_point ? labelSize(outline, name, scaleWidth) : null;
+      const size = !silent && outline.label_point ? labelSize(outline, name, scaleWidth, detail) : null;
       let marker = "";
       if (!size && !silent) {
         let row = unlabelled.find((item) => item.name === name);
@@ -232,7 +252,7 @@ export function renderPage(plan, page, options = {}) {
         }
         marker = outlineMarker(outline.label_point || centreOf(outline.points), row.number, scaleWidth);
       }
-      return `<g class="job-plan-room"><polygon class="${classes}" points="${points}"${fill ? ` fill="${fill}" style="fill:${fill}"` : ""} data-room-id="${escapeHtml(outline.room_id)}" ${options.desk ? 'role="button" tabindex="0"' : 'role="img"'} aria-label="${escapeHtml(name)}${level}"/><title>${escapeHtml(name)}${level}${detail ? ` · ${escapeHtml(detail)}` : ""}</title>${size ? outlineLabel(outline.label_point, name, detail, size) : marker}</g>`;
+      return `<g class="job-plan-room"><polygon class="${classes}" points="${points}"${fill ? ` fill="${fill}" style="fill:${fill}"` : ""} data-room-id="${escapeHtml(outline.room_id)}" ${options.desk ? 'role="button" tabindex="0"' : 'role="img"'} aria-label="${escapeHtml(name)}${level}"/><title>${escapeHtml(name)}${level}${detail ? ` · ${escapeHtml(detail)}` : ""}</title>${size ? outlineLabel(outline.label_point, name, size) : marker}</g>`;
     })
     .join("");
   const windowMarks = (options.windows || []).filter(window => window.page === page.page).map(window => {

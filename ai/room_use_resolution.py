@@ -202,7 +202,7 @@ def _ai_candidate(rows, taxonomy):
             category_id = mapped[0] if len(mapped) == 1 else ""
         if category_id in taxonomy["categories"]:
             candidates.append({"category_id": category_id, "confidence": _confidence(row.get("confidence")), "row": row,
-                               "rationale": _text(row.get("room_use_rationale", row.get("rationale"))) or "AI-selected controlled room-use category.",
+                               "rationale": _text(row.get("room_use_rationale", row.get("rationale"))) or "Chosen by the AI drawing reader.",
                                "alternatives": [value for value in row.get("room_use_alternatives", []) if value in taxonomy["categories"]]})
     candidates.sort(key=lambda item: (-item["confidence"], item["category_id"]))
     return candidates[0] if candidates else None, candidates
@@ -253,7 +253,7 @@ def score_use_evidence(label, selected, context, dwelling=False):
         factors.append({"factor": "tenancy", "weight": 0, "reason": "Residential drawing context; dwelling room-use categories apply.",
                         "evidence": deepcopy(context.get("dwelling_evidence", []))})
         if selected in HOUSE_USES:
-            return {"taxonomy_id": selected, "confidence": .9, "rationale": f"House room label retained as {selected.replace('_', ' ')} in the evidenced dwelling context.",
+            return {"taxonomy_id": selected, "confidence": .9, "rationale": f"Named {label} on the drawings, in a house: used as {selected.replace('_', ' ')}.",
                     "factors": factors, "scores": {selected: 3}, "label_disagrees": False,
                     "alternatives": [], "decisive": True}
     if context.get("tenancy"):
@@ -318,7 +318,7 @@ def score_use_evidence(label, selected, context, dwelling=False):
     shown_use = chosen.replace("_", " ")
     rationale = (f'Named {label} on the drawing, but {"; ".join(reasons)}: used as {shown_use}.' if chosen != selected else
                  f'Use kept as {shown_use}. ' + ("; ".join(reasons) if decisive else
-                 "Available factors do not clearly establish a different use; the label is retained at reduced confidence."))
+                 "Nothing clearly points to a different use, so the drawing's name is kept at reduced confidence."))
     return {"taxonomy_id": chosen, "confidence": confidence, "rationale": rationale,
             "factors": factors, "scores": dict(sorted(scores.items())), "label_disagrees": chosen != selected,
             "alternatives": [key for key in ranked if key != chosen], "decisive": decisive}
@@ -388,27 +388,27 @@ def _record(room, taxonomy, source_fingerprints, existing=None, use_evidence=Non
     if override and override.get("taxonomy_id") not in taxonomy["categories"]:
         override = None
     if override:
-        selected, origin, score, rationale = override["taxonomy_id"], "contractor_override", 1.0, _text(override.get("note")) or "Contractor room-use override."
+        selected, origin, score, rationale = override["taxonomy_id"], "contractor_override", 1.0, _text(override.get("note")) or "Set by the contractor."
     elif len(direct) == 1:
-        selected, origin, score, rationale = direct[0], "direct_project_evidence", 0.9, "Explicit room label matches the controlled taxonomy."
+        selected, origin, score, rationale = direct[0], "direct_project_evidence", 0.9, "The room's name on the drawings matches this use."
     elif len(direct) > 1:
-        selected, origin, score, rationale = "generic_conditioned", "conflict", 0.35, "The room label matches competing controlled room-use categories."
+        selected, origin, score, rationale = "generic_conditioned", "conflict", 0.35, "The room's name matches more than one use, so a general cooled-room profile is used until you choose."
         alternatives = direct
         conflicts.append("Competing explicit room-label classifications.")
     elif ai:
         selected, origin, score, rationale = ai["category_id"], "ai_interpretation", ai["confidence"], ai["rationale"]
         alternatives = ai["alternatives"]
     else:
-        selected, origin, score, rationale = "generic_conditioned", "generic_fallback", 0.3, "No specific room-use evidence was available; a controlled generic conditioned-room profile is used for draft coverage."
+        selected, origin, score, rationale = "generic_conditioned", "generic_fallback", 0.3, "Nothing on the drawings shows what the room is used for, so a general cooled-room profile is used for now."
     assessment = None
     reviewed = next((row for row in reversed(room.get("ai", [])) if row.get("room_use_reviewed") is True), None)
     protected = taxonomy["categories"][selected]["space_scope"] in EXCLUDED_SCOPES or skill_context.get("calculation_scope_override") in EXCLUDED_SCOPES
     if not override and not protected and (existing or {}).get("space_scope") != "refrigeration_process" and reviewed and reviewed.get("room_use_category") in taxonomy["categories"]:
         selected, origin, score = reviewed["room_use_category"], "reviewer_decision", 1.0
-        rationale = reviewed.get("room_use_rationale") or "Reviewer-selected room use."
+        rationale = reviewed.get("room_use_rationale") or "Chosen by a reviewer."
     elif not override and not protected and (existing or {}).get("space_scope") == "refrigeration_process":
         selected, origin, score = (existing or {})["taxonomy_id"], "preserved_refrigeration_scope", .9
-        rationale = "Existing refrigeration scope is preserved; contents scoring cannot change it."
+        rationale = "Kept as a cold room; what is in the room can't change that."
     elif not override and not protected and use_evidence is not None:
         assessment = score_use_evidence(label, selected, use_evidence, dwelling=dwelling)
         selected, score, rationale = assessment["taxonomy_id"], assessment["confidence"], assessment["rationale"]
@@ -427,7 +427,7 @@ def _record(room, taxonomy, source_fingerprints, existing=None, use_evidence=Non
         category["space_scope"] = scope
     if dwelling and re.search(r"\bvoid\b", label, re.I):
         scope = "not_cooled"
-        rationale = "Void could not be associated with the room it opens into from current evidence; excluded as not cooled pending a geometry decision."
+        rationale = "Void: not cooled, because the drawings don't yet show which room it opens into."
         category = deepcopy(category)
         category["space_scope"] = scope
     scope_override = skill_context.get("calculation_scope_override")
@@ -587,7 +587,7 @@ def resolve_from_existing(artifact):
         if prior.get("override"):
             row.update({"taxonomy_id": category_id, "taxonomy_label": category["label"], "preliminary_profile_id": category.get("profile_id", ""),
                         "space_scope": category["space_scope"], "classification_origin": "contractor_override", "confidence_score": 1.0,
-                        "confidence_band": "high", "rationale": _text(prior["override"].get("note")) or "Contractor room-use override."})
+                        "confidence_band": "high", "rationale": _text(prior["override"].get("note")) or "Set by the contractor."})
         row["status"] = "excluded" if row["space_scope"] in EXCLUDED_SCOPES else "resolved"
         row["record_fingerprint"] = fingerprint({key: value for key, value in row.items() if key != "record_fingerprint"})
         rows.append(row)

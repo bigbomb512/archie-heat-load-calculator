@@ -695,6 +695,11 @@ body.job-preview {
   border-bottom: 1px solid var(--line-soft);
   vertical-align: top;
 }
+/* An area or load never breaks over two lines ("12.2 m²", "1.3 kW"); the long "how measured" line wraps instead. */
+.job-room-table td:nth-child(2),
+.job-room-table td:nth-child(3) {
+  white-space: nowrap;
+}
 .job-room-table thead th,
 .job-surface-table thead th {
   font-size: 13px;

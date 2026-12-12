@@ -79,3 +79,19 @@ test("the draft stamp repeats on every printed page", async ({ page }) => {
   await page.emulateMedia({ media: "print" });
   await expect(page.locator("[data-report-stamp]")).toHaveCSS("position", "fixed");
 });
+
+// Polish, 12 Dec 2026: at 1440px the All rooms table broke "12.2 m²" and "1.3 kW" over two lines.
+test("All rooms keeps each area and load on one line at 1440px", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  // The sample house's rooms carry a long "how measured" line under the name, which squeezed the number columns.
+  const label = "Measured at the sheet's printed scale only";
+  const rooms = plan.rooms.map((room) => ({ ...room, area_m2: room.area_m2 == null ? null : 12.2, phase1_kw: room.phase1_kw == null ? null : 1.3, area_label: label }));
+  await mockDesk(page, { currentPlan: { ...plan, rooms } });
+  await openDesk(page);
+  await page.getByRole("tab", { name: "All rooms", exact: true }).click();
+  await expect(page.locator(".job-room-table tbody tr").first()).toBeVisible();
+  const lines = await page.locator(".job-room-table tbody td:nth-child(2), .job-room-table tbody td:nth-child(3)").evaluateAll((cells) =>
+    cells.map((cell) => { const range = document.createRange(); range.selectNodeContents(cell); return [cell.textContent.trim(), new Set([...range.getClientRects()].map((rect) => Math.round(rect.top))).size]; }));
+  expect(lines.length).toBeGreaterThan(0);
+  for (const [text, count] of lines) expect(count, `"${text}"`).toBe(1);
+});
