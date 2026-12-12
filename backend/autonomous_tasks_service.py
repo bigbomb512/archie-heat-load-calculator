@@ -868,6 +868,62 @@ def _p0_label_points(root, page_number, context):
     return sorted(found)
 
 
+def _open_plan_cut_lines(context, walls, mm_per_px, raster_mode):
+    """The drawn lines an open-plan area is cut along (counter edges, wall stubs, steps) and the wall faces, as
+    [(start, end)]; an image-only plan has only its wall faces."""
+    objects = (context or {}).get("objects") or []
+    segments = [] if raster_mode or not objects else room_outline._straight_segments(
+        objects, mm_per_px, room_outline.PAIRED_WALL_MIN_RUN_MM, room_outline.hatch_styles(objects))
+    if walls is not None:
+        segments += [tuple(line.coords) for line in room_outline.wall_face_segments(walls, mm_per_px)]
+    return segments
+
+
+def _split_among_printed(shape, own_names, labels, cut_lines, mm_per_px):
+    """An outline the AI named after a room printed inside it, which holds other printed rooms too, is an open-plan
+    area: [(printed name, piece)] side by side, cut as an enclosed area is (room_outline.split_open_plan). None when it
+    holds fewer than two printed names, or none of `own_names`: a use name such as "Bedroom" round BED 2 and BED 3
+    may span walls, so it is left whole for review (the sample house's full run, 11 Dec 2026: Kitchen, Dining and
+    Family outlined as one 70 m² Family)."""
+    if shape is None or shape.is_empty or shape.geom_type != "Polygon":
+        return None
+    names = room_outline.labels_in_area(shape, labels, mm_per_px)
+    own = {str(name).casefold() for name in own_names}
+    if len(names) < 2 or not any(name.casefold() in own for name, _point in names):
+        return None
+    pieces = [(name, piece) for name, piece in room_outline.split_open_plan(shape, names, cut_lines, mm_per_px)
+              if not piece.is_empty]
+    if any(not name for name, _piece in pieces):
+        return None     # floor no printed name holds would be lost: the outline stays whole (Codex review, 11 Dec 2026)
+    return pieces if len(pieces) >= 2 else None
+
+
+def _less_traced_neighbours(outline, room, labels, traced, mm_per_px):
+    """(outline less the rooms traced beside it, their names) when an outline holding its own printed name also holds
+    the printed names of rooms already traced along its edge: an open-plan room drawn round the whole area again after
+    it was split (Codex review, 11 Dec 2026), which was saved whole and then thrown away as overlapping them. A traced
+    room wholly inside (a walled bar) is left to the nested-room subtraction. None otherwise."""
+    from shapely.geometry import Point
+    from shapely.ops import unary_union
+    shape = outline.buffer(0)
+    if shape.is_empty:
+        return None
+    inside = {name.casefold() for name, point in labels if shape.contains(Point(point))}
+    if str(room).casefold() not in inside:
+        return None
+    margin = room_outline.OPEN_PLAN_LABEL_REACH_MM / mm_per_px
+    beside = [(label, trace.buffer(0)) for label, trace in traced
+              if str(label).casefold() in inside and str(label).casefold() != str(room).casefold()]
+    beside = [(label, trace) for label, trace in beside if trace.area > 0
+              and shape.intersection(trace).area > 0.5 * trace.area and not trace.within(shape.buffer(-margin))]
+    if not beside:
+        return None
+    rest = shape.difference(unary_union([trace for _label, trace in beside]))
+    if rest.geom_type != "Polygon" or room_outline.area_m2(rest, mm_per_px) < 1.0:
+        return None
+    return rest, sorted({label for label, _trace in beside})
+
+
 def _split_open_plan_areas(areas, labels, context, walls, mm_per_px, raster_mode):
     """Each enclosed area that has two or more of the plan's room names printed in it, divided among them with
     straight cuts along the drawing's features (room_outline.split_open_plan). Areas with one name or none stay whole.
@@ -889,9 +945,7 @@ def _split_open_plan_areas(areas, labels, context, walls, mm_per_px, raster_mode
         owned.setdefault(owner, []).append((name, point))
     if not any(len({name for name, _ in rows}) > 1 for rows in owned.values()):
         return areas
-    segments = [] if raster_mode else room_outline._straight_segments(
-        context["objects"], mm_per_px, room_outline.PAIRED_WALL_MIN_RUN_MM, room_outline.hatch_styles(context["objects"]))
-    segments += [tuple(line.coords) for line in room_outline.wall_face_segments(walls, mm_per_px)]
+    segments = _open_plan_cut_lines(context, walls, mm_per_px, raster_mode)
     result = []
     for index, area in enumerate(areas):
         names = room_outline.labels_in_area(area, owned.get(index, []), mm_per_px)
@@ -2019,6 +2073,14 @@ def _retire_dropped_corner_outlines(project, root, page, subjects):
     for task in ("P0_room_outlines", "P0_unnamed_space"):
         dropped |= _dropped_spaces(_current_task(root, task, f"page-{page}"))
     dropped -= {str(room).casefold() for _target, room, _source, _sketches in subjects if room}
+    # A room of a sketch split among its printed rooms is still sketched, though it gets no corner question.
+    for task in ("P0_room_outlines", "P0_unnamed_space"):
+        value = (_current_task(root, task, f"page-{page}") or {}).get("validation")
+        value = value.get("result", value) if isinstance(value, dict) else value
+        value = value.get("spaces", []) if isinstance(value, dict) else value
+        for row in value if isinstance(value, list) else []:
+            if isinstance(row, dict) and (row.get("split_among") or row.get("open_plan_less")):
+                dropped -= {str(name).casefold() for name in [row.get("room"), *(row.get("split_among") or [])] if name}
     if not dropped:
         return
     try:
@@ -2057,8 +2119,12 @@ def _corner_subjects(root, page):
         dropped = _dropped_spaces(record)
         pieces = {}
         for row in value if isinstance(value, list) else []:
+            # A sketch split among the rooms printed in it, or saved less the rooms traced beside it, isn't redrawn from
+            # drawn corners: an open side has none, so the redraw follows the walls round the whole area again (the
+            # sample house's Family, 11 Dec 2026).
             if (isinstance(row, dict) and row.get("room") and len(row.get("points") or []) >= 3
-                    and str(row["room"]).casefold() not in dropped):
+                    and str(row["room"]).casefold() not in dropped and not row.get("split_among")
+                    and not row.get("open_plan_less")):
                 pieces.setdefault(row["room"], []).append(row["points"])
         removed = rooms_not_on_plan(root)
         for room, sketches in sorted(pieces.items()):
@@ -3949,42 +4015,26 @@ def _outlined_names_to_add(packet, validated, rooms):
 
 
 def _apply_p0_outlines(web, project, root, record, validated, *, defer=False):
-    from shapely.geometry import Polygon
+    from shapely.geometry import Point, Polygon
+    from shapely.ops import unary_union
     from backend import room_proposal
     context = _p0_context(root, record["packet"]["page"])
     labels = _p0_label_points(root, record["packet"]["page"], context)
     page_names = _p0_page_room_text(root, record["packet"]["page"])
-    reviews = []
+    name_reviews, reviews = {}, []
     validated = [dict(row) for row in validated]
-    for row in validated:
+    for index, row in enumerate(validated):
         row["room"], reason = room_outline.outline_printed_label(row["points"], row["room"], labels, page_names)
         if reason:
-            reviews.append(reason)
+            name_reviews[index] = reason
     asked_names = {str(name).casefold() for name in record["packet"].get("room_names", [])}
-    use_named = sorted({row["room"] for row in validated if row["room"].casefold() not in asked_names})
-    # Rooms named by their use (a space no printed name covers) must be in the room list before their outlines are saved.
-    room_proposal.save_use_named_rooms(root, "P0_room_outlines", record["packet"]["page"],
-                                       _page_level(root, record["packet"]["page"]), use_named, record["run_id"])
-    room_proposal.save_use_named_rooms(
-        root, "P0_room_outlines_read", record["packet"]["page"], _page_level(root, record["packet"]["page"]),
-        _outlined_names_to_add(record["packet"], validated, reviewer_room_geometry_service._rooms(
-            reviewer_room_geometry_service._paths({"review_dir": str(root)}))), record["run_id"], named_on_plan=True)
     calibration = record["packet"]["calibration"]
-    _walls, _areas, segments = _p0_walls_areas(root, record["packet"]["page"], context, calibration,
+    walls, _areas, segments = _p0_walls_areas(root, record["packet"]["page"], context, calibration,
         record["packet"].get("wall_style_ids", []), record["packet"].get("raster_mode", False))
     snap_px = 250 / record["packet"]["calibration"]["mm_per_px"]
     polygons = []
     tenancy = _tenancy_polygon(root, record["packet"]["page"])
     mm_per_px = float(calibration["mm_per_px"])
-    for row in validated:
-        reason = room_outline.outline_wall_review(row["points"], segments, mm_per_px, row.get("open_sides", ""))
-        if reason:
-            reviews.append(f"{row['room']}: {reason}")
-        snapped, report = room_outline.snap_polygon(row["points"], segments, snap_px)
-        note = (f"Open sides: {row.get('open_sides','')}; snapped {report['snapped_edges']}/{report['edges']} edges"
-                + ("; the AI's outline crossed itself and was split where it crossed" if row.get("repaired") else ""))
-        polygons.extend({"label":row["room"], "polygon":polygon, "method":"ai_outline_snapped", "note":note}
-                        for polygon in room_outline.clip_to_tenancy(snapped, tenancy, mm_per_px))
     # Rooms already traced on this page by the enclosed-wall step (e.g. a walled bar island) stay, and are taken off
     # an outer room drawn around them, like the rooms in this reply.
     asked = {str(name).casefold() for name in record["packet"].get("room_names", [])}
@@ -3995,13 +4045,96 @@ def _apply_p0_outlines(web, project, root, record, validated, *, defer=False):
                   and isinstance(row.get("points_image_px"), list) and len(row["points_image_px"]) >= 4]
     except (OSError, ValueError, TypeError, KeyError):
         others = []
+    snapped_rows = [room_outline.snap_polygon(row["points"], segments, snap_px) for row in validated]
+    # In a house, an outline holding its own printed name and other printed rooms is an open-plan area: it is split
+    # among them, less rooms already traced here, and any other outline of the same space in this reply goes with it
+    # (the sample house, 11 Dec 2026: Kitchen, Dining and Family each given the whole area's outline). A name printed
+    # inside another outline of the reply or a traced room isn't counted: a corridor round a powder room stays whole.
+    # Outlines of the same space are split together, as their union; the reply's other outlines and the rooms traced
+    # here are taken off first, and their names aren't pieces (Codex review, 11 Dec 2026).
+    # Two outlines that each hold several printed rooms and overlap aren't split: each would take the other's floor
+    # off. A traced room wholly inside (a walled bar) is left to the nested-room subtraction, not cut out.
+    split_rows, split_names, cut_lines = set(), set(), None
+    traced_shapes = [shape.buffer(0) for _label, shape in others]
+    traced_names = {str(label).casefold() for label, _shape in others}
+    several = {index for index, (snapped, _report) in enumerate(snapped_rows)
+               if len(room_outline.labels_in_area(snapped.buffer(0), labels, mm_per_px)) >= 2}
+    margin = room_outline.OPEN_PLAN_LABEL_REACH_MM / mm_per_px
+    for index, row in enumerate(validated):
+        if index in split_rows or not record["packet"].get("dwelling"):
+            continue
+        shape = snapped_rows[index][0].buffer(0)
+        group = [index] + [other for other in range(index + 1, len(validated)) if other not in split_rows
+                           and room_outline.same_space(shape, snapped_rows[other][0].buffer(0))]
+        group_names = {str(validated[member]["room"]).casefold() for member in group}
+        rest = [snapped_rows[other][0].buffer(0) for other in range(len(validated)) if other not in group]
+        rest_names = {str(validated[other]["room"]).casefold() for other in range(len(validated)) if other not in group}
+        candidates = [(name, point) for name, point in labels
+                      if name.casefold() not in traced_names and name.casefold() not in rest_names - group_names
+                      and not any(area.contains(Point(point)) for area in [*rest, *traced_shapes])]
+        area = unary_union([snapped_rows[member][0].buffer(0) for member in group])
+        if any(other in several and other not in group and snapped_rows[other][0].buffer(0).intersection(area).area > 0
+               for other in range(len(validated))):
+            continue
+        edge = [trace for trace in traced_shapes if trace.intersects(area) and not trace.within(area.buffer(-margin))]
+        if rest or edge:
+            area = area.difference(unary_union([*rest, *edge]))
+        if cut_lines is None:
+            cut_lines = _open_plan_cut_lines(context, walls, mm_per_px, record["packet"].get("raster_mode", False))
+        split = _split_among_printed(area, [validated[member]["room"] for member in group], candidates, cut_lines, mm_per_px)
+        if not split:
+            continue
+        names = sorted({name for name, _piece in split})
+        for member in group:
+            validated[member]["split_among"] = names
+            split_rows.add(member)
+        split_names.update(names)
+        report = snapped_rows[index][1]
+        note = (f"Split among the rooms printed in one open-plan outline ({', '.join(names)}); open sides: "
+                f"{row.get('open_sides', '')}; snapped {report['snapped_edges']}/{report['edges']} edges")
+        polygons.extend({"label": name, "polygon": polygon, "method": "ai_outline_snapped", "note": note}
+                        for name, piece in split for polygon in room_outline.clip_to_tenancy(piece, tenancy, mm_per_px))
+    reviews.extend(reason for index, reason in sorted(name_reviews.items()) if index not in split_rows)
+    for index, row in enumerate(validated):
+        if index in split_rows:
+            continue
+        reason = room_outline.outline_wall_review(row["points"], segments, mm_per_px, row.get("open_sides", ""))
+        if reason:
+            reviews.append(f"{row['room']}: {reason}")
+        snapped, report = snapped_rows[index]
+        trimmed = _less_traced_neighbours(snapped, row["room"], labels, others, mm_per_px) \
+            if record["packet"].get("dwelling") else None
+        note = (f"Open sides: {row.get('open_sides','')}; snapped {report['snapped_edges']}/{report['edges']} edges"
+                + ("; the AI's outline crossed itself and was split where it crossed" if row.get("repaired") else "")
+                + (f"; less {', '.join(trimmed[1])}, traced beside it in the same open-plan outline" if trimmed else ""))
+        if trimmed:
+            snapped = trimmed[0]
+            row["open_plan_less"] = trimmed[1]      # its sketch is the whole area: no corner redraw
+        polygons.extend({"label":row["room"], "polygon":polygon, "method":"ai_outline_snapped", "note":note}
+                        for polygon in room_outline.clip_to_tenancy(snapped, tenancy, mm_per_px))
+    unsplit = [row for index, row in enumerate(validated) if index not in split_rows]
+    use_named = sorted({row["room"] for row in unsplit if row["room"].casefold() not in asked_names})
+    # Rooms named by their use (a space no printed name covers) must be in the room list before their outlines are saved.
+    room_proposal.save_use_named_rooms(root, "P0_room_outlines", record["packet"]["page"],
+                                       _page_level(root, record["packet"]["page"]), use_named, record["run_id"])
+    listed = reviewer_room_geometry_service._rooms(reviewer_room_geometry_service._paths({"review_dir": str(root)}))
+    # A printed room an outline was split into becomes a room on this plan's level if it isn't one there yet.
+    from ai.page_inventory import level_key
+    here = level_key(_outline_plan_level(root, record["packet"]["page"]))
+    on_level = {str(room.get("label", "")).casefold() for room in listed
+                if not here or level_key(room.get("level_name")) == here}
+    room_proposal.save_use_named_rooms(
+        root, "P0_room_outlines_read", record["packet"]["page"], _page_level(root, record["packet"]["page"]),
+        sorted(set(_outlined_names_to_add(record["packet"], unsplit, listed))
+               | {name for name in split_names if name.casefold() not in on_level}),
+        record["run_id"], named_on_plan=True)
     # An outline of the same space as a room already traced here is the same floor under another name: it isn't counted again.
     polygons = [row for row in polygons if not any(room_outline.same_space(row["polygon"], shape) for _label, shape in others)]
     nested = room_outline.subtract_nested([(row["label"], row["polygon"]) for row in polygons] + others)
-    for row, (net, taken) in zip(polygons, nested):
-        if taken:   # a room drawn inside this one (a bar in the dining area): its floor is not counted twice
+    for row, (net, taken_inside) in zip(polygons, nested):
+        if taken_inside:   # a room drawn inside this one (a bar in the dining area): its floor is not counted twice
             row["net_polygon"] = net
-            row["conflict"] = f"Area excludes {', '.join(taken)}, drawn inside it."
+            row["conflict"] = f"Area excludes {', '.join(taken_inside)}, drawn inside it."
     rows = _p0_trace_rows(root, record, polygons)
     trace_kwargs = {"defer": True} if defer else {}
     # Only rooms this reply outlines again are replaced, with the outlines this step drew before. A room whose sketch
@@ -4015,7 +4148,10 @@ def _apply_p0_outlines(web, project, root, record, validated, *, defer=False):
                            if row.get("page") == record["packet"]["page"] and row.get("method") == "ai_outline_snapped"}
     except (OSError, ValueError, TypeError, KeyError):
         sketched_before = set()
-    replace = sorted(drawn | {row["room"] for row in validated if str(row["room"]).casefold() in sketched_before})
+    # A sketch absorbed into a split isn't redrawn under its own name: a room it names that is traced already keeps it.
+    replace = sorted(drawn | {row["room"] for row in validated
+                              if str(row["room"]).casefold() in sketched_before
+                              and (not row.get("split_among") or str(row["room"]).casefold() in asked)})
     prepared = reviewer_room_geometry_service.persist_ai_determined_traces(web, project, rows,
         record["run_id"], record["quality_label"], replace_pages=[record["packet"]["page"]],
         replace_room_labels=replace, **trace_kwargs)
@@ -4030,7 +4166,7 @@ def _apply_p0_unnamed_space(web, project, root, record, validated, *, defer=Fals
     """Save the untinted spaces as rooms named by their use: snapped to the drawn lines, less any traced room they
     overlap, and only when what is left is room-sized. Prefer a printed label inside the original outline so the
     sample house's BED 2/BED 3 don't become extra use-named bedrooms (10 Dec 2026)."""
-    from shapely.geometry import Polygon
+    from shapely.geometry import Point, Polygon
     from shapely.ops import unary_union
     from backend import room_proposal
     packet = record["packet"]
@@ -4043,14 +4179,16 @@ def _apply_p0_unnamed_space(web, project, root, record, validated, *, defer=Fals
         page_names = _p0_page_room_text(root, page)
     except (OSError, ValueError, KeyError, TypeError):
         labels, page_names = [], []
+    walls, raster_mode = None, True
     try:    # the drawn lines the outline snaps to, as for the open-plan outlines
         raster_mode = _p0_is_raster(root, page, context, calibration)
         wall_style_ids = [] if raster_mode else _page_wall_style_ids(root, page)[0]
         if wall_style_ids:
             wall_style_ids, _added = _completed_wall_styles(root, page, context, calibration, wall_style_ids)
-        _walls, _areas, segments = _p0_walls_areas(root, page, context, calibration, wall_style_ids, raster_mode)
+        walls, _areas, segments = _p0_walls_areas(root, page, context, calibration, wall_style_ids, raster_mode)
     except (OSError, ValueError, KeyError, TypeError):
         segments = []
+    cut_lines = None
     traced_rows = [row for row in reviewer_room_geometry_service.current_records(reviewer_room_geometry_service._paths(project))
                    if row.get("page") == page and len(row.get("points_image_px") or []) >= 4]
     traced = [Polygon(row["points_image_px"]).buffer(0) for row in traced_rows]
@@ -4068,12 +4206,12 @@ def _apply_p0_unnamed_space(web, project, root, record, validated, *, defer=Fals
     tenancy = _tenancy_polygon(root, page)
     polygons, dropped = [], []
     reviews, use_named, printed, renamed_from = [], set(), set(), set()
+    traced_names = {str(row.get("room_label", "")).casefold() for row in traced_rows}
+    split_given = set()
     for row in validated:
         room, name_review = room_outline.outline_printed_label(row["points"], row["room"], labels, page_names)
         if room != row["room"] and room.casefold() in claimed:
             room, name_review = row["room"], ""
-        if name_review:
-            reviews.append(name_review)
         polygon, report = room_outline.snap_polygon(row["points"], segments, 250 / mm_per_px) if segments else (Polygon(row["points"]), {"snapped_edges": 0, "edges": len(row["points"])})
         inside = room_outline.clip_to_tenancy(polygon, tenancy, mm_per_px, min_m2=0)
         polygon = unary_union(inside) if inside else Polygon()
@@ -4081,8 +4219,40 @@ def _apply_p0_unnamed_space(web, project, root, record, validated, *, defer=Fals
         pieces = [piece for piece in getattr(net, "geoms", [net]) if piece.geom_type == "Polygon" and not piece.is_empty
                   and room_outline.area_m2(piece, mm_per_px) >= room_outline.UNNAMED_SPACE_MIN_M2]
         if not pieces:
+            if name_review:
+                reviews.append(name_review)
             dropped.append({"room": room, "reason": "Mostly inside rooms already traced, or smaller than a room."})
             continue
+        # An open-plan space holding the AI's own printed name and others is split among them. A name counts only if
+        # its room isn't traced already, given to an earlier space here, or printed inside another space of the reply.
+        others = [Polygon(other["points"]).buffer(0) for other in validated if other is not row]
+        candidates = [(name, point) for name, point in labels
+                      if name.casefold() not in traced_names and name.casefold() not in split_given
+                      and not any(shape.contains(Point(point)) for shape in [*traced, *others])]
+        kept, split_names = [], []
+        for piece in pieces:
+            if cut_lines is None:
+                cut_lines = _open_plan_cut_lines(context, walls, mm_per_px, raster_mode)
+            split = _split_among_printed(piece, [row["room"]], candidates, cut_lines, mm_per_px)
+            if not split:
+                kept.append(piece)
+                continue
+            for name, part in split:
+                split_names.append(name)
+                printed.add(name)
+                claimed.add(name.casefold())
+                split_given.add(name.casefold())
+                polygons.append({"label": name, "polygon": part, "method": "ai_outline_snapped",
+                                 "note": (f"Split among the rooms printed in one open-plan space "
+                                          f"({', '.join(sorted({n for n, _p in split}))}): {row['reason']}")})
+        renamed_from.add(row["room"])
+        if split_names:
+            row["split_among"] = sorted(set(split_names))
+        if not kept:
+            continue
+        if name_review:
+            reviews.append(name_review)
+        pieces = kept
         if room == row["room"]:
             use_named.add(room)
         else:
