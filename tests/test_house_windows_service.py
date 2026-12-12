@@ -166,6 +166,18 @@ class HouseWindowsServiceTests(unittest.TestCase):
             self.assertEqual(report["glazing_coverage"]["in_rooms_not_cooled"], 1)
             self.assertEqual(report["warnings"], [])
 
+    def test_the_report_counts_a_window_read_on_several_sheets_once(self):
+        # Codex, 12 Dec 2026: one ensuite W4 read on three sheets is one window accounted for, not three.
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "room_use_resolution.json").write_text(json.dumps({"dwelling_context": {"is_dwelling": True}}))
+            (root / "house_windows.json").write_text(json.dumps({"coverage_status": "needs_review", "windows_in_schedule": 4,
+                "placed": [], "in_rooms_not_cooled": [{"mark": "W4"}, {"mark": "W04"}, {"mark": "W-4"}], "unplaced": []}))
+            report = {"warnings": [], "known_exclusions": []}
+            ai_preliminary_service._attach_house_window_coverage(
+                {"root": root, "room_use": root / "room_use_resolution.json"}, report)
+            self.assertEqual(report["glazing_coverage"]["in_rooms_not_cooled"], 1)
+
     def run_apply(self, root, ceiling=2700):
         writes = []
         with patch.object(reviewer_room_geometry_service, "current_records", return_value=[TRACE]), \
@@ -268,8 +280,8 @@ class HouseWindowsServiceTests(unittest.TestCase):
             self.assertEqual(result["assigned_without_wall"], [])
             self.assertTrue(any(row.get("mark") == "W4" and "competing" in row.get("reason", "") for row in result["unplaced"]))
 
-    def test_version_is_v16(self):
-        self.assertTrue(house_windows_service.VERSION.startswith("house-windows-text-v16"))
+    def test_version_is_v17(self):
+        self.assertTrue(house_windows_service.VERSION.startswith("house-windows-text-v17"))
 
     def test_a_glazed_door_in_the_schedule_is_tagged_and_placed(self):
         schedule = SCHEDULE + [word("Ground", 44, 237), word("Floor", 73, 237), word("D10", 130, 237),
@@ -416,6 +428,18 @@ class HouseWindowsServiceTests(unittest.TestCase):
             result, writes = self.run_apply(root)
             self.assertEqual(result["version"], house_windows_service.VERSION)
             self.assertEqual(len(writes), 1)
+
+    def test_a_v16_scan_is_replayed_so_windows_in_rooms_not_cooled_leave_the_load(self):
+        # Codex, 12 Dec 2026: v16 scans hold ensuite windows on cooled rooms; an unchanged fingerprint must not keep them.
+        with tempfile.TemporaryDirectory() as folder:
+            root = job(folder)
+            self.run_apply(root)
+            saved = json.loads((root / "house_windows.json").read_text())
+            saved["version"] = "house-windows-text-v16"
+            (root / "house_windows.json").write_text(json.dumps(saved))
+            result, writes = self.run_apply(root)
+            self.assertEqual(len(writes), 1)
+            self.assertIn("in_rooms_not_cooled", result)
 
     def test_new_outside_wall_classification_invalidates_window_scan(self):
         with tempfile.TemporaryDirectory() as folder:
