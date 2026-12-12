@@ -249,7 +249,8 @@ def _stream_rules(room, record):
             high = isinstance(shgc, (int, float)) and shgc > 0.5
             return fractions["window_conduction_high_shgc" if high else "window_conduction_low_shgc"], "nonsolar", None
         shade = str(surface.get("internal_shade") or (surface.get("window") or {}).get("internal_shade") or "").casefold()
-        if shade and shade not in {"none", "no"}:
+        from ai import glazing_angle
+        if glazing_angle.INSIDE_SHADING_COUNTED and shade and shade not in {"none", "no"}:
             return fractions["window_solar_inside_shade"], "nonsolar", None
         return fractions["window_solar_unshaded"], "solar", None
 

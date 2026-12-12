@@ -8,7 +8,7 @@ Gathered 9 Dec 2026 from `DECISIONS.md` and `TODO.md`. Ordered by how much the a
 
 ## Could move a house's peak by 10% or more
 
-**1. Glass behind inside blinds: what share of the sun's heat is radiant?**
+**1. Glass behind inside blinds: what share of the sun's heat is radiant?** *Answered 12 Dec 2026: the contractor ignores inside blinds and curtains, so they're no longer counted (DECISIONS.md). Only needed again if that changes.*
 - *Today:* `config/stored_heat.json` → `window_solar_inside_shade` is 0.0 (no source). All the sun's heat through
   blinded glass reaches the air in its own hour. Unshaded glass is 1.0 radiant and released over the day by the
   solar time series.

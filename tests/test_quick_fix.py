@@ -124,13 +124,21 @@ class ThroughTheCalculationTests(unittest.TestCase):
         model = reference.ai_preliminary.assemble({"spaces": []}, preliminary_proposal=proposal, site_location=reference.SITE,
                                                    design_weather_table=reference.DESIGN_TABLE, monthly_climate_table=reference.MONTHLY_TABLE)
         glazing = model["material"]["hourly_load_model"]["rooms"][0]["cooling_load"]["glazing_surfaces"][0]
-        self.assertEqual(glazing["window"]["internal_shading_factor"], 0.78)       # light venetian on the pack's glass
+        # 12 Dec 2026: inside blinds are recorded but not counted (the contractor's practice); the awning still counts.
+        self.assertEqual(glazing["internal_shade"]["kind"], "venetian")
+        self.assertEqual(glazing["window"]["internal_shading_factor"], 1.0)
         self.assertEqual(glazing["shade"]["depth_m"], 1.2)
+        with tempfile.TemporaryDirectory() as folder:
+            (Path(folder) / fix.FILE).write_text(json.dumps({"windows": {"Shop": {"shade": {"kind": "awning", "depth_m": 1.2, "gap_m": 0.2}}}}))
+            awning_only = fix.apply_windows(folder, reference.proposal(case))
+        awning_model = reference.ai_preliminary.assemble({"spaces": []}, preliminary_proposal=awning_only, site_location=reference.SITE,
+                                                         design_weather_table=reference.DESIGN_TABLE, monthly_climate_table=reference.MONTHLY_TABLE)
         _plain_model, plain = reference.run(case)
         shaded = reference.ai_preliminary.calculate(model)
         gain = lambda report: sum(reference.room_hour(report, 1, hour, "Shop")["glazing_solar"]["heat_gain_sensible_kw"]
                                   for hour in range(24))
-        self.assertLess(gain(shaded), 0.78 * gain(plain))         # the blind, and the awning's shadow on top
+        self.assertLess(gain(shaded), gain(plain))                                   # the awning's shadow
+        self.assertAlmostEqual(gain(shaded), gain(reference.ai_preliminary.calculate(awning_model)), places=6)   # the blind adds nothing
 
 
 class CooledChoiceTests(unittest.TestCase):
