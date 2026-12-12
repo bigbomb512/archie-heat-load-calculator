@@ -146,3 +146,16 @@ questions the build skipped. A person must decide them.
   task PR can then commit its own tick and decisions. Concurrent branches that edit the same queue lines or append
   decisions can still conflict, so merge or update those entries in sequence. Only these three files are staged; the
   checkout's other untracked files are left out.
+
+## 2026-12-12 — Windows stay in the room they stand in
+- **Choice:** scheduled windows are matched against every traced room on the plan, cooled or not (outdoor spaces
+  excluded). A window whose tag stands against a room that isn't cooled (ensuite, bathroom, laundry, robe, garage) is
+  listed in `house_windows.json` `in_rooms_not_cooled` and left out of the load. Before, only cooled rooms were offered,
+  so such windows were moved to the nearest cooled room up to 3 m away and counted there.
+- **Why:** checked on the drawings. Turramurra: W08, W13, W26 (ensuites), W14 (walk-in robe), W24 (bathroom) had gone to
+  bedrooms; sample house: W03 (laundry), W07 (garage), W15 (ensuite), W16 (bathroom). This is not a new calculation
+  method: it stops glass in one room being counted in another.
+- **Effect:** Turramurra 17.20 → 15.22 kW; sample house 16.37 → 15.98 kW (still Ready). Window scan v17, so saved scans are re-run.
+- **Known limits:** an untraced room (Turramurra's scullery, W11) still loses its window to the nearest traced cooled
+  room; W17 (above a void, tag on the balcony) is now listed unplaced instead of being counted on Sitting.
+- **Undo:** revert the PR; `on_plan` back to `cooled` in `backend/house_windows_service.py`.

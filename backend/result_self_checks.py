@@ -53,7 +53,8 @@ def findings(base_report, full_report, model, dwelling):
         return reasons
     glazing = (base_report or {}).get("glazing_coverage") or {}
     scheduled, placed = int(glazing.get("scheduled") or 0), int(glazing.get("placed") or 0)
-    if scheduled and placed < WINDOWS_PLACED_SHARE * scheduled:
+    # A window found in a room that isn't cooled is accounted for, not missing (12 Dec 2026).
+    if scheduled and placed + int(glazing.get("in_rooms_not_cooled") or 0) < WINDOWS_PLACED_SHARE * scheduled:
         reasons.append(_blocks(f"Only {placed} of the {scheduled} windows in the window schedule are on a room's wall, "
                                "so glass and its sun may be missing."))
     peak = (full_report or {}).get("included_scope_peak") or {}
