@@ -155,7 +155,7 @@ questions the build skipped. A person must decide them.
 - **Why:** checked on the drawings. Turramurra: W08, W13, W26 (ensuites), W14 (walk-in robe), W24 (bathroom) had gone to
   bedrooms; sample house: W03 (laundry), W07 (garage), W15 (ensuite), W16 (bathroom). This is not a new calculation
   method: it stops glass in one room being counted in another.
-- **Effect:** Turramurra 17.20 → 15.22 kW; sample house 16.37 → 15.98 kW (still Ready).
+- **Effect:** Turramurra 17.20 → 15.22 kW; sample house 16.37 → 15.98 kW (still Ready). Window scan v17, so saved scans are re-run.
 - **Known limits:** an untraced room (Turramurra's scullery, W11) still loses its window to the nearest traced cooled
   room; W17 (above a void, tag on the balcony) is now listed unplaced instead of being counted on Sitting.
 - **Undo:** revert the PR; `on_plan` back to `cooled` in `backend/house_windows_service.py`.
