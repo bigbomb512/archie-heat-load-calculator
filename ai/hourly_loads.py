@@ -14,7 +14,7 @@ from ai.design_requirements import (
 )
 from ai.heat_loads import contribution, envelope_load, equipment_load, infiltration_load, lighting_load, outside_air_load, people_load, solar_load, transfer_air_load
 from ai.infiltration_gate import METHOD_ID as INFILTRATION_METHOD_ID, empty_infiltration_method_gate, gate_is_approved, validate_infiltration_method_gate
-from ai.glazing_calculation import calculate_glazing, corrected_glass_area, glass_area, glazing_conduction, manual_solar_transmission
+from ai.glazing_calculation import calculate_glazing, corrected_glass_area, glass_area, glazing_conduction, manual_solar_transmission, counted_internal_factor
 from ai.glazing_gate import empty_glazing_method_gate, gate_is_approved as glazing_gate_is_approved, validate_glazing_method_gate, weather_facade_gate_is_approved
 from ai.shading_gate import empty_shading_method_gate, gate_is_approved as shading_gate_is_approved, validate_shading_method_gate
 from ai.shading_geometry import geometric_shading_factor
@@ -1597,7 +1597,7 @@ def glazing_contributions(room, profiles, hour, weather, glazing_gate, shading_g
                 incident = preliminary_hourly_solar(surface, scenario_id, hour, float(manual.get("incident_solar_w_m2", 0) or 0)) * factor
                 property_name = "shgc" if window.get("shgc") not in (None, "") else "solar_transmission_factor"
                 solar = manual_solar_transmission(incident, corrected, window[property_name],
-                                                  manual.get("external_shading_factor", 1), window["internal_shading_factor"])
+                                                  manual.get("external_shading_factor", 1), counted_internal_factor(window["internal_shading_factor"]))
             except (KeyError, TypeError, ValueError):
                 continue
             inputs = {
