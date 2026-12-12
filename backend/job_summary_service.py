@@ -75,7 +75,7 @@ def _coverage(answer, todos, windows, dwelling, typical, weather):
     elif windows.get("coverage_status") == "unresolved" or not windows.get("windows_in_schedule"):
         window = cell("windows", "Windows", "stop", "Schedule not read")
     else:
-        total, placed = windows["windows_in_schedule"], len(windows.get("placed") or [])
+        total, placed = windows["windows_in_schedule"], len(windows.get("placed") or []) + len(windows.get("in_rooms_not_cooled") or [])
         tone = "stop" if not placed else "ok" if windows.get("coverage_status") == "placed" else "warn"
         window = cell("windows", "Windows", tone, f"{placed} of {total} on walls")
     if "site" in kinds:

@@ -173,6 +173,59 @@ class HouseWindowsServiceTests(unittest.TestCase):
             self.assertTrue(post.call_args.kwargs["_defer_evidence_rebuild"])
             build.assert_called_once()
 
+    def test_a_window_in_a_room_that_is_not_cooled_stays_there_and_is_not_counted(self):
+        # Turramurra, 12 Dec 2026: only cooled rooms were offered to the tags, so W08 and W13 (ensuite walls) and W11
+        # (scullery wall) went to the nearest cooled room up to 3 m away and added their glass to its load.
+        ensuite = {**TRACE, "trace_id": "ens-1", "room_id": "room-use:ground:ens", "room_label": "Ens",
+                   "points_image_px": [[1250, 0], [1650, 0], [1650, 800], [1250, 800], [1250, 0]],
+                   "edges": [{"index": 1, "boundary": "external"}], "openings": []}
+        # The bedroom's right wall faces outside too (past the ensuite's end), as at Turramurra.
+        bedroom = {**TRACE, "edges": [*TRACE["edges"], {"index": 1, "boundary": "external"}]}
+        plan = [word("BED", 300, 200), word("ENS", 700, 200), word("W4", 832, 200), word("W6", 300, 392)]
+        with tempfile.TemporaryDirectory() as folder:
+            root = job(folder)
+            (root / "room_use_resolution.json").write_text(json.dumps({
+                "dwelling_context": {"is_dwelling": True, "evidence": []},
+                "records": [{"room_id": TRACE["room_id"], "space_scope": "comfort_hvac"},
+                            {"room_id": ensuite["room_id"], "space_scope": "not_cooled"}]}))
+            writes = []
+            with patch.object(reviewer_room_geometry_service, "current_records", return_value=[bedroom, ensuite]), \
+                 patch.object(reviewer_room_geometry_service, "post", side_effect=lambda _web, _project, body, **_kwargs: writes.append(body)), \
+                 patch.object(autonomous_tasks_service, "room_ceiling_height", return_value=2700):
+                result = house_windows_service.apply(None, {"id": "house"}, root,
+                                                     read_page=lambda number: (1000, 700, SCHEDULE if number == 20 else plan))
+            saved = {row["mark"]: body["trace_id"] for body in writes for row in body["openings"]
+                     if row.get("declaration_source") == "drawing_text"}
+            self.assertEqual(saved, {"W6": "bed-1"})                 # W4 isn't put on the bedroom
+            self.assertNotIn("W4", [row["mark"] for row in result["placed"]])
+            self.assertEqual([(row["mark"], row["room"]) for row in result["in_rooms_not_cooled"]], [("W4", "Ens")])
+            self.assertNotIn("W4", [row["mark"] for row in result["assigned_without_wall"]])
+
+    def test_an_outdoor_space_never_owns_a_window(self):
+        # Turramurra W17: its tag stands inside the traced balcony, but a balcony is outside; the window belongs to the
+        # room on the other side of the wall, so it still counts there.
+        balcony = {**TRACE, "trace_id": "bal-1", "room_id": "room-use:ground:balcony", "room_label": "Balcony",
+                   "points_image_px": [[1250, 0], [1650, 0], [1650, 800], [1250, 800], [1250, 0]],
+                   "edges": [{"index": 1, "boundary": "external"}], "openings": []}
+        bedroom = {**TRACE, "edges": [*TRACE["edges"], {"index": 1, "boundary": "external"}]}
+        plan = [word("BED", 300, 200), word("W4", 640, 200), word("W6", 300, 392)]
+        with tempfile.TemporaryDirectory() as folder:
+            root = job(folder)
+            (root / "room_use_resolution.json").write_text(json.dumps({
+                "dwelling_context": {"is_dwelling": True, "evidence": []},
+                "records": [{"room_id": TRACE["room_id"], "space_scope": "comfort_hvac"},
+                            {"room_id": balcony["room_id"], "space_scope": "not_cooled", "taxonomy_id": "outdoor"}]}))
+            writes = []
+            with patch.object(reviewer_room_geometry_service, "current_records", return_value=[bedroom, balcony]), \
+                 patch.object(reviewer_room_geometry_service, "post", side_effect=lambda _web, _project, body, **_kwargs: writes.append(body)), \
+                 patch.object(autonomous_tasks_service, "room_ceiling_height", return_value=2700):
+                result = house_windows_service.apply(None, {"id": "house"}, root,
+                                                     read_page=lambda number: (1000, 700, SCHEDULE if number == 20 else plan))
+            saved = {row["mark"]: (body["trace_id"], row["edge_index"]) for body in writes for row in body["openings"]
+                     if row.get("declaration_source") == "drawing_text"}
+            self.assertEqual(saved["W4"], ("bed-1", 1))
+            self.assertEqual(result["in_rooms_not_cooled"], [])
+
     def test_version_is_v16(self):
         self.assertTrue(house_windows_service.VERSION.startswith("house-windows-text-v16"))
 

@@ -180,6 +180,15 @@ def apply(web, project, root, read_page=None):
     invalid_traces = [row for row in records if not _same_plan_level(row, plan_levels)]
     cooled = [row for row in records if scopes.get(row.get("room_id")) in COOLED
               and _same_plan_level(row, plan_levels)]
+    # Every traced room on its plan takes the tags standing against it, cooled or not: a window in an ensuite or a
+    # scullery stays there, out of the load, rather than going to the nearest cooled room up to 3 m away (Turramurra
+    # W08, W11 and W13, 12 Dec 2026). Only the cooled rooms' windows are saved and counted.
+    # An outdoor space (a balcony, an alfresco) is the outside, so it never owns a window: a tag standing on a balcony
+    # belongs to the room across the wall (Turramurra W17).
+    outdoor = {row.get("room_id") for row in read_json(root / "room_use_resolution.json").get("records", [])
+               if isinstance(row, dict) and row.get("taxonomy_id") == "outdoor"}
+    on_plan = [row for row in records if _same_plan_level(row, plan_levels) and row.get("room_id") not in outdoor]
+    cooled_ids = {row.get("trace_id") for row in cooled}
     systems = {page.get("page"): page.get("coordinate_systems", {}).get("image_px", {})
                for page in read_json(root / "vector_geometry.json").get("geometry_key_points", {}).get("pages", [])}
     spatial_pages = {page.get("page"): page for page in read_json(root / "spatial_ocr.json").get("pages", [])}
@@ -188,7 +197,7 @@ def apply(web, project, root, read_page=None):
     inputs = {"version": VERSION, "pdf": str(source), "schedule_pages": schedule_pages,
               "plan_levels": plan_levels,
               "traces": [{key: row.get(key) for key in ("trace_id", "room_id", "page", "points_image_px", "calibration", "edges")}
-                         for row in cooled],
+                         for row in on_plan],
               "scopes": scopes, "spatial_fingerprint": _fingerprint(spatial_pages)}
     if source and Path(source).exists():
         stat = Path(source).stat()
@@ -200,6 +209,7 @@ def apply(web, project, root, read_page=None):
     result = {"schema_version": 1, "version": VERSION, "fingerprint": fingerprint, "schedule_pages": schedule_pages,
               "windows_in_schedule": 0, "skylights": [], "doors_not_counted": [], "unread_schedule_rows": [],
               "placed": [], "assigned_without_wall": [], "unplaced": [], "walls_taken_as_outside": [],
+              "in_rooms_not_cooled": [],
               "invalid_traces": [{"room": row.get("room_label"), "page": row.get("page"),
                                   "level_name": row.get("level_name"), "plan_level": plan_levels.get(row.get("page")),
                                   "reason": "Room trace is assigned to a different level than its plan page."}
@@ -229,7 +239,7 @@ def apply(web, project, root, read_page=None):
             result["blocked"] = "No window schedule could be read. Glazing coverage is unresolved; inspect the window schedule or elevations."
             result["unplaced"].append({"reason": result["blocked"]})
         by_page = {}
-        for trace in cooled:
+        for trace in on_plan:
             by_page.setdefault(trace.get("page"), []).append(trace)
         run_id = f"house-windows-{fingerprint[:12]}"
         # Every main plan, not only those with a traced cooled room: a floor with no outlines still has windows, which
@@ -264,6 +274,10 @@ def apply(web, project, root, read_page=None):
             # printed-label step below, whose tags and labels are in PDF points.
             placed = house_windows.place_windows(placement_tags, windows, rooms, scale / sx)
             result["unplaced"] += placed["unplaced"]
+            names = {trace["trace_id"]: trace.get("room_label") for trace in traces}
+            result["in_rooms_not_cooled"] += [{"mark": row["mark"], "page": page, "room": names.get(row["trace_id"]),
+                                               "width_m": row["width_m"], "tag_position": row["tag_position"]}
+                                              for row in placed["openings"] if row["trace_id"] not in cooled_ids]
             traced_ids = {trace.get("room_id") for trace in records if trace.get("page") == page}
             labels = _untraced_labels(spatial_pages.get(page, {}), level or plan_levels.get(page) or "Unassigned level", traced_ids)
             placed_marks = {house_windows.normalized_mark(row["mark"]) for row in placed["openings"]}
@@ -296,7 +310,7 @@ def apply(web, project, root, read_page=None):
             by_trace = {}
             for opening in placed["openings"]:
                 by_trace.setdefault(opening["trace_id"], []).append(opening)
-            for trace in traces:
+            for trace in [row for row in traces if row["trace_id"] in cooled_ids]:
                 new = by_trace.get(trace["trace_id"], [])
                 if not new and not any(row.get("declaration_source") == "drawing_text" for row in trace.get("openings", [])):
                     continue
@@ -367,6 +381,7 @@ def apply(web, project, root, read_page=None):
     assigned_marks = {house_windows.normalized_mark(row["mark"]) for row in result["assigned_without_wall"]}
     result["unplaced"] = [row for row in result["unplaced"] if house_windows.normalized_mark(row.get("mark", "")) not in assigned_marks]
     unplaced_marks = {house_windows.normalized_mark(row.get("mark", "")) for row in result["unplaced"]}
+    unplaced_marks |= {house_windows.normalized_mark(row["mark"]) for row in result["in_rooms_not_cooled"]}
     for window in windows:
         mark = house_windows.normalized_mark(window.get("mark", ""))
         if mark and mark not in placed_marks and mark not in assigned_marks and mark not in unplaced_marks:
