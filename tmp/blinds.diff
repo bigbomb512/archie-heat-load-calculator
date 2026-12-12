@@ -1,0 +1,191 @@
+commit ce6144a96125f701ba527296968fe71c0efac8be
+Author: bigbomb512 <jeremyzheng512@gmail.com>
+Date:   Sat Dec 12 21:08:01 2026 +1100
+
+    Inside blinds and curtains are not counted in the load (contractor's practice, 12 Dec 2026)
+    
+    A blind read from the schedule or entered on the Fix screen is still recorded and shown as
+    "shown but not counted"; it no longer changes the glass gain or its timing. Resolves the
+    9 Dec [needs engineer] entry where blinds raised a house's peak.
+    
+    Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+diff --git a/DECISIONS.md b/DECISIONS.md
+index ced953a..c3346f8 100644
+--- a/DECISIONS.md
++++ b/DECISIONS.md
+@@ -5,6 +5,17 @@ questions the build skipped. A person must decide them.
+ 
+ <!-- Newest first. -->
+ 
++## 2026-12-12: inside blinds and curtains are not counted in the load (resolves the 2026-12-09 entry)
++- **Source:** the mechanical contractor's answer, passed on by the owner on 12 Dec 2026: ignore curtains and blinds
++  when working out the heat load. Occupants open them, and the design day can't assume they're shut.
++- **Choice:** `ai/glazing_angle.py` `INSIDE_SHADING_COUNTED = False`. A blind read from the window schedule or entered
++  on the Fix screen is still recorded and shown, with the note "shown but not counted". It no longer changes the glass
++  gain (no IAC) or its timing (the glass keeps the unshaded stored-heat path). `window_solar_inside_shade` is no longer
++  used. Every building type is covered, houses and shops alike.
++- **Effect:** none of the 31 saved jobs had a blind recorded, so no saved result changes. The 9 Dec case (job
++  `…1795427419`, light venetian blinds on every window) is back to its no-blind load (see the PR).
++- **Undo:** set `INSIDE_SHADING_COUNTED = True`. The 9 Dec question then needs a cited radiant fraction first.
++
+ ## 2026-12-09: inside blinds raise the peak load [needs engineer]
+ - **Found:** on a copy of job `…1795427419`, light venetian blinds on every window (Fix tab) take the building load from
+   18.43 to 23.84 kW (+29%), and the peak moves from 15:00 to 13:00. The day's heat through the glass falls 38% (178 →
+diff --git a/TODO.md b/TODO.md
+index 6770010..634ac40 100644
+--- a/TODO.md
++++ b/TODO.md
+@@ -107,8 +107,8 @@ manufacturer data from the web), wall-legend U-values, safety-factor, sign-polic
+ - **Tested together:** #79, #81, #83, #80, #82, #84, #85, #86 and #87 merged in that order. Smoke gate 259, Playwright
+   157, Turramurra 14.48 kW. There is one small conflict between #81 and #87 in `summary.js`; how to resolve it is in a
+   comment on #87.
+-- **[needs engineer]:** inside blinds raise the peak (`window_solar_inside_shade` is 0.0 with no source), with ten more
+-  questions in `docs/ENGINEER_QUESTIONS.md`.
++- **[answered 12 Dec 2026]:** inside blinds raised the peak; the contractor ignores blinds and curtains, so they're no
++  longer counted (DECISIONS.md). Ten more questions are in `docs/ENGINEER_QUESTIONS.md`.
+ - **Needs a decision:**
+   - the Jobs list can say Ready where the job page counts uncounted rooms (options in a comment on #81);
+   - parking or closing #27 and #42–#46;
+diff --git a/ai/ai_preliminary.py b/ai/ai_preliminary.py
+index ff3eb3e..b373820 100644
+--- a/ai/ai_preliminary.py
++++ b/ai/ai_preliminary.py
+@@ -1888,7 +1888,7 @@ def assemble(building, vision=None, contractor_overrides=None, source_fingerprin
+             window_shgc = answered_shgc or (house_glass["shgc"] if house_glass else pack["profiles"].get(opening.get("glazing_choice"), profile)["shgc"])
+             # The sun at an angle gets in less: the most similar ASHRAE window's SHGC by incidence angle (glazing_angle).
+             angle_glass = glazing_angle.glass_type(window_u, window_shgc)
+-            blind_factor, blind_note = glazing_angle.iac(opening.get("internal_shade"), angle_glass, window_shgc)
++            blind_factor, blind_note = glazing_angle.inside_shading(opening.get("internal_shade"), angle_glass, window_shgc)
+             if site_sun and glazing_peak:
+                 bearing = site_sun_model.surface_azimuth(opening_orientation, opening.get("azimuth_deg", candidate.get("azimuth_deg")))
+                 glass_obstruction = _obstruction_values(opening.get("obstruction"))
+diff --git a/ai/glazing_angle.py b/ai/glazing_angle.py
+index 52326dc..f822c57 100644
+--- a/ai/glazing_angle.py
++++ b/ai/glazing_angle.py
+@@ -73,6 +73,23 @@ def diffuse_modifier(kind):
+     return GLASS[kind]["diffuse"] / GLASS[kind]["shgc"][0]
+ 
+ 
++# Inside blinds and curtains are not counted in the load: occupants open them, and the design day can't assume they're
++# shut (mechanical contractor, via the owner, 12 Dec 2026; DECISIONS.md). iac() keeps the ASHRAE values for if that
++# changes. The stored-heat step (ai/stored_heat_rooms.py) reads this too, so a blind can't change the load's timing.
++INSIDE_SHADING_COUNTED = False
++
++
++def inside_shading(shade, kind, shgc=None):
++    """(factor, note) for an inside blind or curtain on this glass: 1.0 with a note while they aren't counted."""
++    if not isinstance(shade, dict) or not shade.get("kind"):
++        return 1.0, ""
++    if not INSIDE_SHADING_COUNTED:
++        device = {"venetian": "venetian blinds", "roller": "roller blinds", "curtain": "curtains"}.get(
++            str(shade["kind"]).casefold(), f"{str(shade['kind']).casefold()} blinds")
++        return 1.0, f"Inside {device} are shown but not counted: the load is worked out as if they are open."
++    return iac(shade, kind, shgc)
++
++
+ def iac(shade, kind, shgc=None):
+     """(IAC, note) for an inside blind or shade on this glass; (1.0, note) when there is none or it can't be credited.
+ 
+diff --git a/ai/stored_heat_rooms.py b/ai/stored_heat_rooms.py
+index 4d7fcfe..d0f9eb7 100644
+--- a/ai/stored_heat_rooms.py
++++ b/ai/stored_heat_rooms.py
+@@ -249,7 +249,8 @@ def _stream_rules(room, record):
+             high = isinstance(shgc, (int, float)) and shgc > 0.5
+             return fractions["window_conduction_high_shgc" if high else "window_conduction_low_shgc"], "nonsolar", None
+         shade = str(surface.get("internal_shade") or (surface.get("window") or {}).get("internal_shade") or "").casefold()
+-        if shade and shade not in {"none", "no"}:
++        from ai import glazing_angle
++        if glazing_angle.INSIDE_SHADING_COUNTED and shade and shade not in {"none", "no"}:
+             return fractions["window_solar_inside_shade"], "nonsolar", None
+         return fractions["window_solar_unshaded"], "solar", None
+ 
+diff --git a/docs/ENGINEER_QUESTIONS.md b/docs/ENGINEER_QUESTIONS.md
+index 4441b17..4565004 100644
+--- a/docs/ENGINEER_QUESTIONS.md
++++ b/docs/ENGINEER_QUESTIONS.md
+@@ -8,7 +8,7 @@ Gathered 9 Dec 2026 from `DECISIONS.md` and `TODO.md`. Ordered by how much the a
+ 
+ ## Could move a house's peak by 10% or more
+ 
+-**1. Glass behind inside blinds: what share of the sun's heat is radiant?**
++**1. Glass behind inside blinds: what share of the sun's heat is radiant?** *Answered 12 Dec 2026: the contractor ignores inside blinds and curtains, so they're no longer counted (DECISIONS.md). Only needed again if that changes.*
+ - *Today:* `config/stored_heat.json` → `window_solar_inside_shade` is 0.0 (no source). All the sun's heat through
+   blinded glass reaches the air in its own hour. Unshaded glass is 1.0 radiant and released over the day by the
+   solar time series.
+diff --git a/frontend/js/job/fix.js b/frontend/js/job/fix.js
+index 8c245d7..bd236a8 100644
+--- a/frontend/js/job/fix.js
++++ b/frontend/js/job/fix.js
+@@ -107,7 +107,7 @@ function content(data, projectId) {
+       </section>
+       <section class="job-panel" aria-labelledby="fix-windows-title">
+         <h2 id="fix-windows-title">Windows</h2>
+-        <p class="job-caption">Glass, inside blinds and an awning, verandah or eave over a room's windows. A room's answer applies to all its windows.</p>
++        <p class="job-caption">Glass, inside blinds and an awning, verandah or eave over a room's windows. A room's answer applies to all its windows. Inside blinds and curtains are recorded but not counted in the load: it is worked out as if they are open.</p>
+         <div class="job-table-wrap"><table class="job-fix-table">
+           <thead><tr><th scope="col">Where</th><th scope="col">Glass</th><th scope="col">Inside blinds</th><th scope="col">Shade over the windows</th></tr></thead>
+           <tbody>${windows}</tbody>
+diff --git a/frontend/tests/job-fix-save.spec.mjs b/frontend/tests/job-fix-save.spec.mjs
+index f4c05ba..ae6fa79 100644
+--- a/frontend/tests/job-fix-save.spec.mjs
++++ b/frontend/tests/job-fix-save.spec.mjs
+@@ -201,3 +201,10 @@ test("after a save, only later edits count as unsaved", async ({ page }) => {
+   await page.getByRole("link", { name: "Cancel" }).click();
+   await expect(page).toHaveURL(new RegExp(`#/job/${projectId}/results$`));
+ });
++
++// 12 Dec 2026: the contractor's practice is to ignore inside blinds and curtains in the load; the screen says so where
++// they are entered.
++test("the windows section says inside blinds are recorded but not counted", async ({ page }) => {
++  await openFix(page);
++  await expect(page.locator("#job-fix-form")).toContainText("Inside blinds and curtains are recorded but not counted in the load");
++});
+diff --git a/tests/test_glazing_angle.py b/tests/test_glazing_angle.py
+index d644c54..e9de58d 100644
+--- a/tests/test_glazing_angle.py
++++ b/tests/test_glazing_angle.py
+@@ -83,7 +83,10 @@ class IncidenceTests(unittest.TestCase):
+ 
+ 
+ class BlindThroughTheDraftTests(unittest.TestCase):
+-    def test_a_blind_on_the_window_reduces_the_glass_gain_by_its_iac(self):
++    # 12 Dec 2026, mechanical contractor via the owner: inside blinds and curtains are ignored when working out the
++    # load (occupants open them; the design day can't assume they're shut). Before this, a light venetian blind cut the
++    # glass gain by its IAC (0.78 here) but also lost the stored-heat credit, which raised a house's peak 29%.
++    def test_a_blind_on_the_window_leaves_the_load_as_without_it(self):
+         case = next(row for row in reference.SUITE["cases"] if row["case_id"] == "A_west_shop")
+         plain_model, plain = reference.run(case)
+         shaded_proposal = reference.proposal(case)
+@@ -91,21 +94,15 @@ class BlindThroughTheDraftTests(unittest.TestCase):
+         model = reference.ai_preliminary.assemble({"spaces": []}, preliminary_proposal=shaded_proposal, site_location=reference.SITE,
+                                                    design_weather_table=reference.DESIGN_TABLE, monthly_climate_table=reference.MONTHLY_TABLE)
+         shaded = reference.ai_preliminary.calculate(model)
+-        # The heat gain through the glass (before stored heat turns it into cooling load): the pack's glass (U 5.8,
+-        # SHGC 0.45) is single glazing below SHGC 0.70: the heat-absorbing row, light venetian 0.78.
+-        before = reference.room_hour(plain, 1, 16, "Shop")["glazing_solar"]["heat_gain_sensible_kw"]
+-        after = reference.room_hour(shaded, 1, 16, "Shop")["glazing_solar"]["heat_gain_sensible_kw"]
+-        self.assertAlmostEqual(after / before, 0.78, places=3)
+-        # Stored heat: unshaded glass sun is released by the room's solar series; behind a blind it reaches the air in
+-        # its own hour (no radiant split for blinds is available), so over the day the cooling load equals the gain.
+-        day = [reference.room_hour(shaded, 1, hour, "Shop")["glazing_solar"] for hour in range(24)]
+-        self.assertAlmostEqual(sum(row["sensible_kw"] for row in day), sum(row["heat_gain_sensible_kw"] for row in day), places=2)
+-        self.assertTrue(all(abs(row["sensible_kw"] - row["heat_gain_sensible_kw"]) < 1e-3 for row in day))
++        for hour in range(24):
++            before = reference.room_hour(plain, 1, hour, "Shop")["glazing_solar"]
++            after = reference.room_hour(shaded, 1, hour, "Shop")["glazing_solar"]
++            self.assertAlmostEqual(after["heat_gain_sensible_kw"], before["heat_gain_sensible_kw"], places=6)
++            self.assertAlmostEqual(after["sensible_kw"], before["sensible_kw"], places=6)
+         glazing = model["material"]["hourly_load_model"]["rooms"][0]["cooling_load"]["glazing_surfaces"][0]
+-        self.assertEqual(glazing["window"]["internal_shading_factor"], 0.78)
+-        self.assertEqual(glazing["angle_dependence"]["ashrae_id"], "1a")
+-        self.assertTrue(any(row["component"] == "inside blinds" for row in model["phase1_assumptions"]))
+-        self.assertEqual(plain_model["material"]["hourly_load_model"]["rooms"][0]["cooling_load"]["glazing_surfaces"][0]["window"]["internal_shading_factor"], 1.0)
++        self.assertEqual(glazing["window"]["internal_shading_factor"], 1.0)
++        note = next(row["reason"] for row in model["phase1_assumptions"] if row["component"] == "inside blinds")
++        self.assertIn("not counted", note)
+ 
+ 
+ class OpeningValidationTests(unittest.TestCase):

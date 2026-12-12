@@ -77,6 +77,9 @@ def manual_solar_transmission(incident_solar_w_m2, corrected_glass_area_m2, sola
     transmission = _fraction(solar_transmission_factor, "solar-transmission factor")
     external = _fraction(external_shading_factor, "external shading factor")
     internal = _fraction(internal_shading_factor, "internal shading factor")
+    from ai import glazing_angle
+    if not glazing_angle.INSIDE_SHADING_COUNTED:
+        internal = 1.0   # inside blinds and curtains aren't counted (glazing_angle.INSIDE_SHADING_COUNTED)
     return round(incident * area * transmission * external * internal / 1000, 6)
 
 
