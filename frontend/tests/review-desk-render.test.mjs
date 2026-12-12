@@ -149,8 +149,11 @@ test("a small room's label, area line included, fits inside the room", () => {
   const size = Number(label[1]);
   const lines = [...label[2].matchAll(/<tspan class="(job-plan-name|job-plan-detail)"[^>]*>([^<]*)<\/tspan>/g)];
   for (const [, kind, text] of lines) {
-    // Letter widths of the bold label font in em (digits 0.6, "m" 0.84, space and point 0.26, others 0.6).
-    const em = [...text].reduce((sum, ch) => sum + (" .".includes(ch) ? 0.26 : ch === "m" ? 0.84 : /[A-Z]/.test(ch) ? 0.72 : 0.6), 0);
+    // Manrope widths in em, measured in Chromium: the name at weight 700, the area line at 400 (unknown letters 0.65).
+    const widths = kind === "job-plan-detail"
+      ? { "4": 0.62, ".": 0.25, "2": 0.62, " ": 0.25, m: 0.85, "²": 0.4, "·": 0.23, n: 0.59, o: 0.59, t: 0.4, c: 0.55, l: 0.23, e: 0.58, d: 0.59 }
+      : { E: 0.59, n: 0.63, s: 0.54 };
+    const em = [...text].reduce((sum, ch) => sum + (widths[ch] ?? 0.65), 0);
     const width = em * size * (kind === "job-plan-detail" ? 0.78 : 1);
     assert.ok(width <= 60 * 0.82 + 0.2, // the SVG rounds the font size to 0.1px
       `"${text}" is ${width.toFixed(1)} wide in a 60-wide room`);
@@ -191,4 +194,14 @@ test("a name in capitals is sized by its real width", () => {
   const label = html.match(/class="job-plan-label"[^>]*font-size:([\d.]+)px/);
   // Manrope 700 capitals W, O, M, E, N together measure about 3.9 em.
   if (label) assert.ok(Number(label[1]) * 3.9 <= 60 * 0.82 + 0.5, `WOMEN at ${label[1]}px`);
+});
+
+// Codex re-review cases (Manrope measured: "LIFT" 1.94 em, "J" 0.5 em; an emoji is about 1 em).
+test("measured letter widths: narrow names keep their label, wide ones and emoji fit", () => {
+  const draw = (name, width) => renderPage({ outlines: [{ room_id: "r", name, page: 1, points: [[0, 0], [width, 0], [width, 100], [0, 100]], label_point: [width / 2, 50], state: "done", line_style: "solid" }], rooms: [{ room_id: "r", name, area_m2: null, state: "done" }] }, { page: 1, level_name: "G" }, { scaleWidth: 1000 });
+  const size = (html) => Number((html.match(/class="job-plan-label"[^>]*font-size:([\d.]+)px/) || [])[1]);
+  assert.match(draw("LIFT", 32), /<tspan class="job-plan-name"[^>]*>LIFT<\/tspan>/);
+  assert.ok(size(draw("JJJJJ", 40)) * 2.5 <= 40 * 0.82 + 0.2);
+  const emoji = draw("🛏🛏🛏", 50);
+  if (size(emoji)) assert.ok(size(emoji) * 3 <= 50 * 0.82 + 0.2);
 });

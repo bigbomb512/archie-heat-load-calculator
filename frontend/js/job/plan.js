@@ -116,21 +116,16 @@ function roomDetail(room, shadeLoads) {
   return room.area_m2 == null ? "" : `${fmt(room.area_m2)} m²`;
 }
 
-// A line's width in em in the plan's bold label font (Manrope 700, measured by letter group): capitals are wider than
-// lower case, so "WOMEN" is about 3.9 em where five letters at an average 0.58 em would be 2.9.
-function textEm(text) {
+// Letter widths of the bundled Manrope in hundredths of an em, measured in headless Chromium (12 Dec 2026): the name
+// at weight 700, the area line at 400 with tabular figures. "WOMEN" is 3.86 em where five letters at the old flat
+// 0.58 em came to 2.9. Any other character (an emoji, Chinese) counts as a full em, so it can't overflow.
+const EM_CHARS = " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~\u00b2\u00b7\u2013";
+const EM_BOLD = new Map([...EM_CHARS].map((ch, index) => [ch, [25,36,47,93,63,90,67,26,45,45,46,57,30,42,30,43,66,44,60,58,61,59,62,53,61,62,34,34,64,75,64,55,91,67,63,74,70,59,52,73,72,28,50,65,53,86,72,75,64,75,66,66,61,72,64,98,66,61,66,42,43,42,68,66,54,58,62,58,62,60,38,62,63,28,29,54,28,90,63,62,62,62,40,54,43,63,55,80,55,56,53,45,30,45,72,41,27,54][index] / 100]));
+const EM_REGULAR = new Map([...EM_CHARS].map((ch, index) => [ch, [25,31,39,92,59,90,65,21,43,43,44,58,27,42,25,39,62,62,62,62,62,62,62,62,62,62,30,31,61,75,61,52,90,63,61,72,67,57,50,71,68,23,46,59,51,84,68,72,60,72,63,62,60,70,60,94,61,56,61,41,39,41,67,66,49,56,59,55,59,58,35,59,59,23,25,50,23,85,59,59,59,59,36,53,40,59,51,77,53,53,53,42,25,42,66,40,23,54][index] / 100]));
+
+function textEm(text, widths = EM_BOLD) {
   let em = 0;
-  for (const ch of String(text)) {
-    if (ch === " " || ".,:'".includes(ch)) em += 0.26;
-    else if ("MW".includes(ch)) em += 0.92;
-    else if ("IJ".includes(ch)) em += 0.36;
-    else if (ch >= "A" && ch <= "Z") em += 0.72;
-    else if ("mw".includes(ch)) em += 0.84;
-    else if ("ijl".includes(ch)) em += 0.26;
-    else if ("frt".includes(ch)) em += 0.38;
-    else if (ch >= "a" && ch <= "z") em += 0.58;
-    else em += 0.6;
-  }
+  for (const ch of String(text)) em += widths.get(ch) ?? 1;
   return em;
 }
 
@@ -140,7 +135,7 @@ function textEm(text) {
 function labelSize(outline, name, planWidth, detail = "") {
   const box = boxOf(outline.points);
   const fit = (lines, extra) => {
-    const widest = Math.max(1.74, ...lines.map(textEm), textEm(extra) * 0.78);
+    const widest = Math.max(1.74, ...lines.map((line) => textEm(line)), textEm(extra, EM_REGULAR) * 0.78);
     const size = Math.min(planWidth * 0.026, (box.width * 0.82) / widest, (box.height * 0.26 * 2) / (lines.length + (extra ? 1 : 0)));
     return size >= planWidth * 0.011 ? { size, lines, detail: extra } : null;
   };
