@@ -57,8 +57,14 @@ def _coverage(answer, todos, windows, dwelling, typical, weather):
     if not isinstance(found, int) or found <= 0:
         rooms = cell("rooms", "Rooms", "todo", "No cooled rooms yet")
     else:
-        text = f"{counted} of {found} cooled rooms counted"
-        tone = "stop" if any(kind in _ROOM_BLOCKS for kind in kinds) else "ok" if counted == found else "warn"
+        blocked = any(kind in _ROOM_BLOCKS for kind in kinds)
+        if state == "stale":
+            # An out-of-date load hides each room's kW, so a count would read 0 though nothing was lost.
+            text = f"{found} cooled room · update the load to count it" if found == 1 else f"{found} cooled rooms · update the load to count them"
+            tone = "stop" if blocked else "warn"
+        else:
+            text = f"{counted} of {found} cooled rooms counted"
+            tone = "stop" if blocked else "ok" if counted == found else "warn"
         rooms = cell("rooms", "Rooms", tone, text)
     doubts = sum(kind in _NAME_CHECKS for kind in kinds)
     names = cell("names", "Names", "warn" if doubts else "ok", f"{doubts} to confirm" if doubts else "Checked")

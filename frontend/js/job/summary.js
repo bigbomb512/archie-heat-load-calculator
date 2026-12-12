@@ -89,7 +89,7 @@ function answerCard(summary, projectId, review = onReview()) {
   return `<div class="job-answer" data-answer-state="${escapeHtml(state)}">
     <div class="job-answer-figure"><span class="job-sr-only">${escapeHtml(answer.headline || "Cooling load")}</span>${figure}
       ${hasTotal ? labelBadge(summary.result_label) : ""}
-      ${facts.length ? `<details class="job-answer-context"><summary>Saved result</summary><span class="job-answer-facts">${escapeHtml(facts.join(" · "))}${answer.rooms_found != null && answer.rooms_counted != null ? `<span data-rooms-counted>${answer.rooms_counted} of ${answer.rooms_found} cooled rooms counted</span>` : ""}</span></details>` : ""}
+      ${facts.length ? `<details class="job-answer-context"><summary>Saved result</summary><span class="job-answer-facts">${escapeHtml(facts.join(" · "))}${answer.rooms_found != null && answer.rooms_counted != null ? `<span data-rooms-counted>${roomsCountedText(answer.state, Number(answer.rooms_found), Number(answer.rooms_counted))}</span>` : ""}</span></details>` : ""}
     </div>
     <div class="job-answer-status"><p><span class="job-answer-badge ${tone}" data-answer-badge>${escapeHtml(badge)}</span>${!sizing && completeness.level === "partial" ? ' <span class="job-answer-badge warn" data-completeness>Partial</span>' : !sizing && completeness.level === "complete" ? ' <span class="job-answer-badge ok" data-completeness>Complete</span>' : ""}</p>
       <p class="job-answer-note" data-answer-note>${escapeHtml(note)}</p>
@@ -281,6 +281,13 @@ function bind(host, summary, projectId) {
 }
 
 // Fills the page's [data-job-summary] slot. isCurrent() is false once another screen has been drawn.
+// An out-of-date load hides each room's kW, so its count would read "0 of 14" though nothing was lost.
+function roomsCountedText(state, found, counted, allWord = false) {
+  if (state === "stale") return found === 1 ? "1 cooled room · update the load to count it" : `${found} cooled rooms · update the load to count them`;
+  if (allWord && counted === found) return `All ${found} cooled rooms counted`;
+  return `${counted} of ${found} cooled rooms counted`;
+}
+
 // The room count every screen shows comes from here, so the summary card, Rooms and Results always agree
 // (2026-11-24: one job read "16 of 21", "5 rooms" and "3 rooms" on three screens).
 export function fillCounts(summary, projectId) {
@@ -291,7 +298,7 @@ export function fillCounts(summary, projectId) {
   document.querySelectorAll("[data-rooms-counted]").forEach((node) => {
     if (node.closest("[data-coverage]")) return;
     if (Number.isFinite(found) && Number.isFinite(counted) && found > 0)
-      node.textContent = counted === found ? `All ${found} cooled rooms counted` : `${counted} of ${found} cooled rooms counted`;
+      node.textContent = roomsCountedText(answer.state, found, counted, true);
   });
   document.querySelectorAll("[data-uncounted]").forEach((panel) => {
     if (!missing.length) {

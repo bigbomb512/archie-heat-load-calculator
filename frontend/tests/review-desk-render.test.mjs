@@ -154,3 +154,10 @@ test("a small room's label, area line included, fits inside the room", () => {
   }
   assert.match(label[2], /Ens/);
 });
+
+// Polish, 12 Dec 2026: an out-of-date load read "0 of 14 cooled rooms counted" in its Saved result fold.
+test("an out-of-date load says updating counts the rooms, never 0 of them", () => {
+  const html = summaryHtml(summary({ answer: { state: "stale", total_kw: 16.7, ready_for_sizing: false, not_ready_reason: "", rooms_found: 14, rooms_counted: 0, month: "January", hour: 17 } }), projectId);
+  assert.doesNotMatch(html, /0 of 14 cooled rooms counted/);
+  assert.match(html, /14 cooled rooms · update the load to count them/);
+});

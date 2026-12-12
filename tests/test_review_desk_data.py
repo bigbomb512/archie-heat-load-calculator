@@ -36,6 +36,15 @@ class CoverageTests(unittest.TestCase):
         self.assertEqual(cells(todos=[{"kind": "room_area"}])["rooms"]["tone"], "stop")
         self.assertEqual(cells({"state": "none"})["rooms"]["tone"], "todo")
 
+    def test_rooms_when_out_of_date(self):
+        # Polish, 12 Dec 2026: an out-of-date load hides each room's kW, so the cell read "0 of 14 cooled rooms counted"
+        # as if nothing were counted. It now says how many cooled rooms there are and that updating counts them.
+        stale = {"state": "stale", "rooms_found": 14, "rooms_counted": 0}
+        self.assertEqual(cells(stale)["rooms"]["text"], "14 cooled rooms · update the load to count them")
+        self.assertEqual(cells(stale)["rooms"]["tone"], "warn")
+        self.assertEqual(cells(stale, todos=[{"kind": "room_area"}])["rooms"]["tone"], "stop")
+        self.assertEqual(cells({**stale, "rooms_found": 1})["rooms"]["text"], "1 cooled room · update the load to count it")
+
     def test_names_site_people(self):
         self.assertEqual(cells()["names"]["tone"], "ok")
         self.assertEqual(cells(todos=[{"kind": "split_room"}, {"kind": "outline_overlap"}])["names"]["text"], "2 to confirm")
