@@ -205,3 +205,12 @@ test("measured letter widths: narrow names keep their label, wide ones and emoji
   const emoji = draw("🛏🛏🛏", 50);
   if (size(emoji)) assert.ok(size(emoji) * 3 <= 50 * 0.82 + 0.2);
 });
+
+// Codex re-review: the page draws names with tabular figures (every digit 0.62 em in Manrope 700), and an accented
+// letter is about as wide as its base letter.
+test("digit names use tabular widths, and accented names keep their label", () => {
+  const draw = (name, width) => renderPage({ outlines: [{ room_id: "r", name, page: 1, points: [[0, 0], [width, 0], [width, 100], [0, 100]], label_point: [width / 2, 50], state: "done", line_style: "solid" }], rooms: [{ room_id: "r", name, area_m2: null, state: "done" }] }, { page: 1, level_name: "G" }, { scaleWidth: 1000 });
+  const size = Number(draw("1111111111", 100).match(/font-size:([\d.]+)px/)[1]);
+  assert.ok(size * 6.2 <= 100 * 0.82 + 0.2, `ten 1s at ${size}px`);
+  assert.match(draw("Café", 35), /<tspan class="job-plan-name"[^>]*>Café<\/tspan>/);
+});
