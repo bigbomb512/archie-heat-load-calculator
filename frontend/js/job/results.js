@@ -1,5 +1,6 @@
 import { getJson, sendJson, escapeHtml, fmt, labelBadge, plainNote } from "./api.js";
 import { planSvg } from "./plan.js";
+import { reportSheet, bindReportSheet } from "./report.js";
 
 const query = (projectId) => `?project_id=${encodeURIComponent(projectId)}`;
 const LOAD_PARTS = {
@@ -434,6 +435,23 @@ function yearSection(seasonal, stale) {
     </section>`;
 }
 
+function resultRooms(plan) {
+  // A joined room (pieces the drawing reader split) is one row: its load is the peak of the pieces' summed hours.
+  const joinedRows = (plan.joined_rooms || [])
+    .filter((group) => group.cooled !== false)
+    .map((group) => ({ room_id: group.id, name: group.name, display_name: group.name, area_m2: group.area_m2,
+                       final_kw: group.final_kw, final_w_m2: group.final_w_m2, kind: "comfort", included: true, member_ids: group.member_ids || [] }));
+  // In the room list's order, each joined room where its first piece was.
+  const placed = new Set();
+  return (plan.rooms || []).flatMap((room) => {
+    if (!room.join_id) return room.kind === "comfort" && room.included ? [room] : [];
+    const group = joinedRows.find((row) => row.room_id === room.join_id);
+    if (!group || placed.has(group.room_id)) return [];
+    placed.add(group.room_id);
+    return [group];
+  });
+}
+
 function resultsContent({ plan, report, gaps, resultLabel, projectId, stale, canUpdate }) {
   const peak = report.included_scope_peak || {};
   const total = peak.final_design_total_kw ?? peak.design_total_kw;
@@ -453,20 +471,7 @@ function resultsContent({ plan, report, gaps, resultLabel, projectId, stale, can
   const householdLine = household
     ? `<p>Household counted once: the rooms hold ${escapeHtml(household.people_in_rooms)} people at ${escapeHtml(peak.display_hour ?? peak.hour)}:00, the house has ${escapeHtml(household.people_counted)} — ${fmt(Number(household.removed_sensible_kw || 0) + Number(household.removed_latent_kw || 0))} kW of people heat not counted twice.</p>`
     : "";
-  // A joined room (pieces the drawing reader split) is one row: its load is the peak of the pieces' summed hours.
-  const joinedRows = (plan.joined_rooms || [])
-    .filter((group) => group.cooled !== false)
-    .map((group) => ({ room_id: group.id, name: group.name, display_name: group.name, area_m2: group.area_m2,
-                       final_kw: group.final_kw, kind: "comfort", included: true, member_ids: group.member_ids || [] }));
-  // In the room list's order, each joined room where its first piece was.
-  const placed = new Set();
-  const rooms = (plan.rooms || []).flatMap((room) => {
-    if (!room.join_id) return room.kind === "comfort" && room.included ? [room] : [];
-    const group = joinedRows.find((row) => row.room_id === room.join_id);
-    if (!group || placed.has(group.room_id)) return [];
-    placed.add(group.room_id);
-    return [group];
-  });
+  const rooms = resultRooms(plan);
   const peaks = report.room_peaks || [];
   const historicalLoads = rooms.map((room) => {
     const roomPeak = roomPeakFor(room, peaks);
@@ -831,13 +836,34 @@ export async function renderResults(projectId) {
   const total =
     report.included_scope_peak?.final_design_total_kw ??
     report.included_scope_peak?.design_total_kw;
+  const day = report.design_conditions_basis?.design_day || {};
+  const designPoint = (day.days || []).find(item => item.day === "hot" || item.design_point)?.design_point || {};
+  const peak = report.included_scope_peak || {};
+  const designTime = [peak.month || peak.representative_month || report.design_day_profile?.month,
+    Number.isInteger(peak.display_hour ?? peak.hour) ? hourLabel(peak.display_hour ?? peak.hour) : ""].filter(Boolean).join(" ");
+  const reportData = {
+    project: { name: status.name, address: status.address || status.found_site },
+    total,
+    // final_kw is each room's load on the house's design day, not its own peak over every day.
+    kwLabel: "kW on the design day",
+    rooms: resultRooms(plan).map(room => ({ name: room.display_name || room.name,
+      area: room.area_m2, kw: room.final_kw, w_m2: room.final_w_m2 })),
+    conditions: [["Weather location", day.location || status.weather_location || status.weather_ai_pick],
+      ["Design day", day.label || designTime],
+      ["Outdoor dry bulb", isNumber(designPoint.db) ? `${fmt(designPoint.db)} °C` : null],
+      ["Outdoor wet bulb", isNumber(designPoint.wb) ? `${fmt(designPoint.wb)} °C` : null],
+      ["Indoor", isNumber(peak.indoor_db_c) ? `${fmt(peak.indoor_db_c)} °C` : null], ["Source", day.source]],
+    pages: plan.pages,
+  };
+  const sheet = reportSheet(reportData);
   if (!status.results_ready || total == null) {
     return {
       status,
       statusLine: status.result_stale
         ? "The final load is out of date. Update it in Operating loads."
         : "Results will be ready after operating loads are complete.",
-      content: `<section class="job-panel"><h1>Results are locked</h1><p>The final load appears here after people, lights, equipment and airflow are included.</p><a class="job-button" href="#/job/${encodeURIComponent(projectId)}/operating">Continue to operating loads</a></section>`,
+      bind: () => bindReportSheet(reportData),
+      content: `${sheet}<h2 class="job-appendix-title">Appendix</h2><section class="job-panel"><h1>Results are locked</h1><p>The final load appears here after people, lights, equipment and airflow are included.</p><a class="job-button" href="#/job/${encodeURIComponent(projectId)}/operating">Continue to operating loads</a></section>`,
     };
   }
   const content = resultsContent({
@@ -857,8 +883,9 @@ export async function renderResults(projectId) {
   return {
     status,
     statusLine,
-    content,
+    content: `${sheet}<h2 class="job-appendix-title">Appendix</h2>${content}`,
     bind: () => {
+      bindReportSheet(reportData);
       bindReport(projectId);
       bindHeatingReport(projectId);
       bindRoomToggles();

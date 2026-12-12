@@ -1,7 +1,8 @@
-// The answer card and the job's one to-do list, shown at the top of every job step.
+// The load strip, shared save actions and the Review desk summary feed.
 // Reads /api/job-summary (backend/job_summary_service.py). Numbers come only from the saved result: a load that
 // hasn't been calculated stays "Not calculated" with the reason.
-import { labelBadge, getJson, sendJson, escapeHtml, fmt } from "./api.js";
+import { labelBadge, getJson, sendJson, escapeHtml, fmt, navigate } from "./api.js";
+import { updateFrameSummary } from "./frame.js";
 
 const query = (projectId) => `?project_id=${encodeURIComponent(projectId)}`;
 const SHOWN = 4;
@@ -40,56 +41,62 @@ function hourText(hour) {
   return Number.isInteger(hour) ? `${String(hour).padStart(2, "0")}:00` : "";
 }
 
-function answerCard(summary, projectId) {
+export const COVERAGE_KINDS = {
+  rooms: ["room_area", "room_not_counted", "unnamed_floor", "room_size", "large_not_cooled", "kitchen_not_cooled", "outdoor_cooled", "drawing_task"],
+  names: ["split_room", "outline_overlap", "drawing_findings", "model_gap"],
+  windows: [], site: ["site", "weather"], people: ["equipment", "update_load"],
+};
+const sessionFilters = new Map();
+export function getSummaryFilter(projectId) {
+  const value = storageGet(`archie-review-filter:${projectId}`) ?? sessionFilters.get(projectId) ?? "";
+  return Object.hasOwn(COVERAGE_KINDS, value) ? value : "";
+}
+export function setSummaryFilter(projectId, value) {
+  const filter = Object.hasOwn(COVERAGE_KINDS, value) ? value : "";
+  sessionFilters.set(projectId, filter);
+  storageSet(`archie-review-filter:${projectId}`, filter);
+  document.querySelectorAll("[data-coverage] [data-filter]").forEach(cell => cell.setAttribute("aria-pressed", String(cell.dataset.filter === filter)));
+  window.dispatchEvent(new CustomEvent("archie:summary-filter", { detail: { projectId, filter } }));
+}
+export function getLastSummary(projectId) {
+  return lastShown.projectId === projectId ? lastShown.summary : null;
+}
+function onReview() {
+  return document.querySelector(".job-main")?.dataset.stage === "review";
+}
+function answerCard(summary, projectId, review = onReview()) {
   const answer = summary.answer || {};
   const state = answer.state || "none";
-  const hasTotal = Number.isFinite(Number(answer.total_kw)) && state !== "none";
+  const hasTotal = answer.total_kw != null && answer.total_kw !== "" && Number.isFinite(Number(answer.total_kw)) && state !== "none";
   const sizing = typeof answer.ready_for_sizing === "boolean" && hasTotal && state !== "working";
-  const [badge, tone] = sizing
-    ? answer.ready_for_sizing ? ["Ready for sizing", "ok"] : ["Not ready for sizing", "warn"]
+  const [badge, tone] = state === "working" ? STATE_BADGE.working : !hasTotal ? STATE_BADGE.none
+    : state === "stale" ? STATE_BADGE.stale
+    : sizing ? answer.ready_for_sizing ? ["Ready for sizing", "ok"] : ["Not ready for sizing", "warn"]
     : STATE_BADGE[state] || STATE_BADGE.none;
-  const when = [answer.month, hourText(answer.hour)].filter(Boolean).join(" ");
+  const hollow = hasTotal && state !== "working" && (state === "stale" || answer.ready_for_sizing === false);
   const figure = hasTotal
-    ? `<strong class="job-answer-total${sizing && !answer.ready_for_sizing ? " hollow" : ""}" data-answer-total>${fmt(answer.total_kw)} kW</strong>`
+    ? `<strong class="job-answer-total${hollow ? " hollow" : ""}" data-answer-total>${fmt(answer.total_kw)} <span class="job-answer-unit">kW</span></strong>`
     : `<strong class="job-answer-total none" data-answer-total>Not calculated</strong>`;
-  const facts = [
-    hasTotal && when ? `Peak ${escapeHtml(when)}` : "",
-    hasTotal && answer.suggested_system ? `Suggested system: ${escapeHtml(answer.suggested_system)}` : "",
-    Number.isInteger(answer.rooms_found) && answer.rooms_found > 0
-      ? `${answer.rooms_counted ?? 0} of ${answer.rooms_found} cooled rooms counted`
-      : "",
-  ].filter(Boolean);
   const completeness = summary.completeness || {};
-  const note = sizing && !answer.ready_for_sizing ? answer.not_ready_reason : answer.note || completeness.text || "";
-  const counts = listedTodos(summary).length;
-  const recalc = (summary.todos || []).find((todo) => todo.kind === "update_load");
-  const recalcAction = recalc?.actions?.find((action) => action.type === "recalculate");
+  const note = answer.not_ready_reason || answer.note || completeness.text || "";
+  const todos = listedTodos(summary);
+  const recalc = (summary.todos || []).find(todo => todo.kind === "update_load" && todo.actions?.some(action => action.type === "recalculate"));
+  const recalcAction = recalc?.actions.find(action => action.type === "recalculate");
+  const filter = getSummaryFilter(projectId);
+  const when = [answer.month, hourText(answer.hour)].filter(Boolean).join(" ");
+  // Saved-result context stays available without adding a second explanation to the strip.
+  const facts = [hasTotal && when ? `Peak ${when}` : "", hasTotal && answer.suggested_system ? `Suggested system: ${answer.suggested_system}` : ""].filter(Boolean);
   return `<div class="job-answer" data-answer-state="${escapeHtml(state)}">
-    <div class="job-answer-figure">
-      <span class="job-answer-label">${escapeHtml(answer.headline || "Cooling load")}</span>
-      ${figure}
+    <div class="job-answer-figure"><span class="job-sr-only">${escapeHtml(answer.headline || "Cooling load")}</span>${figure}
       ${hasTotal ? labelBadge(summary.result_label) : ""}
-      ${facts.length ? `<span class="job-answer-facts">${facts.join(" · ")}</span>` : ""}
+      ${facts.length ? `<details class="job-answer-context"><summary>Saved result</summary><span class="job-answer-facts">${escapeHtml(facts.join(" · "))}${answer.rooms_found != null && answer.rooms_counted != null ? `<span data-rooms-counted>${answer.rooms_counted} of ${answer.rooms_found} cooled rooms counted</span>` : ""}</span></details>` : ""}
     </div>
-    <div class="job-answer-status">
-      <p><span class="job-answer-badge ${tone}" data-answer-badge>${escapeHtml(badge)}</span>${
-        !sizing && completeness.level === "partial"
-          ? ` <span class="job-answer-badge warn" data-completeness>Partial</span>`
-          : !sizing && completeness.level === "complete"
-            ? ` <span class="job-answer-badge ok" data-completeness>Complete</span>`
-            : ""
-      }</p>
+    <div class="job-answer-status"><p><span class="job-answer-badge ${tone}" data-answer-badge>${escapeHtml(badge)}</span>${!sizing && completeness.level === "partial" ? ' <span class="job-answer-badge warn" data-completeness>Partial</span>' : !sizing && completeness.level === "complete" ? ' <span class="job-answer-badge ok" data-completeness>Complete</span>' : ""}</p>
       <p class="job-answer-note" data-answer-note>${escapeHtml(note)}</p>
-      ${!sizing && answer.note && completeness.text ? `<p class="job-answer-note">${escapeHtml(completeness.text)}</p>` : ""}
     </div>
-    <div class="job-answer-actions">
-      ${recalcAction ? actionButton(recalcAction, recalc, "primary") : ""}
-      ${
-        counts
-          ? `<button type="button" class="job-button secondary" data-todo-toggle aria-controls="job-todo-list" aria-expanded="false">${counts} thing${counts === 1 ? "" : "s"} to check</button>`
-          : `<span class="job-answer-done" data-todo-none>Nothing left to check</span>`
-      }
-    </div>
+    <div class="job-coverage" data-coverage aria-label="What the load includes">${(summary.coverage || []).map(cell => `<button type="button" class="job-coverage-cell ${escapeHtml(cell.tone)}" title="${escapeHtml(cell.text)}" data-filter="${escapeHtml(cell.key)}" aria-pressed="${cell.key === filter}"><span class="job-coverage-label">${escapeHtml(cell.label)}</span><span class="job-coverage-text"${cell.key === "rooms" ? " data-rooms-counted" : ""}>${escapeHtml(cell.text)}</span></button>`).join("")}</div>
+    ${!review ? `<div class="job-answer-actions">${todos.length ? `<button type="button" class="job-button secondary" data-todo-toggle aria-controls="job-todo-list" aria-expanded="false">${todos.length} thing${todos.length === 1 ? "" : "s"} to check</button>` : '<span class="job-answer-done" data-todo-none>Nothing left to check</span>'}</div>` : !todos.length ? '<span class="job-sr-only" data-todo-none>Nothing left to check</span>' : ""}
+    ${recalcAction ? `<div class="job-save-bar" data-save-bar><p><strong>${escapeHtml(recalc.title)}</strong> Saved changes are kept; the load hasn't been updated yet.</p><div>${actionButton(recalcAction, recalc, "primary")}<p data-todo-message role="status"></p></div></div>` : ""}
   </div>`;
 }
 
@@ -97,7 +104,7 @@ function actionButton(action, todo, style = "secondary") {
   return `<button type="button" class="job-button ${style === "primary" ? "" : "secondary"} job-todo-act" data-action="${escapeHtml(action.type)}" data-todo-id="${escapeHtml(todo.id)}"${action.value !== undefined ? ` data-value="${escapeHtml(String(action.value))}"` : ""}>${escapeHtml(action.label || "Fix")}</button>`;
 }
 
-function actionControls(todo, projectId, uses) {
+export function actionControls(todo, projectId, uses) {
   const room = todo.room || {};
   return (todo.actions || [])
     .map((action) => {
@@ -111,7 +118,8 @@ function actionControls(todo, projectId, uses) {
           .join("")}</select></label>${actionButton({ ...action, label: "Save use" }, todo)}</span></details>`;
       if (action.type === "link") {
         const step = action.step || todo.step || "drawings";
-        return `<a class="job-todo-link" href="#/job/${encodeURIComponent(projectId)}/${encodeURIComponent(step)}">${escapeHtml(action.label || "Open")}</a>`;
+        const roomPath = step === "rooms" && room.room_id ? `/${encodeURIComponent(room.room_id)}` : "";
+        return `<a class="job-todo-link" href="#/job/${encodeURIComponent(projectId)}/${encodeURIComponent(step)}${roomPath}">${escapeHtml(action.label || "Open")}</a>`;
       }
       if (action.type === "recalculate") return "";
       return actionButton(action, todo);
@@ -133,7 +141,7 @@ function todoItem(todo, projectId, uses, index) {
 }
 
 // The to-dos shown in the list: an update with a recalculate button is the card's own button instead.
-function listedTodos(summary) {
+export function listedTodos(summary) {
   return (summary.todos || []).filter((todo) => todo.kind !== "update_load" || !(todo.actions || []).some((a) => a.type === "recalculate"));
 }
 
@@ -149,31 +157,7 @@ function todoList(summary, projectId) {
 }
 
 export function summaryHtml(summary, projectId) {
-  return `${answerCard(summary, projectId)}${todoList(summary, projectId)}`;
-}
-
-// Counts on the step bar and on the "Check the house" tabs. The to-do list files items under the screen that fixes
-// them (rooms, operating, …); "Check the house" holds the rooms, people-and-equipment and windows screens.
-const STEP_OF = { rooms: "house", operating: "house", fix: "house" };
-function stepBadges(summary) {
-  const byStep = summary.counts?.by_step || {};
-  const counts = {};
-  Object.entries(byStep).forEach(([key, count]) => {
-    counts[key] = (counts[key] || 0) + count;
-    if (STEP_OF[key]) counts[STEP_OF[key]] = (counts[STEP_OF[key]] || 0) + count;
-  });
-  const badge = (key, count) =>
-    ` <span class="job-step-todo" data-step-todo="${escapeHtml(key)}" aria-label="${count} to check">${count}</span>`;
-  document.querySelectorAll(".job-step").forEach((step) => {
-    step.querySelector(".job-step-todo")?.remove();
-    const key = (step.getAttribute("href") || "").split("/").pop();
-    if (counts[key] && !STEP_OF[key]) step.querySelector(".job-step-copy b")?.insertAdjacentHTML("beforeend", badge(key, counts[key]));
-  });
-  document.querySelectorAll(".job-subtab").forEach((tab) => {
-    tab.querySelector(".job-step-todo")?.remove();
-    const key = (tab.getAttribute("href") || "").split("/").pop();
-    if (byStep[key]) tab.insertAdjacentHTML("beforeend", badge(`tab-${key}`, byStep[key]));
-  });
+  return `${answerCard(summary, projectId)}${onReview() ? "" : todoList(summary, projectId)}`;
 }
 
 async function runCalculation(projectId, phase, message) {
@@ -192,12 +176,14 @@ function refreshPage() {
   window.dispatchEvent(new HashChangeEvent("hashchange"));
 }
 
-async function act(button, summary, projectId, host) {
+const pendingActions = new Set();
+export async function act(button, summary, projectId, host) {
   const todo = (summary.todos || []).find((row) => row.id === button.dataset.todoId);
   if (!todo) return;
   const type = button.dataset.action;
   const action = (todo.actions || []).find((row) => row.type === type) || {};
-  const item = button.closest("[data-todo]") || host;
+  if (button.disabled || pendingActions.has(projectId)) return;
+  const item = button.closest("[data-todo], [data-save-bar]") || host;
   const message = item.querySelector("[data-todo-message]") || host.querySelector("[data-answer-note]");
   const roomId = todo.room?.room_id;
   let change = null;
@@ -221,6 +207,7 @@ async function act(button, summary, projectId, host) {
     change = { room_id: roomId, name };
   }
   const join = type === "join" ? { action: "join", room_ids: action.room_ids || [], name: action.name } : null;
+  pendingActions.add(projectId);
   host.querySelectorAll(".job-todo-act").forEach((control) => (control.disabled = true));
   try {
     if (change) {
@@ -236,6 +223,7 @@ async function act(button, summary, projectId, host) {
       message.textContent = "Started again. It keeps going if you leave this page.";
       flash = { projectId, text: message.textContent };
     } else if (type === "recalculate") {
+      message.textContent = "Updating the load…";
       await runCalculation(projectId, action.phase || "full", message);
       message.textContent = "The load is up to date.";
       flash = { projectId, text: message.textContent };
@@ -244,10 +232,26 @@ async function act(button, summary, projectId, host) {
   } catch (error) {
     message.textContent = error.message;
     message.setAttribute("role", "alert");
+  } finally {
+    pendingActions.delete(projectId);
     host.querySelectorAll(".job-todo-act").forEach((control) => (control.disabled = false));
   }
 }
 
+const boundActions = new WeakMap();
+export function bindSummaryActions(host, summary, projectId) {
+  if (!host) return;
+  const bound = boundActions.has(host);
+  boundActions.set(host, { summary, projectId });
+  if (pendingActions.has(projectId)) host.querySelectorAll(".job-todo-act").forEach(control => { control.disabled = true; });
+  if (bound) return;
+  host.addEventListener("click", event => {
+    const button = event.target.closest(".job-todo-act");
+    if (!button || !host.contains(button)) return;
+    const current = boundActions.get(host);
+    act(button, current.summary, current.projectId, host);
+  });
+}
 function bind(host, summary, projectId) {
   const list = host.querySelector("[data-todo-list]");
   const toggle = host.querySelector("[data-todo-toggle]");
@@ -268,21 +272,25 @@ function bind(host, summary, projectId) {
     host.querySelectorAll("[data-todo-extra]").forEach((row) => (row.hidden = false));
     event.currentTarget.remove();
   });
-  host.querySelectorAll(".job-todo-act").forEach((button) =>
-    button.addEventListener("click", () => act(button, summary, projectId, host)),
-  );
+  bindSummaryActions(host, summary, projectId);
+  host.querySelectorAll("[data-coverage] [data-filter]").forEach(cell => cell.addEventListener("click", () => {
+    const filter = getSummaryFilter(projectId) === cell.dataset.filter ? "" : cell.dataset.filter;
+    setSummaryFilter(projectId, filter);
+    if (!document.querySelector("[data-review-desk]")) navigate(projectId, "rooms");
+  }));
 }
 
 // Fills the page's [data-job-summary] slot. isCurrent() is false once another screen has been drawn.
 // The room count every screen shows comes from here, so the summary card, Rooms and Results always agree
 // (2026-11-24: one job read "16 of 21", "5 rooms" and "3 rooms" on three screens).
-function fillCounts(summary, projectId) {
+export function fillCounts(summary, projectId) {
   const answer = summary.answer || {};
-  const found = Number(answer.rooms_found);
-  const counted = Number(answer.rooms_counted);
+  const found = answer.rooms_found == null ? NaN : Number(answer.rooms_found);
+  const counted = answer.rooms_counted == null ? NaN : Number(answer.rooms_counted);
   const missing = answer.rooms_not_counted || [];
   document.querySelectorAll("[data-rooms-counted]").forEach((node) => {
-    if (Number.isFinite(found) && found > 0)
+    if (node.closest("[data-coverage]")) return;
+    if (Number.isFinite(found) && Number.isFinite(counted) && found > 0)
       node.textContent = counted === found ? `All ${found} cooled rooms counted` : `${counted} of ${found} cooled rooms counted`;
   });
   document.querySelectorAll("[data-uncounted]").forEach((panel) => {
@@ -297,13 +305,33 @@ function fillCounts(summary, projectId) {
       rooms.push(room);
       groups.set(room.reason, rooms);
     });
-    panel.innerHTML = `<h2>${missing.length} of ${found} cooled ${found === 1 ? "room isn't" : "rooms aren't"} counted yet</h2>
+    panel.innerHTML = `<h2>${missing.length} of ${Number.isFinite(found) ? found : "unknown"} cooled ${found === 1 ? "room isn't" : "rooms aren't"} counted yet</h2>
       ${[...groups].sort((a, b) => b[1].length - a[1].length).map(([reason, rooms]) => `<div data-uncounted-group>
         <p data-uncounted-line>${rooms.length} ${rooms.length === 1 ? "room isn't" : "rooms aren't"} counted: ${escapeHtml(reason)}</p>
         <details><summary>Show the rooms</summary><ul>${rooms.map((room) => `<li><a href="#/job/${encodeURIComponent(projectId)}/rooms/${encodeURIComponent(room.room_id)}">${escapeHtml(room.name)}</a></li>`).join("")}</ul></details>
       </div>`).join("")}`;
     panel.hidden = false;
   });
+}
+
+let layoutObserver;
+function sizeWorkspace(host) {
+  layoutObserver?.disconnect();
+  const main = host.closest("main");
+  const measure = () => {
+    if (!host.isConnected) { layoutObserver?.disconnect(); return; }
+    const bar = host.querySelector("[data-save-bar]");
+    main.style.setProperty("--job-save-height", `${bar?.getBoundingClientRect().height || 0}px`);
+    const desk = main.querySelector("[data-review-desk]");
+    if (desk) main.style.setProperty("--job-desk-top", `${desk.getBoundingClientRect().top + window.scrollY}px`);
+  };
+  layoutObserver = new ResizeObserver(measure);
+  layoutObserver.observe(host);
+  const header = document.querySelector(".job-header");
+  if (header) layoutObserver.observe(header);
+  const bar = host.querySelector("[data-save-bar]");
+  if (bar) layoutObserver.observe(bar);
+  measure();
 }
 
 export async function loadJobSummary(projectId, isCurrent = () => true) {
@@ -315,17 +343,21 @@ export async function loadJobSummary(projectId, isCurrent = () => true) {
     if (todoSlot) todoSlot.innerHTML = cached.todos;
     host.hidden = false;
     bind(todoSlot ? host.parentElement : host, cached.summary, projectId);
-    stepBadges(cached.summary);
+    updateFrameSummary(cached.summary, projectId);
+    const main = host.closest("main");
+    main?.classList.toggle("job-has-save-bar", Boolean(host.querySelector("[data-save-bar]")));
+    window.dispatchEvent(new CustomEvent("archie:summary", { detail: cached.summary }));
     fillCounts(cached.summary, projectId);
+    sizeWorkspace(host);
   };
   if (lastShown.projectId === projectId && lastShown.html && !host.innerHTML) {
-    show(lastShown);
+    show({ ...lastShown, html: answerCard(lastShown.summary, projectId), todos: onReview() ? "" : todoList(lastShown.summary, projectId) });
   }
   try {
     const summary = await getJson(`/api/job-summary${query(projectId)}`);
     if (!isCurrent() || !host.isConnected) return;
     const html = answerCard(summary, projectId);
-    const todos = todoList(summary, projectId);
+    const todos = onReview() ? "" : todoList(summary, projectId);
     const saved = flash.projectId === projectId && flash.text
       ? `<p class="job-summary-flash" data-summary-flash role="status">${escapeHtml(flash.text)}</p>` : "";
     flash = { projectId: "", text: "" };
@@ -334,6 +366,11 @@ export async function loadJobSummary(projectId, isCurrent = () => true) {
   } catch (error) {
     if (!isCurrent() || !host.isConnected) return;
     if (todoSlot) todoSlot.innerHTML = "";
+    host.hidden = false;
     host.innerHTML = `<p class="job-answer-note">The summary couldn't load: ${escapeHtml(error.message)}</p>`;
+    // Readiness isn't known, so nothing may still look ready from an earlier summary (Codex review, 12 Dec 2026).
+    lastShown = { projectId: "", html: "", todos: "", summary: null };
+    updateFrameSummary({ answer: { ready_for_sizing: false, not_ready_reason: `Readiness couldn't be checked: ${error.message}` }, todos: [] }, projectId);
+    window.dispatchEvent(new CustomEvent("archie:summary-error", { detail: error.message }));
   }
 }

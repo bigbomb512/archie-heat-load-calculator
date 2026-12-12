@@ -1,0 +1,137 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { route } from "../js/job/api.js";
+import { renderPage } from "../js/job/plan.js";
+import { renderFrame, stageForStep } from "../js/job/frame.js";
+import { summaryHtml, act, getSummaryFilter, setSummaryFilter } from "../js/job/summary.js";
+import { roomDetails, roomTable } from "../js/job/rooms.js";
+import { plan, projectId, summary, areaTodo, updateTodo } from "./review-desk-fixtures.mjs";
+
+// Pure renderers and action boundaries run without a browser or a web server.
+globalThis.document = { querySelector: () => null, querySelectorAll: () => [] };
+globalThis.location = { search: "", hash: "" };
+globalThis.window = { dispatchEvent: () => {} };
+globalThis.CustomEvent = class { constructor(type, options) { this.type = type; this.detail = options.detail; } };
+globalThis.HashChangeEvent = class {};
+
+test("old route names map to their three stages, and details retains its frame", () => {
+  for (const [step, stage] of [["drawings", "read"], ["house", "review"], ["rooms", "review"], ["phase1", "review"], ["phase2", "review"], ["operating", "review"], ["fix", "review"], ["results", "report"], ["system", "report"], ["details", "details"]]) assert.equal(stageForStep(step), stage);
+  const html = renderFrame({ project: { name: "A < B", address: "1 Street" }, projectId, step: "rooms", status: { ...plan.status, name: "A < B" }, content: "<p>Room</p>", statusLine: null });
+  assert.equal((html.match(/data-stage="(?:read|review|report)" href/g) || []).length, 3);
+  assert.match(html, /data-stage="review" href="[^\"]+" aria-current="step"/);
+  assert.match(html, /A &lt; B/);
+  assert.doesNotMatch(html, /job-step-num|job-subtabs/);
+});
+test("the saved load is hollow until ready, with the unit separate and missing values unknown", () => {
+  const html = summaryHtml(summary(), projectId);
+  assert.match(html, /job-answer-total hollow/);
+  assert.match(html, />5\.9 <span class="job-answer-unit">kW<\/span>/);
+  assert.match(html, /Not ready for sizing/);
+  assert.equal((html.match(/class="job-coverage-cell /g) || []).length, 5);
+  const ready = summaryHtml(summary({ answer: { state: "current", total_kw: 5.94, ready_for_sizing: true } }), projectId);
+  assert.doesNotMatch(ready, /job-answer-total hollow/);
+  assert.match(ready, /Ready for sizing/);
+  for (const total_kw of [null, undefined, "", NaN]) {
+    const missing = summaryHtml(summary({ answer: { state: "current", total_kw } }), projectId);
+    assert.match(missing, /data-answer-total>Not calculated/);
+    assert.doesNotMatch(missing, />0\.0 /);
+  }
+});
+test("the recalculate control occurs once inside the strip's fixed save bar", () => {
+  const html = summaryHtml(summary({ todos: [areaTodo, updateTodo] }), projectId);
+  assert.equal((html.match(/data-action="recalculate"/g) || []).length, 1);
+  assert.ok(html.indexOf('class="job-answer"') < html.indexOf("data-save-bar"));
+  assert.match(html, /data-save-bar[\s\S]+data-action="recalculate"/);
+  assert.doesNotMatch(html, /data-todo="update"/);
+});
+test("window marks follow the wall's middle third and preserve missing tagged positions", () => {
+  const html = renderPage(plan, plan.pages[0], { windows: plan.windows, askRooms: new Set(["bed"]), selectedRoom: "bed", desk: true });
+  assert.match(html, /class="selected ask"/);
+  assert.match(html, /data-window-mark="W01"[\s\S]+x1="130" y1="30" x2="230" y2="30"/);
+  assert.match(html, /class="job-window missing" data-window-mark="W02"/);
+  assert.match(html, /class="win-missing" x1="[^"]+" y1="160"/);
+  assert.doesNotMatch(html, /data-window-mark="W03"/);
+  assert.match(html, /data-room-id="bed" role="button" tabindex="0"/);
+});
+test("closing wall edges are supported and malformed window references draw nothing", () => {
+  const html = renderPage(plan, plan.pages[0], { windows: [
+    { mark: "LAST", page: 1, state: "placed", trace_id: "trace-bed", edge_index: 3 },
+    { mark: "BAD", page: 1, state: "placed", trace_id: "trace-bed", edge_index: -1 },
+    { mark: "ABSENT", page: 1, state: "placed", trace_id: "absent", edge_index: 1 },
+    { mark: "NULL", page: 1, state: "missing", tag: { x: null, y: 2 } },
+  ] });
+  assert.match(html, /data-window-mark="LAST"[\s\S]+x1="30" y1="230" x2="30" y2="130"/);
+  assert.doesNotMatch(html, /data-window-mark="(?:BAD|ABSENT|NULL)"/);
+});
+test("room cards retain editable values and show their surface evidence and state", () => {
+  const html = roomDetails(plan, plan.rooms[0], plan.status, Object.entries(plan.room_use_options), { desk: true });
+  assert.match(html, /data-room-name-form/);
+  assert.match(html, /data-room-use="bed"/);
+  assert.match(html, /What the load is worked out from/);
+  assert.match(html, /data-room-state>Calculated</);
+  assert.doesNotMatch(html, /job-room-evidence/);
+  assert.match(html, /data-edit-area/);
+  assert.match(roomTable([plan.rooms[2]]), /Untraced room[\s\S]+unknown[\s\S]+unknown/);
+});
+test("an area answer posts its room identity without starting a calculation", async () => {
+  const requests = [];
+  globalThis.fetch = async (url, options) => { requests.push([url, JSON.parse(options.body)]); return { ok: true, json: async () => ({ applied: ["Area saved."] }) }; };
+  const message = { textContent: "" };
+  const item = { querySelector: selector => selector === '[data-input="area"]' ? { value: "12.5" } : message };
+  const button = { dataset: { todoId: "area-bed", action: "area" }, closest: () => item, disabled: false };
+  await act(button, summary(), projectId, { querySelectorAll: () => [button] });
+  assert.deepEqual(requests, [["/api/quick-fix", { project_id: projectId, rooms: [{ room_id: "bed", area_m2: 12.5 }], reviewer: "To-do list" }]]);
+  assert.match(message.textContent, /Saved\./);
+});
+test("failed actions preserve input, enable retry and retain the backend error", async () => {
+  const input = { value: "12.5" };
+  const message = { textContent: "", setAttribute: () => {} };
+  globalThis.fetch = async () => ({ ok: false, json: async () => ({ error: "Could not save." }) });
+  const button = { dataset: { todoId: "area-bed", action: "area" }, closest: () => ({ querySelector: selector => selector === '[data-input="area"]' ? input : message }), disabled: false };
+  await act(button, summary(), projectId, { querySelectorAll: () => [button] });
+  assert.equal(message.textContent, "Could not save.");
+  assert.equal(button.disabled, false);
+  assert.equal(input.value, "12.5");
+});
+test("filters survive a stage change and reject unknown storage values", () => {
+  const values = new Map();
+  globalThis.sessionStorage = { getItem: key => values.get(key), setItem: (key, value) => values.set(key, value) };
+  setSummaryFilter(projectId, "windows");
+  assert.equal(getSummaryFilter(projectId), "windows");
+  values.set(`archie-review-filter:${projectId}`, "other");
+  assert.equal(getSummaryFilter(projectId), "");
+});
+
+test("legacy URLs keep their screen and reserve room cards for actual room ids", () => {
+  for (const [path, step, roomId] of [["phase1", "rooms", ""], ["phase2", "operating", ""], ["rooms/phase1", "rooms", ""], ["rooms/measurements", "rooms", ""], ["rooms/bed", "rooms", "bed"], ["windows", "rooms", ""]]) {
+    location.hash = `#/job/${projectId}/${path}`;
+    assert.deepEqual(route(), { projectId, step, roomId });
+  }
+});
+test("a calculation cannot be started twice by replacement controls during a refresh", async () => {
+  const requests = [];
+  globalThis.fetch = async (url, options) => { requests.push([url, JSON.parse(options.body)]); return { ok: true, json: async () => ({ status: "done" }) }; };
+  const message = { textContent: "" };
+  const button = () => ({ dataset: { todoId: "update", action: "recalculate" }, closest: () => ({ querySelector: () => message }), disabled: false });
+  const first = button(), replacement = button();
+  const host = { querySelectorAll: () => [first] };
+  await Promise.all([act(first, summary({ todos: [updateTodo] }), projectId, host), act(replacement, summary({ todos: [updateTodo] }), projectId, host)]);
+  assert.deepEqual(requests, [["/api/job-calculation", { project_id: projectId, phase: "full", reviewer: "To-do list" }]]);
+});
+test("room-specific links retain room identity instead of navigating back to the desk", async () => {
+  const { actionControls } = await import("../js/job/summary.js");
+  assert.match(actionControls({ ...areaTodo, actions: [{ type: "link", step: "rooms", label: "Check the room" }] }, projectId, {}), /href="#\/job\/review-desk-job\/rooms\/bed"/);
+});
+test("coverage filtering remains usable when session storage is blocked", () => {
+  globalThis.sessionStorage = { getItem() { throw new Error("blocked"); }, setItem() { throw new Error("blocked"); } };
+  setSummaryFilter(projectId, "windows");
+  assert.equal(getSummaryFilter(projectId), "windows");
+  setSummaryFilter(projectId, "");
+  assert.equal(getSummaryFilter(projectId), "");
+});
+test("a room surface with missing load or U-value remains unknown", () => {
+  const source = { ...plan, phase1_report: { phase1_surface_audit: [{ source_room_id: "bed", surface_type: "external_wall", label: "Wall to outside", area_m2: 10, u_value_w_m2k: null, total_kw: null }] } };
+  const html = roomDetails(source, plan.rooms[0], plan.status, [], { desk: true });
+  assert.doesNotMatch(html, /<td>0\.0(?:0)?(?: kW)?<\/td>/);
+  assert.match(html, /<td>unknown<\/td>[\s\S]+<td>unknown<\/td>/);
+});

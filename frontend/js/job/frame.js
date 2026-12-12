@@ -1,83 +1,68 @@
-import { escapeHtml, navigate } from "./api.js";
+import { escapeHtml } from "./api.js";
 
-// Four steps in the user's terms. "Check the house" holds what used to be three screens (rooms, people and
-// equipment, windows and names); their old routes still work and open the matching tab.
-const STEPS = [
-  ["drawings", "Read the drawings", "Rooms, walls and windows found"],
-  ["house", "Check the house", "Rooms, people and equipment"],
-  ["results", "Load and report", "The cooling load and the report"],
-  ["system", "Design the system", "Sizing from the load"],
-];
-const HOUSE_TABS = [
-  ["rooms", "Rooms"],
-  ["operating", "People and equipment"],
-  ["fix", "Fix rooms and windows"],
-];
-const HOUSE_VIEWS = new Set(["house", "rooms", "operating", "fix", "phase1", "phase2"]);
-export function renderFrame({
-  project,
-  projectId,
-  step,
-  status,
-  content,
-  statusLine,
-  actionLabel,
-  action,
-}) {
+const STAGES = [["read", "drawings", "Read"], ["review", "rooms", "Review"], ["report", "results", "Report"]];
+export function stageForStep(step) {
+  if (["house", "rooms", "operating", "fix", "phase1", "phase2"].includes(step)) return "review";
+  if (["results", "system"].includes(step)) return "report";
+  return step === "details" ? "details" : "read";
+}
+
+export function renderFrame({ project, projectId, step, status, content, statusLine, actionLabel }) {
   const params = new URLSearchParams(location.search);
+  const active = stageForStep(step);
   const done = {
-    drawings: Boolean(status?.stage && status.stage !== "drawings"),
-    house: Boolean(status?.phase1_complete && status?.phase2_complete),
-    results: Boolean(status?.results_ready && !status?.result_stale),
-    system: false,
+    read: Boolean(status?.drawings_confirmed || status?.phase1_complete || (status?.stage && status.stage !== "drawings")),
+    review: Boolean(status?.phase1_complete && status?.phase2_complete),
+    report: Boolean(status?.results_ready && !status?.result_stale),
   };
-  const active = HOUSE_VIEWS.has(step) ? "house" : step;
-  const view = step === "phase1" || step === "house" ? "rooms" : step === "phase2" ? "operating" : step;
-  const toolsMenu =
-    params.has("engineer") || params.has("operator")
-      ? `<details class="job-tools-menu"><summary aria-label="More tools">⋯</summary><div><a href="/?engineer=1#/job/${encodeURIComponent(projectId)}/drawings">Detailed tools</a><a href="/?operator=1#/job/${encodeURIComponent(projectId)}/drawings">Manual AI task review</a></div></details>`
-      : "";
+  const id = encodeURIComponent(projectId);
+  const tools = params.has("engineer") || params.has("operator")
+    ? `<details class="job-tools-menu"><summary aria-label="More tools">⋯</summary><div><a href="/?engineer=1#/job/${id}/drawings">Detailed tools</a><a href="/?operator=1#/job/${id}/drawings">Manual AI task review</a></div></details>` : "";
   const header = `<a class="job-skip" href="#main">Skip to the step</a><header class="job-header"><div class="job-head-inner">
     <a href="#/jobs" aria-label="Jobs"><img class="job-wordmark" src="/frontend/assets/images/archie-wordmark.svg" alt="Archie"></a>
-    <a href="#/jobs">Jobs</a>
-    <div class="job-name"><strong>${escapeHtml(status?.name || project?.display_name || project?.name || "Job")}</strong><span>${escapeHtml(project?.site || project?.address || status?.address || status?.found_site || "Site not added yet")}</span></div>
-    <a class="job-details" href="#/job/${encodeURIComponent(projectId)}/details">Job details</a>${toolsMenu}
-  </div><nav class="job-steps" aria-label="Job steps">${STEPS.map(
-    ([key, label, sub], index) => {
-      const available =
-        key === "drawings" ||
-        (key === "house" && (done.drawings || status?.phase1_complete)) ||
-        (key === "results" && status?.phase2_complete) ||
-        (key === "system" && status?.results_ready);
-      const current = key === active;
-      const locked = !available && !current;
-      const href = `#/job/${encodeURIComponent(projectId)}/${key}`;
-      const tag = locked ? "span" : "a";
-      const link = locked
-        ? `aria-disabled="true" title="${({ results: "Available once people and equipment are checked", system: "Available once the cooling load is calculated" })[key] || "Available after the previous step is complete"}"`
-        : `href="${href}" ${current ? 'aria-current="step"' : ""}`;
-      return `<${tag} class="job-step ${done[key] ? "done" : ""} ${current ? "current" : ""} ${locked ? "locked" : ""}" ${link}>
-      <span class="job-step-num">${index + 1}</span><span class="job-step-copy"><b>${label}</b><small>${key === "results" && !status?.phase2_complete ? "After checking the house" : sub}</small></span></${tag}>`;
-    },
-  ).join("")}</nav></header>`;
+    <nav class="job-crumbs" aria-label="Where you are"><a href="#/jobs">Jobs</a><span aria-hidden="true">/</span>
+      <div class="job-name"><strong>${escapeHtml(status?.name || project?.display_name || project?.name || "Job")}</strong> <span>${escapeHtml(project?.site || project?.address || status?.address || status?.found_site || "Site not added yet")}</span></div>
+    </nav>
+    <a class="job-details" href="#/job/${id}/details">Job details</a>${tools}
+    <nav class="job-steps" aria-label="Job stages">${STAGES.map(([key, target, label]) => `<a class="job-step ${done[key] ? "done" : ""} ${key === active ? "current" : ""}" data-stage="${key}" href="#/job/${id}/${target}"${key === active ? ' aria-current="step"' : ""}><span class="job-stage-dot" aria-hidden="true">${done[key] && key !== active ? "✓" : ""}</span><span>${label}</span></a>`).join("")}</nav>
+    <button type="button" class="job-button secondary job-export" data-job-export disabled title="The report is available once the load is ready for sizing.">Export</button>
+  </div></header>`;
   const statusBlock = statusLine === null && !actionLabel ? "" : `<div class="job-status-row"><p class="job-status" role="status">${escapeHtml(statusLine || "Reviewing the drawing set. You can close this page and return later.")}</p>${actionLabel ? `<button class="job-button" id="jobPrimaryAction">${escapeHtml(actionLabel)}</button>` : ""}</div>`;
-  const summarySlot = `<section class="job-summary" data-job-summary aria-label="The answer so far" hidden></section>`;
-  const tabs = active === "house"
-    ? `<nav class="job-subtabs" aria-label="Check the house">${HOUSE_TABS.map(([key, label]) => {
-        const locked = key === "operating" && !status?.phase1_complete;
-        return locked
-          ? `<span class="job-subtab locked" aria-disabled="true" title="Available once the building load is calculated">${label}</span>`
-          : `<a class="job-subtab" href="#/job/${encodeURIComponent(projectId)}/${key}"${key === view ? ' aria-current="page"' : ""}>${label}</a>`;
-      }).join("")}</nav>`
-    : "";
-  // Every step has a page heading for screen readers and the browser's outline; a screen with its own <h1> keeps it.
-  const stepTitle = active === "house" ? `Check the house: ${(HOUSE_TABS.find(([key]) => key === view) || [null, "Rooms"])[1]}`
-    : (STEPS.find(([key]) => key === active) || [null, "Job"])[1];
-  const heading = /<h1[\s>]/.test(content) ? "" : `<h1 class="job-sr-only">${escapeHtml(stepTitle)}</h1>`;
-  return `${header}<main class="job-main" id="main" tabindex="-1" data-step="${escapeHtml(active)}">${heading}${summarySlot}${tabs}<div data-todo-slot></div>${statusBlock}${content}</main>`;
+  const title = step === "details" ? "Job details" : STAGES.find(([key]) => key === active)?.[2] || "Job";
+  const heading = /<h1[\s>]/.test(content) ? "" : `<h1 class="job-sr-only">${escapeHtml(title)}</h1>`;
+  return `${header}<main class="job-main" id="main" tabindex="-1" data-step="${escapeHtml(step)}" data-stage="${active}">${heading}<section class="job-summary" data-job-summary aria-label="The answer so far" hidden></section><div data-todo-slot></div>${statusBlock}${content}</main>`;
 }
+
+export function updateFrameSummary(summary, projectId) {
+  const answer = summary.answer || {};
+  const ready = answer.ready_for_sizing === true;
+  const control = document.querySelector("[data-job-export]");
+  if (control) {
+    control.disabled = !ready;
+    control.title = ready ? "Open the Report stage" : answer.not_ready_reason || answer.note || "The report is available once the load is ready for sizing.";
+    control.onclick = ready ? () => {
+      // On the Report stage the sheet is the export: print it (Save as PDF). Elsewhere, go to the Report stage.
+      if (document.querySelector("[data-report-sheet]")) window.print();
+      else location.hash = `#/job/${encodeURIComponent(projectId)}/results`;
+    } : null;
+  }
+  const problems = { read: false, review: false, report: false };
+  // An amber dot: something to check there. Red: something there keeps a room out of the total or blocks the load.
+  const blocks = { read: false, review: false, report: false };
+  for (const todo of summary.todos || []) {
+    const stage = stageForStep(todo.step || "rooms");
+    problems[stage === "details" ? "review" : stage] = true;
+    if (todo.severity === "blocks") blocks[stage === "details" ? "review" : stage] = true;
+  }
+  document.querySelectorAll(".job-step[data-stage]").forEach(stage => {
+    const problem = problems[stage.dataset.stage];
+    stage.classList.toggle("problem", problem);
+    stage.classList.toggle("blocks", Boolean(blocks[stage.dataset.stage]));
+    const dot = stage.querySelector(".job-stage-dot");
+    if (dot) dot.textContent = !problem && stage.classList.contains("done") && !stage.classList.contains("current") ? "✓" : "";
+  });
+}
+
 export function bindFrameAction(projectId, step, handler) {
-  const button = document.querySelector("#jobPrimaryAction");
-  if (button)
-    button.addEventListener("click", () => handler?.(projectId, step));
+  document.querySelector("#jobPrimaryAction")?.addEventListener("click", () => handler?.(projectId, step));
 }

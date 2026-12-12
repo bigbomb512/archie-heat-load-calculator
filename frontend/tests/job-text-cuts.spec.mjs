@@ -122,6 +122,7 @@ test("Rooms says a room needs an area once, in the needs card without a status s
     ...plan, status: { ...status, stage: "phase1", phase1_complete: false, phase2_complete: false, results_ready: false },
     rooms: [room("store", "Store", { state: "needs_area", area_m2: null, phase1_kw: null, final_kw: null }), ...doneRooms],
   } });
+  await page.getByRole("tab", { name: "All rooms" }).click(); // review desk: the needs card is under All rooms
   await expect(page.locator("#needs-title")).toBeVisible();
   await expect(page.locator("#needs-title")).toHaveText("1 room needs an area");
   await expect(page.locator(".job-status")).toHaveCount(0);
@@ -203,28 +204,18 @@ test("Drawings keeps investigation cycles, spend and AI activity in How this was
   await expect(details.locator("[data-ai-activity]")).toBeVisible();
 });
 
-test("Rooms opens the to-do list below the tabs without moving the tabs", async ({ page }) => {
+test("Rooms puts its questions in the desk without strip toggles or sub-tabs", async ({ page }) => {
   const todos = ["Check Living's windows", "Confirm Bedroom's use", "Check Study's area"].map((title, index) => ({
     id: `check-${index}`, kind: "room_size", severity: "check", title, detail: `${title} detail.`,
     step: "rooms", room: null, impact: null, actions: [],
   }));
-  // Keep both the toggle and tabs in view so clicking cannot change viewport coordinates by scrolling.
   await page.setViewportSize({ width: 1280, height: 1200 });
   await open(page, { data: summary({ todos, counts: { total: 3, check: 3, by_step: { rooms: 3 } } }) });
-  const tabs = page.locator(".job-subtabs");
-  const list = page.locator("#job-todo-list");
-  await expect(tabs).toBeVisible();
-  await expect(list).toBeHidden();
-  const before = await tabs.boundingBox();
-  expect(before).not.toBeNull();
-  await page.locator("[data-todo-toggle]").click();
-  await expect(list).toBeVisible();
-  const after = await tabs.boundingBox();
-  const listBox = await list.boundingBox();
-  expect(after).not.toBeNull();
-  expect(listBox).not.toBeNull();
-  expect(listBox.y).toBeGreaterThan(after.y);
-  expect(Math.abs(after.y - before.y)).toBeLessThanOrEqual(1);
+  await expect(page.locator(".job-subtabs, [data-todo-toggle], [data-todo-list]")).toHaveCount(0);
+  await expect(page.getByRole("tab", { name: "Questions", exact: true })).toHaveAttribute("aria-selected", "true");
+  const pane = page.locator("[data-desk-pane]");
+  await expect(pane.getByRole("heading", { name: "3 things to check" })).toBeVisible();
+  await expect(pane.locator("article[data-todo] h2")).toHaveText(todos.map(todo => todo.title));
 });
 
 test("Try again in the stopped notice and in the stage list sends one request", async ({ page }) => {

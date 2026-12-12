@@ -43,9 +43,11 @@ export function route() {
     .map(decodeURIComponent);
   if (parts[0] === "job") {
     const old = parts[2] || "drawings";
-    const redirects = { project: "details", walls: "rooms", windows: "rooms" };
+    const redirects = { project: "details", walls: "rooms", windows: "rooms", phase1: "rooms", phase2: "operating" };
     let step = redirects[old] || old;
     if (old === "drawings" && parts[3]) step = "drawings";
+    if (old === "rooms" && ["phase1", "measurements"].includes(parts[3]))
+      return { projectId: parts[1] || "", step: "rooms", roomId: "" };
     if (
       old === "rooms" &&
       parts[3] &&

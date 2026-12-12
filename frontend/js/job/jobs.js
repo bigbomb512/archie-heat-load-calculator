@@ -15,7 +15,7 @@ const updatedDate = (value) => {
       });
 };
 const listHeader = () =>
-  `<header class="job-header"><div class="job-head-inner"><a href="#/jobs" aria-label="Jobs"><img class="job-wordmark" src="/frontend/assets/images/archie-wordmark.svg" alt="Archie"></a><a href="#/jobs">Jobs</a></div></header>`;
+  `<header class="job-header"><div class="job-head-inner"><a href="#/jobs" aria-label="Jobs"><img class="job-wordmark" src="/frontend/assets/images/archie-wordmark.svg" alt="Archie"></a><nav class="job-crumbs" aria-label="Where you are"><a href="#/jobs" aria-current="page">Jobs</a></nav></div></header>`;
 const jobStage = (project) => project.results_ready || project.phase2_complete
   ? "results" : project.phase1_complete ? "operating" : project.drawings_confirmed ? "rooms" : "drawings";
 const stageLabel = (stage) => ({ results: "Results ready", operating: "People and equipment", rooms: "Rooms", drawings: "Drawings" })[stage];

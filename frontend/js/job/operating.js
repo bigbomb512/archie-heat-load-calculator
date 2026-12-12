@@ -303,7 +303,7 @@ export async function renderOperating(projectId) {
   const rooms = (plan.rooms || []).filter(
     (room) => room.kind !== "refrigeration" && room.included,
   );
-  const content = `<div class="job-columns job-rooms-layout">
+  const content = `<p class="job-back-desk"><a href="#/job/${encodeURIComponent(projectId)}/rooms">Back to the desk</a></p><div class="job-columns job-rooms-layout">
     <section class="job-panel job-room-plan" aria-labelledby="operating-plan-title">
       <h2 id="operating-plan-title">Rooms and operating loads</h2>
       ${planSvg(plan)}${lineLegend()}

@@ -44,6 +44,51 @@ def _plural(count, one, many):
     return f"{count} {one if count == 1 else many}"
 
 
+# The review desk's load strip: what the load includes, in five cells (owner-approved redesign, 12 Dec 2026).
+_ROOM_BLOCKS = {"room_area", "room_not_counted", "unnamed_floor"}
+_NAME_CHECKS = {"split_room", "outline_overlap", "drawing_findings"}
+
+
+def _coverage(answer, todos, windows, dwelling, typical, weather):
+    kinds = [str(row.get("kind") or "") for row in todos]
+    state = answer.get("state") or "none"
+    found, counted = answer.get("rooms_found"), answer.get("rooms_counted") or 0
+    cell = lambda key, label, tone, text: {"key": key, "label": label, "tone": tone, "text": text}
+    if not isinstance(found, int) or found <= 0:
+        rooms = cell("rooms", "Rooms", "todo", "No cooled rooms yet")
+    else:
+        text = f"{counted} of {found} cooled rooms counted"
+        tone = "stop" if any(kind in _ROOM_BLOCKS for kind in kinds) else "ok" if counted == found else "warn"
+        rooms = cell("rooms", "Rooms", tone, text)
+    doubts = sum(kind in _NAME_CHECKS for kind in kinds)
+    names = cell("names", "Names", "warn" if doubts else "ok", f"{doubts} to confirm" if doubts else "Checked")
+    if not dwelling:
+        window = cell("windows", "Windows", "todo", "Not checked for shops")
+    elif not windows:
+        window = cell("windows", "Windows", "todo", "Not read yet")
+    elif windows.get("coverage_status") == "unresolved" or not windows.get("windows_in_schedule"):
+        window = cell("windows", "Windows", "stop", "Schedule not read")
+    else:
+        total, placed = windows["windows_in_schedule"], len(windows.get("placed") or [])
+        tone = "stop" if not placed else "ok" if windows.get("coverage_status") == "placed" else "warn"
+        window = cell("windows", "Windows", tone, f"{placed} of {total} on walls")
+    if "site" in kinds:
+        site = cell("site", "Site", "warn", "Confirm the address")
+    elif "weather" in kinds:
+        site = cell("site", "Site", "warn", "Confirm the weather")
+    else:
+        site = cell("site", "Site", "ok", f"{weather} design day" if weather else "Set")
+    if state == "building_only":
+        people = cell("people", "People, equipment", "stop", "Not included yet")
+    elif state in {"none", "working"}:
+        people = cell("people", "People, equipment", "todo", "Not worked out yet")
+    elif typical:
+        people = cell("people", "People, equipment", "todo", "Typical values, not checked")
+    else:
+        people = cell("people", "People, equipment", "ok", "Included")
+    return [rooms, names, window, site, people]
+
+
 def _readiness(state, windows, uncounted, dwelling=True):
     if state in {"none", "working"}:
         return False, ""
@@ -597,9 +642,13 @@ def get(web, project):
     else:
         level = "complete"
         text = f"Complete: all {_plural(answer['rooms_counted'], 'cooled room', 'cooled rooms')} counted."
-    if any(row.get("kind") == "typical" for row in result.get("items") or []):
+    typical = any(row.get("kind") == "typical" for row in result.get("items") or [])
+    if typical:
         text += " Uses typical values for people, lights and equipment."
+    shown = plan.get("status") or {}
+    weather = str(shown.get("weather_location") or shown.get("weather_ai_pick") or "")
+    coverage = _coverage(answer, todos, windows, dwelling, typical, weather)
     return {"project_id": str(project.get("id") or ""), "answer": answer,
             "result_label": result_label,
-            "completeness": {"level": level, "text": text}, "todos": todos, "counts": counts,
+            "completeness": {"level": level, "text": text}, "todos": todos, "counts": counts, "coverage": coverage,
             "uses": plan.get("room_use_options") or {}, "sources_failed": failed}

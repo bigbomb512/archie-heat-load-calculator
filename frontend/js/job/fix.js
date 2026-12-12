@@ -94,7 +94,7 @@ function content(data, projectId) {
     windowRow("*", "Every window", null, data.every_window || {}, data),
     ...windowRooms.map((room) => windowRow(room.label, room.name, room.windows, room.window_fix || {}, data)),
   ].join("");
-  return `<section class="job-panel" aria-labelledby="fix-title">
+  return `<p class="job-back-desk"><a href="#/job/${encodeURIComponent(projectId)}/rooms">Back to the desk</a></p><section class="job-panel" aria-labelledby="fix-title">
       <h1 id="fix-title">Fix rooms and windows</h1>
     </section>
     <form id="job-fix-form" novalidate>
