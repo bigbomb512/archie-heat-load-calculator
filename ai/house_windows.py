@@ -549,7 +549,7 @@ _CURTAIN = re.compile(r"\b(?:curtains?|drapes?|draperies)\b", re.I)
 
 # Each part of a schedule description ("..., white roller blind", "... with external shutter and internal blind") is
 # judged on its own: a blind is an outside one when its own part names the outside (Codex review of #98, 13 Dec 2026).
-_PARTS = re.compile(r",|;|\band\b|\bwith\b|\+", re.I)
+_PARTS = re.compile(r",|;|\bwith\b|\+", re.I)
 _OUTSIDE = re.compile(r"\b(?:external|exterior|outside|outdoor)\b", re.I)
 _INSIDE = re.compile(r"\b(?:internal|interior|inside|indoor)\b", re.I)
 
