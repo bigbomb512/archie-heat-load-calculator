@@ -565,7 +565,7 @@ def internal_shade(description):
     # "sheer and blockout curtains".
     parts = []
     for part in _PARTS.split(full.replace("(", " ").replace(")", " ")):
-        pieces = re.split(r"\band\b", part, flags=re.I)
+        pieces = re.split(r"\band\b|&", part, flags=re.I)
         parts += pieces if len(pieces) > 1 and all(_DEVICE.search(piece) for piece in pieces) else [part]
     text = next((part for part in parts if _blind_kind(part) and (_INSIDE.search(part) or not _OUTSIDE.search(part))), "")
     kind = _blind_kind(text)

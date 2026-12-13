@@ -68,6 +68,7 @@ class BlindTests(unittest.TestCase):
         self.assertEqual((both["kind"], both["colour"]), ("roller", "white"))
         self.assertEqual(house_windows.internal_shade("FIXED WINDOW, SHEER AND BLOCKOUT CURTAINS")["kind"], "curtain")
         self.assertEqual(house_windows.internal_shade("FIXED WINDOW WITH EXTERNAL ROLLER SHUTTERS AND BLOCKOUT CURTAINS")["kind"], "curtain")
+        self.assertEqual(house_windows.internal_shade("FIXED WINDOW WITH EXTERNAL ROLLER SHUTTERS & BLOCKOUT CURTAINS")["kind"], "curtain")
 
 
 class IncidenceTests(unittest.TestCase):
