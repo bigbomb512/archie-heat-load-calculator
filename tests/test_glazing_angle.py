@@ -59,6 +59,13 @@ class BlindTests(unittest.TestCase):
         # Codex re-review: "external" naming the door, not the blind, keeps the inside blind.
         self.assertEqual(house_windows.internal_shade("EXTERNAL SLIDING DOOR WITH INTERNAL WHITE OPAQUE ROLLER BLIND")["kind"], "roller")
         self.assertEqual(house_windows.internal_shade("External window, white roller blind")["kind"], "roller")
+        # Codex re-review: each blind is judged in its own part of the description.
+        for outside in ("FIXED WINDOW, WHITE ROLLER BLIND (EXTERNAL)", "FIXED WINDOW WITH EXTERNAL FRAME-MOUNTED ROLLER BLIND",
+                        "FIXED WINDOW WITH EXTERNAL MOTORISED (240V) ROLLER BLIND",
+                        "FIXED WINDOW WITH EXTERNAL MOTORISED WHITE OPAQUE FABRIC ROLLER BLIND"):
+            self.assertIsNone(house_windows.internal_shade(outside), outside)
+        both = house_windows.internal_shade("FIXED WINDOW WITH EXTERNAL ROLLER SHUTTER AND INTERNAL WHITE ROLLER BLIND")
+        self.assertEqual((both["kind"], both["colour"]), ("roller", "white"))
 
 
 class IncidenceTests(unittest.TestCase):
