@@ -53,6 +53,9 @@ class BlindTests(unittest.TestCase):
         self.assertEqual(house_windows.internal_shade("Sliding door with integral blinds")["kind"], "venetian")
         self.assertEqual(house_windows.internal_shade("Fixed glazing, sheer curtains")["kind"], "curtain")
         self.assertIsNone(house_windows.internal_shade("AWNING WINDOW, ALUMINIUM FRAME, DG"))
+        # Codex review of #98, 13 Dec 2026: an outside blind is not an inside one (no "Inside ... blinds" note for it).
+        self.assertIsNone(house_windows.internal_shade("FIXED WINDOW WITH EXTERNAL WHITE OPAQUE ROLLER BLIND"))
+        self.assertIsNone(house_windows.internal_shade("Sliding door, outside venetian blinds"))
 
 
 class IncidenceTests(unittest.TestCase):

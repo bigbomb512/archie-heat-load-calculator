@@ -184,6 +184,9 @@ def _worked(element, surface):
         property_value = _number(window.get("shgc", window.get("solar_transmission_factor")))
         external = _number((surface.get("manual_solar") or {}).get("external_shading_factor"))
         internal = _number(window.get("internal_shading_factor"))
+        if internal is not None:   # the factor the load used: 1 while inside blinds aren't counted (DECISIONS.md, 12 Dec 2026)
+            from ai.glazing_calculation import counted_internal_factor
+            internal = counted_internal_factor(internal)
         substituted = (f"{corrected:g} m² × {incident:g} W/m² × {property_value:g} × {external:g} × {internal:g} / 1000"
                        if None not in (corrected, incident, property_value, external, internal) else None)
     if substituted is not None and gain is not None:

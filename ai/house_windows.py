@@ -551,6 +551,9 @@ def internal_shade(description):
     """An inside blind or curtain named in a window schedule's description, as {"kind", "colour"?, "opacity"?,
     "evidence"} for ai.glazing_angle; None when it names none. Colour and opacity only when printed."""
     text = " ".join(str(description).split())
+    # An outside blind (external roller, outside venetians) is not an inside one: it isn't read here.
+    if re.search(r"\b(external|exterior|outside|outdoor)\b", text, re.I):
+        return None
     # Curtains first: "sheer curtains" and "blockout curtains" are curtains, not roller blinds.
     kind = "venetian" if _VENETIAN.search(text) else "curtain" if _CURTAIN.search(text) else "roller" if _ROLLER.search(text) else ""
     if not kind:
