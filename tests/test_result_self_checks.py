@@ -35,6 +35,12 @@ class ChecksTests(unittest.TestCase):
         self.assertEqual(len(reasons), 1)
         self.assertIn("Only 15 of the 28 windows", reasons[0])
 
+    def test_windows_found_in_rooms_that_are_not_cooled_are_not_missing(self):
+        # Turramurra, 12 Dec 2026: 18 of 28 on cooled rooms' walls, 9 found in ensuites, robes and the laundry.
+        base, full, model = job(scheduled=28, placed=18)
+        base["glazing_coverage"]["in_rooms_not_cooled"] = 9
+        self.assertEqual(checks.checks(base, full, model, dwelling=True), [])
+
     def test_load_per_m2_outside_the_checked_houses(self):
         reasons = checks.checks(*job(total_kw=3.0, rooms=(("living", 100, 3.0),)), dwelling=True)   # 30 W/m²
         self.assertEqual(len(reasons), 1)
