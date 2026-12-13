@@ -547,12 +547,19 @@ _ROLLER = re.compile(r"\b(?:roller|holland|block[\s-]?out|sunscreen|sheer)\b(?:\
 _CURTAIN = re.compile(r"\b(?:curtains?|drapes?|draperies)\b", re.I)
 
 
+_OUTSIDE_BLIND = re.compile(r"\b(?:external|exterior|outside|outdoor)"
+                            r"(?:[\s-]+(?!(?:internal|inside|window|windows|door|doors|glazing|frame|with)\b)\w+){0,3}?[\s-]+"
+                            r"(?:roller|venetians?|blinds?|curtains?|shutters?)\b", re.I)
+
+
 def internal_shade(description):
     """An inside blind or curtain named in a window schedule's description, as {"kind", "colour"?, "opacity"?,
     "evidence"} for ai.glazing_angle; None when it names none. Colour and opacity only when printed."""
     text = " ".join(str(description).split())
-    # An outside blind (external roller, outside venetians) is not an inside one: it isn't read here.
-    if re.search(r"\b(external|exterior|outside|outdoor)\b", text, re.I):
+    # An outside blind ("external white roller blind", "outside venetians") is not an inside one: it isn't read here.
+    # The outside word must qualify the blind itself, within three words of it, so "EXTERNAL SLIDING DOOR WITH
+    # INTERNAL ... ROLLER BLIND" keeps its inside blind.
+    if _OUTSIDE_BLIND.search(text):
         return None
     # Curtains first: "sheer curtains" and "blockout curtains" are curtains, not roller blinds.
     kind = "venetian" if _VENETIAN.search(text) else "curtain" if _CURTAIN.search(text) else "roller" if _ROLLER.search(text) else ""
