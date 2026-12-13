@@ -5,6 +5,17 @@ questions the build skipped. A person must decide them.
 
 <!-- Newest first. -->
 
+## 2026-12-12: inside blinds and curtains are not counted in the load (resolves the 2026-12-09 entry)
+- **Source:** the mechanical contractor's answer, passed on by the owner on 12 Dec 2026: ignore curtains and blinds
+  when working out the heat load. Occupants open them, and the design day can't assume they're shut.
+- **Choice:** `ai/glazing_angle.py` `INSIDE_SHADING_COUNTED = False`. A blind read from the window schedule or entered
+  on the Fix screen is still recorded and shown, with the note "shown but not counted". It no longer changes the glass
+  gain (no IAC) or its timing (the glass keeps the unshaded stored-heat path). `window_solar_inside_shade` is no longer
+  used. Every building type is covered, houses and shops alike.
+- **Effect:** none of the 31 saved jobs had a blind recorded, so no saved result changes. The 9 Dec case (job
+  `…1795427419`, light venetian blinds on every window) is back to its no-blind load (see the PR).
+- **Undo:** set `INSIDE_SHADING_COUNTED = True`. The 9 Dec question then needs a cited radiant fraction first.
+
 ## 2026-12-09: inside blinds raise the peak load [needs engineer]
 - **Found:** on a copy of job `…1795427419`, light venetian blinds on every window (Fix tab) take the building load from
   18.43 to 23.84 kW (+29%), and the peak moves from 15:00 to 13:00. The day's heat through the glass falls 38% (178 →

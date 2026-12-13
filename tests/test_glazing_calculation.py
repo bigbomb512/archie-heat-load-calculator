@@ -56,7 +56,9 @@ def main():
     check("manual solar is independently calculable", manual_solar_transmission(500, 5.13, 0.6, 0.8, 0.9) == 1.10808)
     result = calculate_glazing(surface, window, solar, indoor_temperature_c=24)
     check("complete reviewed glazing result calculates", result["status"] == "calculated")
-    check("combined contribution is traceable", result["total_kw"] == 1.14108 and result["citations"]["window"])
+    # 12 Dec 2026: inside blinds and curtains aren't counted (the contractor's practice), so the reviewed 0.9 inside
+    # factor stays stored but the load uses 1.0: 0.033 conduction + 500 × 5.13 × 0.6 × 0.8 / 1000 solar. Was 1.14108.
+    check("combined contribution is traceable", result["total_kw"] == 1.2642 and result["citations"]["window"])
 
     missing_u = dict(window)
     missing_u["u_value_w_m2k"] = None

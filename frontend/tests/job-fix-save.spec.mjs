@@ -201,3 +201,10 @@ test("after a save, only later edits count as unsaved", async ({ page }) => {
   await page.getByRole("link", { name: "Cancel" }).click();
   await expect(page).toHaveURL(new RegExp(`#/job/${projectId}/results$`));
 });
+
+// 12 Dec 2026: the contractor's practice is to ignore inside blinds and curtains in the load; the screen says so where
+// they are entered.
+test("the windows section says inside blinds are recorded but not counted", async ({ page }) => {
+  await openFix(page);
+  await expect(page.locator("#job-fix-form")).toContainText("Inside blinds and curtains are recorded but not counted in the load");
+});

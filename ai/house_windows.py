@@ -547,16 +547,38 @@ _ROLLER = re.compile(r"\b(?:roller|holland|block[\s-]?out|sunscreen|sheer)\b(?:\
 _CURTAIN = re.compile(r"\b(?:curtains?|drapes?|draperies)\b", re.I)
 
 
+# Each part of a schedule description ("..., white roller blind", "... with external shutter and internal blind") is
+# judged on its own: a blind is an outside one when its own part names the outside (Codex review of #98, 13 Dec 2026).
+_DEVICE = re.compile(r"\b(?:blinds?|shades?|curtains?|drapes?|draperies|shutters?|venetians?)\b", re.I)
+_PARTS = re.compile(r",|;|\bwith\b|\+", re.I)
+_OUTSIDE = re.compile(r"\b(?:external|exterior|outside|outdoor)\b", re.I)
+_INSIDE = re.compile(r"\b(?:internal|interior|inside|indoor)\b", re.I)
+
+
 def internal_shade(description):
     """An inside blind or curtain named in a window schedule's description, as {"kind", "colour"?, "opacity"?,
     "evidence"} for ai.glazing_angle; None when it names none. Colour and opacity only when printed."""
-    text = " ".join(str(description).split())
-    # Curtains first: "sheer curtains" and "blockout curtains" are curtains, not roller blinds.
-    kind = "venetian" if _VENETIAN.search(text) else "curtain" if _CURTAIN.search(text) else "roller" if _ROLLER.search(text) else ""
+    full = " ".join(str(description).split())
+    # The first part naming a blind that isn't an outside one ("external white roller blind", "roller blind
+    # (external)"); an inside word wins in its own part.
+    # "and" separates two devices only when both sides name one ("external shutters and blockout curtains"), not in
+    # "sheer and blockout curtains".
+    parts = []
+    for part in _PARTS.split(full.replace("(", " ").replace(")", " ")):
+        pieces = re.split(r"\band\b|&", part, flags=re.I)
+        parts += pieces if len(pieces) > 1 and all(_DEVICE.search(piece) for piece in pieces) else [part]
+    text = next((part for part in parts if _blind_kind(part) and (_INSIDE.search(part) or not _OUTSIDE.search(part))), "")
+    kind = _blind_kind(text)
     if not kind:
         return None
     colour = next((word for word in ("white", "light", "medium", "dark") if re.search(rf"\b{word}\b", text, re.I)), "")
     opacity = ("opaque" if re.search(r"\bblock[\s-]?out\b|\bopaque\b", text, re.I)
                else "translucent" if re.search(r"\bsunscreen\b|\bsheer\b|\btranslucent\b", text, re.I) else "")
     return {"kind": kind, **({"colour": colour} if colour else {}), **({"opacity": opacity} if opacity else {}),
-            "evidence": [text[:120]]}
+            "evidence": [full[:120]]}
+
+
+def _blind_kind(text):
+    # Curtains first: "sheer curtains" and "blockout curtains" are curtains, not roller blinds.
+    return ("venetian" if _VENETIAN.search(text) else "curtain" if _CURTAIN.search(text)
+            else "roller" if _ROLLER.search(text) else "")

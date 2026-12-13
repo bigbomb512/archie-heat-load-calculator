@@ -70,6 +70,14 @@ def glazing_conduction(u_value_w_m2k, opening_area_m2, boundary_temperature_c, i
     return round(u_value * area * (boundary - indoor) / 1000, 6)
 
 
+def counted_internal_factor(value):
+    """The inside shading factor a load uses: 1.0 while inside blinds and curtains aren't counted
+    (glazing_angle.INSIDE_SHADING_COUNTED), otherwise the recorded factor. The factor is still checked."""
+    _fraction(value, "internal shading factor")
+    from ai import glazing_angle
+    return value if glazing_angle.INSIDE_SHADING_COUNTED else 1.0
+
+
 def manual_solar_transmission(incident_solar_w_m2, corrected_glass_area_m2, solar_transmission_factor,
                               external_shading_factor, internal_shading_factor):
     incident = _non_negative(incident_solar_w_m2, "incident solar")
@@ -166,7 +174,7 @@ def calculate_glazing(surface, window, manual_solar, *, boundary_temperature_c=N
     property_name = "shgc" if window.get("shgc") not in (None, "") else "solar_transmission_factor"
     external = manual_solar.get("external_shading_factor", manual_solar.get("shading_factor"))
     conduction = glazing_conduction(window["u_value_w_m2k"], opening, boundary_temperature_c, indoor_temperature_c)
-    solar = manual_solar_transmission(_solar_value(manual_solar), corrected, window[property_name], external, window["internal_shading_factor"])
+    solar = manual_solar_transmission(_solar_value(manual_solar), corrected, window[property_name], external, counted_internal_factor(window["internal_shading_factor"]))
     return {
         "status": "calculated", "review_status": "provisional" if surface.get("geometry_mode") == "preliminary_ai_estimate" else "confirmed",
         "opening_area_m2": opening, "glass_area_m2": resolved_glass, "corrected_glass_area_m2": corrected,

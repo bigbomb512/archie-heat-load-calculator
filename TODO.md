@@ -107,8 +107,8 @@ manufacturer data from the web), wall-legend U-values, safety-factor, sign-polic
 - **Tested together:** #79, #81, #83, #80, #82, #84, #85, #86 and #87 merged in that order. Smoke gate 259, Playwright
   157, Turramurra 14.48 kW. There is one small conflict between #81 and #87 in `summary.js`; how to resolve it is in a
   comment on #87.
-- **[needs engineer]:** inside blinds raise the peak (`window_solar_inside_shade` is 0.0 with no source), with ten more
-  questions in `docs/ENGINEER_QUESTIONS.md`.
+- **[answered 12 Dec 2026]:** inside blinds raised the peak; the contractor ignores blinds and curtains, so they're no
+  longer counted (DECISIONS.md). Ten more questions are in `docs/ENGINEER_QUESTIONS.md`.
 - **Needs a decision:**
   - the Jobs list can say Ready where the job page counts uncounted rooms (options in a comment on #81);
   - parking or closing #27 and #42–#46;

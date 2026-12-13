@@ -165,6 +165,11 @@ def _orientation_for(row, site_orientation):
     return {}
 
 
+def _inside_shading_counted():
+    from ai import glazing_angle
+    return glazing_angle.INSIDE_SHADING_COUNTED
+
+
 def _shading_for(row):
     category = str(row.get("shading_category", row.get("shading", "")) or "").strip().casefold()
     direct = _number(row.get("external_shading_factor", row.get("direct_shading_factor")))
@@ -186,7 +191,8 @@ def _shading_for(row):
         "category": category,
         "direct_factor": direct if direct is not None else factors["direct"],
         "diffuse_factor": diffuse if diffuse is not None else factors["diffuse"],
-        "internal_factor": internal if internal is not None else (internal if internal is not None else 1.0),
+        # Inside blinds and curtains aren't counted (glazing_angle.INSIDE_SHADING_COUNTED).
+        "internal_factor": (internal if internal is not None else 1.0) if _inside_shading_counted() else 1.0,
         "origin": category_origin if direct is None and diffuse is None else "cited_or_reviewed_factor",
         "geometry": deepcopy(row.get("shading_geometry", row.get("geometry", {}))) if isinstance(row.get("shading_geometry", row.get("geometry", {})), dict) else {},
         "citations": _citation_list(row.get("shading_citations", row.get("citations", []))),

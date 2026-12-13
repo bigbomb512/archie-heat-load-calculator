@@ -53,6 +53,22 @@ class BlindTests(unittest.TestCase):
         self.assertEqual(house_windows.internal_shade("Sliding door with integral blinds")["kind"], "venetian")
         self.assertEqual(house_windows.internal_shade("Fixed glazing, sheer curtains")["kind"], "curtain")
         self.assertIsNone(house_windows.internal_shade("AWNING WINDOW, ALUMINIUM FRAME, DG"))
+        # Codex review of #98, 13 Dec 2026: an outside blind is not an inside one (no "Inside ... blinds" note for it).
+        self.assertIsNone(house_windows.internal_shade("FIXED WINDOW WITH EXTERNAL WHITE OPAQUE ROLLER BLIND"))
+        self.assertIsNone(house_windows.internal_shade("Sliding door, outside venetian blinds"))
+        # Codex re-review: "external" naming the door, not the blind, keeps the inside blind.
+        self.assertEqual(house_windows.internal_shade("EXTERNAL SLIDING DOOR WITH INTERNAL WHITE OPAQUE ROLLER BLIND")["kind"], "roller")
+        self.assertEqual(house_windows.internal_shade("External window, white roller blind")["kind"], "roller")
+        # Codex re-review: each blind is judged in its own part of the description.
+        for outside in ("FIXED WINDOW, WHITE ROLLER BLIND (EXTERNAL)", "FIXED WINDOW WITH EXTERNAL FRAME-MOUNTED ROLLER BLIND",
+                        "FIXED WINDOW WITH EXTERNAL MOTORISED (240V) ROLLER BLIND",
+                        "FIXED WINDOW WITH EXTERNAL MOTORISED WHITE OPAQUE FABRIC ROLLER BLIND"):
+            self.assertIsNone(house_windows.internal_shade(outside), outside)
+        both = house_windows.internal_shade("FIXED WINDOW WITH EXTERNAL ROLLER SHUTTER AND INTERNAL WHITE ROLLER BLIND")
+        self.assertEqual((both["kind"], both["colour"]), ("roller", "white"))
+        self.assertEqual(house_windows.internal_shade("FIXED WINDOW, SHEER AND BLOCKOUT CURTAINS")["kind"], "curtain")
+        self.assertEqual(house_windows.internal_shade("FIXED WINDOW WITH EXTERNAL ROLLER SHUTTERS AND BLOCKOUT CURTAINS")["kind"], "curtain")
+        self.assertEqual(house_windows.internal_shade("FIXED WINDOW WITH EXTERNAL ROLLER SHUTTERS & BLOCKOUT CURTAINS")["kind"], "curtain")
 
 
 class IncidenceTests(unittest.TestCase):
@@ -83,7 +99,10 @@ class IncidenceTests(unittest.TestCase):
 
 
 class BlindThroughTheDraftTests(unittest.TestCase):
-    def test_a_blind_on_the_window_reduces_the_glass_gain_by_its_iac(self):
+    # 12 Dec 2026, mechanical contractor via the owner: inside blinds and curtains are ignored when working out the
+    # load (occupants open them; the design day can't assume they're shut). Before this, a light venetian blind cut the
+    # glass gain by its IAC (0.78 here) but also lost the stored-heat credit, which raised a house's peak 29%.
+    def test_a_blind_on_the_window_leaves_the_load_as_without_it(self):
         case = next(row for row in reference.SUITE["cases"] if row["case_id"] == "A_west_shop")
         plain_model, plain = reference.run(case)
         shaded_proposal = reference.proposal(case)
@@ -91,21 +110,15 @@ class BlindThroughTheDraftTests(unittest.TestCase):
         model = reference.ai_preliminary.assemble({"spaces": []}, preliminary_proposal=shaded_proposal, site_location=reference.SITE,
                                                    design_weather_table=reference.DESIGN_TABLE, monthly_climate_table=reference.MONTHLY_TABLE)
         shaded = reference.ai_preliminary.calculate(model)
-        # The heat gain through the glass (before stored heat turns it into cooling load): the pack's glass (U 5.8,
-        # SHGC 0.45) is single glazing below SHGC 0.70: the heat-absorbing row, light venetian 0.78.
-        before = reference.room_hour(plain, 1, 16, "Shop")["glazing_solar"]["heat_gain_sensible_kw"]
-        after = reference.room_hour(shaded, 1, 16, "Shop")["glazing_solar"]["heat_gain_sensible_kw"]
-        self.assertAlmostEqual(after / before, 0.78, places=3)
-        # Stored heat: unshaded glass sun is released by the room's solar series; behind a blind it reaches the air in
-        # its own hour (no radiant split for blinds is available), so over the day the cooling load equals the gain.
-        day = [reference.room_hour(shaded, 1, hour, "Shop")["glazing_solar"] for hour in range(24)]
-        self.assertAlmostEqual(sum(row["sensible_kw"] for row in day), sum(row["heat_gain_sensible_kw"] for row in day), places=2)
-        self.assertTrue(all(abs(row["sensible_kw"] - row["heat_gain_sensible_kw"]) < 1e-3 for row in day))
+        for hour in range(24):
+            before = reference.room_hour(plain, 1, hour, "Shop")["glazing_solar"]
+            after = reference.room_hour(shaded, 1, hour, "Shop")["glazing_solar"]
+            self.assertAlmostEqual(after["heat_gain_sensible_kw"], before["heat_gain_sensible_kw"], places=6)
+            self.assertAlmostEqual(after["sensible_kw"], before["sensible_kw"], places=6)
         glazing = model["material"]["hourly_load_model"]["rooms"][0]["cooling_load"]["glazing_surfaces"][0]
-        self.assertEqual(glazing["window"]["internal_shading_factor"], 0.78)
-        self.assertEqual(glazing["angle_dependence"]["ashrae_id"], "1a")
-        self.assertTrue(any(row["component"] == "inside blinds" for row in model["phase1_assumptions"]))
-        self.assertEqual(plain_model["material"]["hourly_load_model"]["rooms"][0]["cooling_load"]["glazing_surfaces"][0]["window"]["internal_shading_factor"], 1.0)
+        self.assertEqual(glazing["window"]["internal_shading_factor"], 1.0)
+        note = next(row["reason"] for row in model["phase1_assumptions"] if row["component"] == "inside blinds")
+        self.assertIn("not counted", note)
 
 
 class OpeningValidationTests(unittest.TestCase):

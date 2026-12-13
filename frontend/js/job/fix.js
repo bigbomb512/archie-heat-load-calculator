@@ -107,7 +107,7 @@ function content(data, projectId) {
       </section>
       <section class="job-panel" aria-labelledby="fix-windows-title">
         <h2 id="fix-windows-title">Windows</h2>
-        <p class="job-caption">Glass, inside blinds and an awning, verandah or eave over a room's windows. A room's answer applies to all its windows.</p>
+        <p class="job-caption">Glass, inside blinds and an awning, verandah or eave over a room's windows. A room's answer applies to all its windows. Inside blinds and curtains are recorded but not counted in the load: it is worked out as if they are open.</p>
         <div class="job-table-wrap"><table class="job-fix-table">
           <thead><tr><th scope="col">Where</th><th scope="col">Glass</th><th scope="col">Inside blinds</th><th scope="col">Shade over the windows</th></tr></thead>
           <tbody>${windows}</tbody>

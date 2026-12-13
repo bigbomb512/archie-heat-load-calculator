@@ -79,6 +79,14 @@ class ThermalAuditTests(unittest.TestCase):
         self.assertIn("5 m² × 500 W/m² × 0.1 × 0.8", worked["substituted"])
         self.assertEqual(worked["recorded_load_w"], 180)
 
+    def test_glazing_working_shows_the_inside_factor_the_load_used(self):
+        # Codex review of #98, 13 Dec 2026: inside blinds aren't counted, so a stored 0.9 is shown as the 1 applied.
+        row = {"component": "glazing_solar", "gain_kw": 1.2312, "load_kw": 1.2312, "corrected_glass_area_m2": 5.13,
+               "incident_solar_w_m2": 500}
+        surface = {"window": {"shgc": 0.6, "internal_shading_factor": 0.9}, "manual_solar": {"external_shading_factor": 0.8}}
+        self.assertEqual(_worked(row, surface)["substituted"],
+                         "5.13 m² × 500 W/m² × 0.6 × 0.8 × 1 / 1000 = 1231.200 W heat gain")
+
     def test_read_only_and_missing_north(self):
         report = {"preliminary_input_set_fingerprint": "abc", "scenario_results": [{"scenario_id": "ai_preliminary_cooling_day",
                   "rooms": [{"room_id": "r", "name": "Shop", "hours": [{"hour": 15, "components": {}, "subtotal_kw": 0}]}]}],

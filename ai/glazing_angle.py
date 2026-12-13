@@ -73,6 +73,23 @@ def diffuse_modifier(kind):
     return GLASS[kind]["diffuse"] / GLASS[kind]["shgc"][0]
 
 
+# Inside blinds and curtains are not counted in the load: occupants open them, and the design day can't assume they're
+# shut (mechanical contractor, via the owner, 12 Dec 2026; DECISIONS.md). iac() keeps the ASHRAE values for if that
+# changes. The stored-heat step (ai/stored_heat_rooms.py) reads this too, so a blind can't change the load's timing.
+INSIDE_SHADING_COUNTED = False
+
+
+def inside_shading(shade, kind, shgc=None):
+    """(factor, note) for an inside blind or curtain on this glass: 1.0 with a note while they aren't counted."""
+    if not isinstance(shade, dict) or not shade.get("kind"):
+        return 1.0, ""
+    if not INSIDE_SHADING_COUNTED:
+        device = {"venetian": "venetian blinds", "roller": "roller blinds", "curtain": "curtains"}.get(
+            str(shade["kind"]).casefold(), f"{str(shade['kind']).casefold()} blinds")
+        return 1.0, f"Inside {device} are shown but not counted: the load is worked out as if they are open."
+    return iac(shade, kind, shgc)
+
+
 def iac(shade, kind, shgc=None):
     """(IAC, note) for an inside blind or shade on this glass; (1.0, note) when there is none or it can't be credited.
 
