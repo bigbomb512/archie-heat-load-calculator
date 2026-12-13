@@ -166,6 +166,19 @@ class HouseWindowsServiceTests(unittest.TestCase):
             self.assertEqual(report["glazing_coverage"]["in_rooms_not_cooled"], 1)
             self.assertEqual(report["warnings"], [])
 
+    def test_a_window_also_placed_on_a_cooled_room_is_not_counted_again_as_found(self):
+        # Codex review of #99, 13 Dec 2026: W4 on a bedroom wall on one sheet and in the bathroom on another is one
+        # window; counting it twice would hide a missing W6 from the coverage self-check.
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "room_use_resolution.json").write_text(json.dumps({"dwelling_context": {"is_dwelling": True}}))
+            (root / "house_windows.json").write_text(json.dumps({"coverage_status": "needs_review", "windows_in_schedule": 2,
+                "placed": [{"mark": "W4"}], "in_rooms_not_cooled": [{"mark": "W04"}], "unplaced": [{"mark": "W6"}]}))
+            report = {"warnings": [], "known_exclusions": []}
+            ai_preliminary_service._attach_house_window_coverage(
+                {"root": root, "room_use": root / "room_use_resolution.json"}, report)
+            self.assertNotIn("in_rooms_not_cooled", report["glazing_coverage"])
+
     def test_the_report_counts_a_window_read_on_several_sheets_once(self):
         # Codex, 12 Dec 2026: one ensuite W4 read on three sheets is one window accounted for, not three.
         with tempfile.TemporaryDirectory() as folder:

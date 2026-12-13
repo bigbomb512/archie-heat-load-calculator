@@ -3248,8 +3248,10 @@ def _attach_house_window_coverage(paths, report):
     # Windows found in rooms that aren't cooled (an ensuite, the laundry) are left out of the load on purpose.
     # Counted by mark: one window read on several sheets is one window (a reused mark undercounts, the safe side).
     from ai.house_windows import normalized_mark
+    # A mark also placed on a cooled room's wall (another sheet) is already counted there (Codex review, 13 Dec 2026).
+    on_walls = {normalized_mark(row.get("mark", "")) for row in window_state.get("placed") or [] if isinstance(row, dict)}
     not_cooled = len({normalized_mark(row.get("mark", "")) for row in window_state.get("in_rooms_not_cooled") or []
-                      if isinstance(row, dict)})
+                      if isinstance(row, dict)} - on_walls - {""})
     report["glazing_coverage"] = {"status": status, "scheduled": scheduled,
                                   "placed": placed, "assigned_without_wall": assigned, "unplaced": unplaced,
                                   **({"in_rooms_not_cooled": not_cooled} if not_cooled else {})}
