@@ -75,7 +75,14 @@ def _coverage(answer, todos, windows, dwelling, typical, weather):
     elif windows.get("coverage_status") == "unresolved" or not windows.get("windows_in_schedule"):
         window = cell("windows", "Windows", "stop", "Schedule not read")
     else:
-        total, placed = windows["windows_in_schedule"], len(windows.get("placed") or []) + len(windows.get("in_rooms_not_cooled") or [])
+        # A window in a room that isn't cooled is counted by mark, once, as the report counts it: one read on several
+        # sheets (or also placed on a cooled room's wall) is one window.
+        from ai.house_windows import normalized_mark
+        placed_rows = windows.get("placed") or []
+        on_walls = {normalized_mark(row.get("mark", "")) for row in placed_rows if isinstance(row, dict)}
+        not_cooled = {normalized_mark(row.get("mark", "")) for row in windows.get("in_rooms_not_cooled") or []
+                      if isinstance(row, dict)} - on_walls - {""}
+        total, placed = windows["windows_in_schedule"], len(placed_rows) + len(not_cooled)
         tone = "stop" if not placed else "ok" if windows.get("coverage_status") == "placed" else "warn"
         window = cell("windows", "Windows", tone, f"{placed} of {total} on walls")
     if "site" in kinds:

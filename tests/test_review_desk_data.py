@@ -34,6 +34,12 @@ class CoverageTests(unittest.TestCase):
         saved = {"coverage_status": "placed", "windows_in_schedule": 3, "placed": [{}, {}], "in_rooms_not_cooled": [{"mark": "W08"}]}
         self.assertEqual((cells(windows=saved)["windows"]["tone"], cells(windows=saved)["windows"]["text"]), ("ok", "3 of 3 on walls"))
 
+    def test_a_window_in_a_room_not_cooled_read_on_several_sheets_counts_once(self):
+        # One ensuite W4 read on three sheets is one window, as the report counts it (review of #99, 13 Dec 2026).
+        saved = {"coverage_status": "placed", "windows_in_schedule": 3, "placed": [{"mark": "W1"}, {"mark": "W2"}],
+                 "in_rooms_not_cooled": [{"mark": "W4"}, {"mark": "W04"}, {"mark": "W-4"}]}
+        self.assertEqual(cells(windows=saved)["windows"]["text"], "3 of 3 on walls")
+
     def test_rooms(self):
         self.assertEqual(cells()["rooms"]["tone"], "ok")
         self.assertEqual(cells()["rooms"]["text"], "14 of 14 cooled rooms counted")
