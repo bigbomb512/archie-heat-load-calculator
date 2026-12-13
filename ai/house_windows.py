@@ -549,6 +549,7 @@ _CURTAIN = re.compile(r"\b(?:curtains?|drapes?|draperies)\b", re.I)
 
 # Each part of a schedule description ("..., white roller blind", "... with external shutter and internal blind") is
 # judged on its own: a blind is an outside one when its own part names the outside (Codex review of #98, 13 Dec 2026).
+_DEVICE = re.compile(r"\b(?:blinds?|shades?|curtains?|drapes?|draperies|shutters?|venetians?)\b", re.I)
 _PARTS = re.compile(r",|;|\bwith\b|\+", re.I)
 _OUTSIDE = re.compile(r"\b(?:external|exterior|outside|outdoor)\b", re.I)
 _INSIDE = re.compile(r"\b(?:internal|interior|inside|indoor)\b", re.I)
@@ -560,7 +561,12 @@ def internal_shade(description):
     full = " ".join(str(description).split())
     # The first part naming a blind that isn't an outside one ("external white roller blind", "roller blind
     # (external)"); an inside word wins in its own part.
-    parts = [part.replace("(", " ").replace(")", " ") for part in _PARTS.split(full)]
+    # "and" separates two devices only when both sides name one ("external shutters and blockout curtains"), not in
+    # "sheer and blockout curtains".
+    parts = []
+    for part in _PARTS.split(full.replace("(", " ").replace(")", " ")):
+        pieces = re.split(r"\band\b", part, flags=re.I)
+        parts += pieces if len(pieces) > 1 and all(_DEVICE.search(piece) for piece in pieces) else [part]
     text = next((part for part in parts if _blind_kind(part) and (_INSIDE.search(part) or not _OUTSIDE.search(part))), "")
     kind = _blind_kind(text)
     if not kind:
