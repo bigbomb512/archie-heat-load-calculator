@@ -266,3 +266,11 @@ test("merged window labels are checked again against the label before them", () 
   assert.equal((html.match(/class="job-window-label"/g) || []).length, 1);
   assert.match(html, />W01 · W02 · W03<\/text>/);
 });
+
+test("a slanted room keeps its label at the largest size that fits, not a marker", () => {
+  const hall = { room_id: "hall", name: "Hall", page: 1, points: [[0, 0], [40, 0], [340, 300], [300, 300]], label_point: [170, 150], state: "done", line_style: "solid" };
+  const html = renderPage({ outlines: [hall], rooms: [{ room_id: "hall", name: "Hall", area_m2: null, state: "done" }] }, { page: 1, level_name: "G" }, { scaleWidth: 1000 });
+  const label = html.match(/data-label-for="hall"[^>]*font-size:([\d.]+)px/);
+  assert.ok(label, "Hall keeps a label");
+  assert.ok(Number(label[1]) >= 11);
+});

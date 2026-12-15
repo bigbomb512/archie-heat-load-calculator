@@ -170,10 +170,16 @@ function labelSize(outline, name, planWidth, detail = "") {
     let size = Math.min(planWidth * 0.026, (box.width * 0.82) / widest, (box.height * 0.26 * 2) / rows);
     // A slanted or tapering room (a wedge-shaped alfresco) is narrower at the label than its box: the label must fit
     // the room's own width across every line it covers, or it would run over the walls (sample house, 15 Dec 2026).
-    for (let pass = 0; pass < 3 && outline.label_point; pass += 1) {
-      const room = roomWidthAround(outline.points, outline.label_point, labelBox(outline.label_point, size, rows));
-      if (widest * size <= room * 0.92) break;
-      size = (room * 0.92) / widest;
+    // A smaller label is shorter too, so it may fit where a larger one doesn't: take the largest size that fits.
+    const fits = (value) => widest * value <= roomWidthAround(outline.points, outline.label_point, labelBox(outline.label_point, value, rows)) * 0.92;
+    if (outline.label_point && !fits(size)) {
+      let low = planWidth * 0.011, high = size;
+      if (!fits(low)) return null;
+      for (let step = 0; step < 16; step += 1) {
+        const middle = (low + high) / 2;
+        if (fits(middle)) low = middle; else high = middle;
+      }
+      size = low;
     }
     return size >= planWidth * 0.011 ? { size, lines, detail: extra } : null;
   };
