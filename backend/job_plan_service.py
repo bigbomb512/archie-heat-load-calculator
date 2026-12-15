@@ -1,6 +1,7 @@
 """Read-only plan and room data for the redesigned job workspace."""
 
 import json
+import math
 from pathlib import Path
 
 from shapely.geometry import Polygon
@@ -16,13 +17,41 @@ def _read_windows(project):
     return data if isinstance(data, dict) else None
 
 
-def _plan_windows(saved):
-    """The windows the review desk draws: placed ones on their wall edge, missing ones at their tag where known."""
+def _window_span(row, trace):
+    """Where a placed window sits along its wall, as fractions of the edge from its first corner: [start, end].
+    Worked out as the window placer does (ai/house_windows.py): centred on the tag's projection onto the edge, its
+    scheduled width at the trace's scale, kept inside the edge. None when the trace, edge, tag or scale is unknown."""
+    try:
+        points = trace["points_image_px"]
+        index = int(row["edge_index"])
+        (ax, ay), (bx, by) = points[index], points[(index + 1) % len(points)]
+        ax, ay, bx, by = float(ax), float(ay), float(bx), float(by)
+        tag = row["tag_position"]
+        x, y = float(tag["x"]), float(tag["y"])
+        edge_m = math.hypot(bx - ax, by - ay) * float(trace["calibration"]["mm_per_px"]) / 1000
+        width_m = float(row["width_m"])
+    except (KeyError, IndexError, TypeError, ValueError):
+        return None
+    if not (edge_m > 0 and width_m > 0):
+        return None
+    dx, dy = bx - ax, by - ay
+    fraction = max(0.0, min(1.0, ((x - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy)))
+    width_m = min(width_m, edge_m)
+    offset_m = max(0.0, min(edge_m - width_m, fraction * edge_m - width_m / 2))
+    return [round(offset_m / edge_m, 4), round((offset_m + width_m) / edge_m, 4)]
+
+
+def _plan_windows(saved, traces=()):
+    """The windows the review desk draws: placed ones on their wall edge at their own position, missing ones at their
+    tag where known."""
+    by_trace = {row.get("trace_id"): row for row in traces if isinstance(row, dict) and row.get("trace_id")}
     rows = []
     for row in (saved or {}).get("placed") or []:
         tag = row.get("tag_position") or {}
+        span = _window_span(row, by_trace.get(row.get("trace_id")))
         rows.append({"mark": row.get("mark"), "page": tag.get("page", row.get("page")), "state": "placed",
                      "trace_id": row.get("trace_id"), "edge_index": row.get("edge_index"),
+                     **({"span": span} if span else {}),
                      "tag": {"x": tag["x"], "y": tag["y"]} if "x" in tag and "y" in tag else None})
     for row in [*((saved or {}).get("assigned_without_wall") or []), *((saved or {}).get("unplaced") or [])]:
         if not row.get("mark") or row.get("skipped"):
@@ -334,7 +363,7 @@ def _get(web, project):
     return {"project_id": project["id"], "status": status, "rooms": rooms,
             "joined_rooms": joined_rooms,
             "room_use_options": {key: row["label"] for key, row in load_taxonomy()["categories"].items()},
-            "outlines": outlines, "pages": pages, "windows": _plan_windows(_read_windows(project)),
+            "outlines": outlines, "pages": pages, "windows": _plan_windows(_read_windows(project), traces),
             "rooms_without_outline": [row for row in rooms if row["room_id"] not in outlined],
             "rooms_not_on_plan": _rooms_not_on_plan(project),
             "area_basis_labels": {key: {"label": label, "line_style": style}

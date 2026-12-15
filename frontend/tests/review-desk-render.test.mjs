@@ -143,8 +143,8 @@ test("a small room's label, area line included, fits inside the room", () => {
   const big = { room_id: "rumpus", name: "Rumpus", page: 1, points: [[100, 0], [1000, 0], [1000, 600], [100, 600]], label_point: [550, 300], state: "done", line_style: "solid" };
   const html = renderPage({ outlines: [big, small], rooms: [{ room_id: "ens", name: "Ens", area_m2: 4.2, state: "not_cooled" }, { room_id: "rumpus", name: "Rumpus", area_m2: 31, state: "done" }] },
     { page: 1, level_name: "First" }, { scaleWidth: 1000 });
-  const group = html.split('<g class="job-plan-room">').find((part) => part.includes('data-room-id="ens"'));
-  const label = group.match(/<text class="job-plan-label"[^>]*font-size:([\d.]+)px">(.*?)<\/text>/);
+  // Labels are drawn in their own layer above the rooms' lines (15 Dec 2026), each marked with its room.
+  const label = html.match(/<text class="job-plan-label" data-label-for="ens"[^>]*font-size:([\d.]+)px">(.*?)<\/text>/);
   assert.ok(label, "Ens keeps a label");
   const size = Number(label[1]);
   const lines = [...label[2].matchAll(/<tspan class="(job-plan-name|job-plan-detail)"[^>]*>([^<]*)<\/tspan>/g)];
@@ -213,4 +213,56 @@ test("digit names use tabular widths, and accented names keep their label", () =
   const size = Number(draw("1111111111", 100).match(/font-size:([\d.]+)px/)[1]);
   assert.ok(size * 6.2 <= 100 * 0.82 + 0.2, `ten 1s at ${size}px`);
   assert.match(draw("Café", 35), /<tspan class="job-plan-name"[^>]*>Café<\/tspan>/);
+});
+
+// Plan drawing, 15 Dec 2026 (sample house demo): labels cut by lines, walls thick or hairline, window marks overlapping.
+test("every room label is drawn above every outline and window, and outlines are drawn once more above the rooms", () => {
+  const html = renderPage(plan, plan.pages[0], { windows: plan.windows, askRooms: new Set(["bed"]), selectedRoom: "bed", desk: true });
+  const lines = html.indexOf('<g class="job-plan-lines"'), windows = html.indexOf('class="job-window'), labels = html.indexOf('<g class="job-plan-labels">');
+  assert.ok(html.lastIndexOf('<g class="job-plan-room">') < lines && lines < windows && windows < labels);
+  assert.doesNotMatch(html.slice(0, labels), /class="job-plan-label"/);
+  // The line layer has its own classes: state selectors (polygon.selected, .not-cooled, .joined) still find one room.
+  assert.equal((html.match(/class="selected ask"/g) || []).length, 1);
+  assert.match(html, /class="job-plan-line line-selected line-ask"/);
+  assert.ok(html.indexOf("line-selected") > html.lastIndexOf('class="job-plan-line"'), "the selected outline is drawn last");
+});
+
+test("a label is fitted to a tapering room at the label, not to the room's box", () => {
+  // A long wedge, 400 wide, 60 tall at its left end and 10 at its right; the label point sits in the thick end.
+  const wedge = { room_id: "alf", name: "Alfresco", page: 1, points: [[0, 0], [400, 25], [400, 35], [0, 60]], label_point: [60, 30], state: "done", line_style: "solid" };
+  const html = renderPage({ outlines: [wedge], rooms: [{ room_id: "alf", name: "Alfresco", area_m2: 12, state: "done" }] }, { page: 1, level_name: "G" }, { scaleWidth: 1000 });
+  const label = html.match(/data-label-for="alf"[^>]*font-size:([\d.]+)px">/);
+  if (label) {
+    // 120 wide at x = 60 at best (60 to each side): "Alfresco" (about 4.6 em bold) must fit in it.
+    assert.ok(Number(label[1]) * 4.6 <= 120, `Alfresco at ${label[1]}px would run over the walls`);
+  } else assert.match(html, /job-plan-marker/);
+});
+
+test("a window is drawn at its own place on the wall, and close marks on one wall share one label", () => {
+  const room = { room_id: "fam", trace_id: "t", name: "Family", page: 1, points: [[0, 0], [600, 0], [600, 600], [0, 600]], label_point: [300, 300], state: "done", line_style: "solid" };
+  const draw = (windows) => renderPage({ outlines: [room], rooms: [{ room_id: "fam", name: "Family", area_m2: 35, state: "done" }] }, { page: 1, level_name: "G" }, { scaleWidth: 1000, windows });
+  const at = (span, mark = "W06") => ({ mark, page: 1, state: "placed", trace_id: "t", edge_index: 1, span });
+  assert.match(draw([at([0.1, 0.3])]), /data-window-mark="W06"[\s\S]+x1="600" y1="60" x2="600" y2="180"/);
+  const close = draw([at([0.4, 0.6]), at([0.42, 0.62], "D04")]);
+  assert.equal((close.match(/class="job-window-label"/g) || []).length, 1);
+  assert.match(close, />W06 · D04<\/text>/);
+  const apart = draw([at([0.05, 0.2]), at([0.8, 0.95], "D04")]);
+  assert.equal((apart.match(/class="job-window-label"/g) || []).length, 2);
+  // A span that makes no sense falls back to the middle third.
+  assert.match(draw([at([0.9, 0.2])]), /x1="600" y1="200" x2="600" y2="400"/);
+});
+
+// Codex review of the plan drawing fix, 15 Dec 2026.
+test("a label never spans a wall that cuts into the room, however narrow the cut", () => {
+  const room = { room_id: "liv", name: "Living", page: 1, points: [[0, 0], [200, 0], [200, 97], [90, 97], [90, 99], [200, 99], [200, 200], [0, 200]], label_point: [100, 100], state: "done", line_style: "solid" };
+  const html = renderPage({ outlines: [room], rooms: [{ room_id: "liv", name: "Living", area_m2: null, state: "done" }] }, { page: 1, level_name: "G" }, { scaleWidth: 1000 });
+  assert.doesNotMatch(html, /data-label-for="liv"/);
+});
+
+test("merged window labels are checked again against the label before them", () => {
+  const room = { room_id: "r", trace_id: "t", name: "Room", page: 1, points: [[20, 100], [620, 100], [620, 700], [20, 700]], label_point: [320, 400], state: "done", line_style: "solid" };
+  const at = (c, mark) => ({ mark, page: 1, state: "placed", trace_id: "t", edge_index: 0, span: [c - 0.01, c + 0.01] });
+  const html = renderPage({ outlines: [room], rooms: [{ room_id: "r", name: "Room", area_m2: null, state: "done" }] }, { page: 1, level_name: "G" }, { scaleWidth: 1000, windows: [at(0.2, "W01"), at(19 / 60, "W02"), at(1 / 3, "W03")] });
+  assert.equal((html.match(/class="job-window-label"/g) || []).length, 1);
+  assert.match(html, />W01 · W02 · W03<\/text>/);
 });

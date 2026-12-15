@@ -185,3 +185,15 @@ test("the source keeps an actual scale warning from the drawing evidence", async
   await openDesk(page);
   await expect(page.locator("[data-plan-source]")).toContainText("No printed dimension was found to check this scale.");
 });
+
+// Codex review of the plan drawing fix, 15 Dec 2026: the outline layer above the rooms must not hide their colours,
+// and a numbered marker must not block the room under it.
+test("the desk's outline layer leaves room fills visible and markers let the room be hovered", async ({ page }) => {
+  await mockDesk(page);
+  await openDesk(page);
+  await expect(page.locator(".job-plan-lines polygon").first()).toBeAttached();
+  const fills = await page.locator(".job-plan-lines polygon").evaluateAll((els) => els.map((el) => getComputedStyle(el).fill));
+  expect(new Set(fills)).toEqual(new Set(["none"]));
+  const markers = await page.locator(".job-plan-marker").evaluateAll((els) => els.map((el) => getComputedStyle(el).pointerEvents));
+  expect(markers.every((value) => value === "none")).toBe(true);
+});

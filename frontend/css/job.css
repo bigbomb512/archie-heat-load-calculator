@@ -372,10 +372,12 @@ body.job-preview {
   margin: 0 auto;
   min-width: 160px;
 }
-/* Walls: one solid band under all rooms, so a wall two rooms share reads as one wall. */
+/* Walls: a pale band under all rooms fills the strip between two rooms traced to their own faces of a wall; the
+   outlines themselves are drawn once, at one width, in the line layer above every room (15 Dec 2026: a solid blue
+   band showed only where traces stood apart, so walls were thick or hairline depending on the tracing). */
 .job-plan polygon.job-plan-wall {
-  fill: var(--blueprint);
-  stroke: var(--blueprint);
+  fill: var(--blueprint-soft);
+  stroke: var(--blueprint-soft);
   stroke-linejoin: miter;
   vector-effect: none;
   pointer-events: none;
@@ -406,6 +408,26 @@ body.job-preview {
 }
 .job-plan-room:hover polygon:not(.estimated):not(.load-shaded):not(.selected) {
   fill: var(--blueprint-soft);
+}
+.job-plan polygon.job-plan-line {
+  fill: none;
+  stroke: var(--blueprint);
+  stroke-width: 1.5;
+  stroke-linejoin: round;
+  vector-effect: non-scaling-stroke;
+  pointer-events: none;
+}
+.job-plan polygon.job-plan-line.line-assumed { stroke: var(--ink-2); stroke-dasharray: 6 4; }
+.job-plan polygon.job-plan-line.line-estimated { stroke: var(--hatch); stroke-width: 2; stroke-dasharray: 1 5; stroke-linecap: round; }
+.job-plan polygon.job-plan-line.line-ask { stroke: var(--desk-amber, var(--blueprint)); stroke-width: 2.5; }
+.job-plan polygon.job-plan-line.line-selected { stroke: var(--action); stroke-width: 3.5; }
+/* Names sit above every line with a white edge, so a wall or window passing under one never cuts through it. */
+.job-plan .job-plan-label,
+.job-plan .job-window-label {
+  paint-order: stroke;
+  stroke: #ffffff;
+  stroke-width: 0.22em;
+  stroke-linejoin: round;
 }
 .job-plan text {
   font-family: "Manrope", Helvetica, sans-serif;
@@ -463,6 +485,8 @@ body.job-preview {
   font-weight: 700;
   align-self: center;
 }
+/* Markers sit in the label layer above the rooms: the room under one is still hovered and clicked. */
+.job-plan-marker { pointer-events: none; }
 .job-plan-marker circle {
   fill: var(--ink);
   stroke: #ffffff;
@@ -2488,7 +2512,7 @@ body.job-preview {
 .job-desk .job-plan-page { display: flex; flex-direction: column; border: 0; border-radius: 0; overflow: visible; min-height: 0; }
 .job-desk .job-plan-page figcaption { padding: 8px 16px; font-size: 13px; }
 .job-desk .job-plan-page .job-plan { flex: 1; width: 100%; height: 100%; min-height: 160px; max-height: none; padding: 16px; }
-.job-desk .job-plan polygon:not(.job-plan-wall) { fill: var(--sheet); }
+.job-desk .job-plan polygon:not(.job-plan-wall):not(.job-plan-line) { fill: var(--sheet); }
 .job-desk .job-plan polygon.not-cooled { fill: var(--desk-uncooled); }
 .job-desk .job-plan polygon.ask { fill: var(--desk-amber-soft); stroke: var(--desk-amber); stroke-width: 2.5; }
 .job-desk .job-plan polygon.selected { stroke: var(--action); stroke-width: 3.5; }
