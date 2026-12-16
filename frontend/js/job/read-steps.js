@@ -258,7 +258,9 @@ export function readSteps(data) {
   return GROUPS.map((group, index) => {
     const states = parts[index];
     const asks = group.parts.map((part) => needsYou(data, part));
-    const ask = asks.find(Boolean);
+    // A soft ask (the load is worked out) counts only when every other part of the group is done; an unfinished
+    // sibling wins, with its own control.
+    const ask = asks.find((item, at) => item && (!item.soft || states.every((value, other) => other === at || value === "done")));
     const stoppedPart = group.parts[states.indexOf("stopped")];
     const state = states.includes("now") ? "now" : stoppedPart ? "stopped" : ask ? "action"
       : states.every((value) => value === "done") ? "done" : "wait";

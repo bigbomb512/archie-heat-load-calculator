@@ -312,3 +312,15 @@ test("a stopped preparation says the recovery reason, not the raw error", () => 
   assert.match(pages.line, /^Reading the PDF stopped when the server restarted\. /);
   assert.doesNotMatch(pages.line, /Traceback/);
 });
+
+test("a soft ask never hides an unfinished sibling: its control wins and the read isn't done", () => {
+  const data = finished();
+  data.envelope = { status: "not_started", step_state: "waiting", recovery: { action: "resume", label: "Check and resume", reason: "" } };
+  data.supervisor = { status: "done", step_state: "done", stopped_at_limit: true, gaps_remaining: 1 };
+  const header = readHeader(data);
+  assert.notEqual(header.state, "done");
+  assert.notEqual(header.title, "The drawings are read");
+  const check = readSteps(data)[2];
+  assert.equal(check.label, "Check and resume");
+  assert.deepEqual(check.retry, { endpoint: "/api/skill-workflow", action: "resume", scope: "phase1_envelope" });
+});

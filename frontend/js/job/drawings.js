@@ -429,7 +429,11 @@ async function fetchStages(projectId) {
       if (stepOf(previous) === "stopping" && stepOf(next) === "active" && previousRun && previousRun === nextRun) return;
       const key = `${projectId}:${entries[index][1].split("?")[0]}`;
       if (stepOf(previous) === "stopping" && stepOf(next) === "active") recoveryNotes.set(key, "Resumed unfinished work.");
-      if (next.recovery?.label === "") recoveryNotes.delete(key);
+      if (name === "calculation") {
+        // The calculation has no recovery of its own: its note (a refused Calculate now) stays until a new run starts.
+        const started = (nextRun && nextRun !== previousRun) || (working(next) && !working(previous));
+        if (previous && started) recoveryNotes.delete(key);
+      } else if (next.recovery?.label === "") recoveryNotes.delete(key);
       data[name] = next;
     }
   });
@@ -639,6 +643,7 @@ async function act(projectId, button) {
   try {
     const reply = await sendJson(endpoint, { project_id: projectId, ...body });
     const name = STAGE_NAME[button.dataset.part];
+    if (!recoverStyle) recoveryNotes.delete(key);     // Calculate now / the calculation's Try again went through
     if (recoverStyle && name) {
       const saved = confirmedStages.get(projectId) || {};
       confirmedStages.set(projectId, { ...saved, [name]: { ...reply, recovery_project_id: projectId } });

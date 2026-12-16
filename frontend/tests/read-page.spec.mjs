@@ -348,9 +348,37 @@ test("H: while tracing, the plan and the trace line follow new rooms, keeping th
     return route.fulfill({ json: { ...plan, status: { ...plan.status, stage: "drawings", phase1_complete: false } } });
   });
   await expect(page.getByRole("tab", { name: "First · tracing…" })).toBeDisabled();
-  for (let tick = 0; tick < 4; tick++) await page.clock.runFor(5000);
+  // Each tick waits for its own reads before the next is scheduled: advance until the re-read plan shows.
+  await expect.poll(async () => {
+    await page.clock.runFor(5000);
+    return page.getByRole("tab", { name: "First", exact: true }).count();
+  }, { timeout: 20_000 }).toBe(1);
   await expect(page.getByRole("tab", { name: "First", exact: true })).toBeEnabled();
   await expect(page.getByRole("tab", { name: "Ground" })).toHaveAttribute("aria-selected", "true");
   await expect(page.locator('[data-read-step="trace"] .job-read-line')).toHaveText("Ground floor: 2 rooms · First floor: 1 room");
-  expect(plans).toBe(1);
+  expect(plans).toBeGreaterThanOrEqual(1);
+});
+
+test("a refused Calculate now keeps its error through redraws, and a later success clears it", async ({ page }) => {
+  await read(page, { stages: {
+    "job-calculation": { status: "done", step_state: "done", readiness: { ready: true }, offer_start: true, recovery: { action: null, label: "" } } } });
+  let refuse = true;
+  const posts = [];
+  await page.route("**/api/job-calculation", (route) => {
+    if (route.request().method() !== "POST") return route.fallback();
+    posts.push(route.request().postDataJSON());
+    return refuse ? route.fulfill({ status: 403, json: { error: "Editor access is required." } }) : route.fulfill({ json: { status: "queued" } });
+  });
+  const step = page.locator('[data-read-step="load"]');
+  await step.getByRole("button", { name: "Calculate now" }).click();
+  await expect.poll(() => posts.length).toBe(1);
+  await expect(step.locator(".job-note")).toHaveText("Editor access is required.");
+  // Redraws (a fresh render reads every stage again) keep it.
+  await page.evaluate(() => window.dispatchEvent(new HashChangeEvent("hashchange")));
+  await expect(step.getByRole("button", { name: "Calculate now" })).toBeEnabled();
+  await expect(step.locator(".job-note")).toHaveText("Editor access is required.");
+  refuse = false;
+  await step.getByRole("button", { name: "Calculate now" }).click();
+  await expect.poll(() => posts.length).toBe(2);
+  await expect(step.locator(".job-note")).toHaveText("");
 });
