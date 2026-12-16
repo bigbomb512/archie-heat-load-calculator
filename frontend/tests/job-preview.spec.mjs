@@ -1401,7 +1401,7 @@ test("Export waits for readiness and the preview fits 375 pixels", async ({
     .toBe("none");
 });
 
-test("New job is one large drop tile; a chosen PDF uploads, starts the server job and opens Drawings", async ({
+test("New job is one large drop tile; a chosen PDF uploads, starts the server job and opens the check screen", async ({
   page,
 }) => {
   await preview(page);
@@ -1431,6 +1431,8 @@ test("New job is one large drop tile; a chosen PDF uploads, starts the server jo
     buffer: Buffer.from("%PDF-1.4"),
   });
   await expect.poll(() => started?.project_id).toBe("new-job");
+  await expect(page).toHaveURL(/#\/job\/new-job\/check/);
+  await page.evaluate(() => { location.hash = "#/job/new-job/drawings"; });
   await expect(page).toHaveURL(/#\/job\/new-job\/drawings/);
   const preparation = page.locator("[data-preparation-stage]");
   await expect(preparation).toContainText("Prepare the drawing set");
