@@ -153,10 +153,10 @@ test("while the PDF is still being read the screen waits", async ({ page }) => {
 
 test("a stopped read offers to read the PDF again", async ({ page }) => {
   // job_start_service.check after the local read failed (or never started after a restart).
-  const failed = { state: "failed", error: "Reading the PDF stopped. Read the PDF again.", page_count: 9, pages: [], address_found: "" };
+  const failed = { state: "failed", error: "Reading the PDF stopped.", page_count: 9, pages: [], address_found: "" };
   const state = await mock(page, { checks: [failed, reading, ready] });
   await page.goto(`/?preview=1#/job/${projectId}/check`);
-  await expect(page.locator("[data-check-error]")).toHaveText("Reading the PDF stopped. Read the PDF again.");
+  await expect(page.locator("[data-check-error]")).toHaveText("Reading the PDF stopped.");
   await expect(startButton(page)).toHaveCount(0);
   await page.getByRole("button", { name: "Read the PDF again" }).click();
   await expect.poll(() => state.retries).toEqual([{ project_id: projectId, action: "retry" }]);
@@ -248,4 +248,56 @@ test("Start from a second tab after the first started goes to Read with no error
   await expect(page).toHaveURL(new RegExp(`#/job/${projectId}/drawings$`));
   await expect(page.locator("[data-check-error]")).toHaveCount(0);
   expect(state.posts.length).toBe(1);
+});
+
+test("a stopped read with no reason doesn't repeat the button's words", async ({ page }) => {
+  await mock(page, { checks: [{ state: "failed", error: "", page_count: 9, pages: [], address_found: "" }] });
+  await page.goto(`/?preview=1#/job/${projectId}/check`);
+  await expect(page.locator("[data-check-error]")).toHaveText("Reading the PDF stopped.");
+  await expect(page.getByRole("button", { name: "Read the PDF again" })).toBeVisible();
+});
+
+test("Type it in with too short an address asks for it and sends nothing", async ({ page }) => {
+  const state = await mock(page);
+  await page.goto(`/?preview=1#/job/${projectId}/check`);
+  await page.getByLabel("Type it in").check();
+  await startButton(page).click();
+  await expect(page.locator("[data-check-error]")).toHaveText("Type the site address, or let Archie find it.");
+  await page.locator("[data-check-address]").fill("12 ");
+  await startButton(page).click();
+  await expect(page.locator("[data-check-error]")).toHaveText("Type the site address, or let Archie find it.");
+  await expect(startButton(page)).toBeEnabled();
+  expect(state.posts.length).toBe(0);
+  // Five characters is the server's minimum.
+  await page.locator("[data-check-address]").fill("1 A St");
+  await startButton(page).click();
+  await expect.poll(() => state.posts.length).toBe(1);
+  expect(state.posts[0].site_address).toBe("1 A St");
+});
+
+test("polling stops after three failures and offers the way back", async ({ page }) => {
+  // GET /api/job-check for a job that was deleted meanwhile: web_app answers 400 "Project was not found."
+  const state = await mock(page, { checks: [reading] });
+  await page.goto(`/?preview=1#/job/${projectId}/check`);
+  await expect(page.locator("[data-check-reading]")).toBeVisible();
+  await page.unroute("**/api/job-check?**");
+  await page.route("**/api/job-check?**", (route) => {
+    state.checkCalls += 1;
+    return route.fulfill({ status: 400, json: { error: "Project was not found." } });
+  });
+  const before = state.checkCalls;
+  await expect(page.locator("[data-check-error]")).toHaveText("Project was not found.", { timeout: 10000 });
+  await expect(page.getByRole("link", { name: "Back to Jobs" })).toHaveAttribute("href", "#/jobs");
+  const calls = state.checkCalls;
+  expect(calls - before).toBe(3);
+  await page.waitForTimeout(2500);
+  expect(state.checkCalls).toBe(calls);
+});
+
+test("a trailing slash on the check route still polls and follows Start", async ({ page }) => {
+  await mock(page, { checks: [reading, ready] });
+  await page.goto(`/?preview=1#/job/${projectId}/check/`);
+  await expect(page.locator("[data-check-page]")).toHaveCount(9, { timeout: 8000 });
+  await startButton(page).click();
+  await expect(page).toHaveURL(new RegExp(`#/job/${projectId}/drawings$`));
 });

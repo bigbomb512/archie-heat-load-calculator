@@ -1,10 +1,14 @@
-import { getJson, sendJson, navigate, escapeHtml } from "./api.js";
+import { getJson, sendJson, navigate, escapeHtml, route } from "./api.js";
 
 // The check screen between upload and reading: the pages Archie found (click one to skip it), an optional typed site
 // address, and the Start button. Nothing goes to the AI until Start.
 const POLL_MS = 1500;
 // More pages than this that Archie won't read fold under "Other pages (N)".
 const FOLD_OVER = 4;
+// Polls in a row that may fail (a missed refresh) before the screen stops and says why.
+const POLL_TRIES = 3;
+// The server's shortest site address (ai/site_location_resolution.validate_site_location_resolution).
+const ADDRESS_MIN = 5;
 
 const checkUrl = (projectId) => `/api/job-check?project_id=${encodeURIComponent(projectId)}`;
 const capital = (text) => String(text || "").charAt(0).toUpperCase() + String(text || "").slice(1);
@@ -62,7 +66,7 @@ function readyMarkup(data) {
 function bodyMarkup(data) {
   const head = `<h1>Check the drawings before Archie starts</h1>${lede(data)}`;
   if (data.state === "failed") {
-    return `${head}<div class="job-check-stopped"><p class="job-check-error" data-check-error role="alert">${escapeHtml(data.error || "Reading the PDF stopped. Read the PDF again.")}</p>
+    return `${head}<div class="job-check-stopped"><p class="job-check-error" data-check-error role="alert">${escapeHtml(data.error || "Reading the PDF stopped.")}</p>
       <button type="button" class="job-button" data-check-retry>Read the PDF again</button></div>`;
   }
   if (data.state !== "ready") return `${head}<p class="job-check-wait" data-check-reading role="status">Reading the PDF…</p>`;
@@ -76,9 +80,11 @@ function frameStatus(project) {
     start_status: project.start_status || "awaiting_start" };
 }
 
-// Still on this job's check screen (the user may have moved on while a poll or a Start was in flight).
+// Still on this job's check screen (the user may have moved on while a poll or a Start was in flight). The route is
+// compared as the router reads it, so "#/job/<id>/check/" counts too.
 function stillHere(root, projectId) {
-  return root.isConnected && location.hash === `#/job/${encodeURIComponent(projectId)}/check`;
+  const here = route();
+  return root.isConnected && here.projectId === projectId && here.step === "check";
 }
 
 function bindReady(root, projectId, data) {
@@ -106,10 +112,16 @@ function bindReady(root, projectId, data) {
   let sending = false;
   start.addEventListener("click", async () => {
     if (sending) return;
+    const typing = root.querySelector('input[name="check-site"]:checked')?.value === "type";
+    const typed = typing ? address.value.trim() : "";
+    if (typing && typed.length < ADDRESS_MIN) {
+      error.textContent = "Type the site address, or let Archie find it.";
+      address.focus();
+      return;
+    }
     sending = true;
     start.disabled = true;
     error.textContent = "";
-    const typed = root.querySelector('input[name="check-site"]:checked')?.value === "type" ? address.value.trim() : "";
     try {
       const reply = await sendJson("/api/job-start", { project_id: projectId, pages: [...chosen].sort((a, b) => a - b),
         site_address: typed || null });
@@ -128,19 +140,28 @@ function bindReady(root, projectId, data) {
   });
 }
 
-function poll(root, projectId) {
+function pollStopped(root, data, message) {
+  root.innerHTML = `<h1>Check the drawings before Archie starts</h1>${lede(data)}<div class="job-check-stopped">
+    <p class="job-check-error" data-check-error role="alert">${escapeHtml(message || "Archie couldn't check this job.")}</p>
+    <a class="job-button" href="#/jobs">Back to Jobs</a></div>`;
+}
+
+function poll(root, projectId, data = {}, failures = 0) {
   setTimeout(async () => {
     if (!stillHere(root, projectId)) return;
-    let data;
+    let next;
     try {
-      data = await getJson(checkUrl(projectId));
-    } catch {
-      poll(root, projectId);        // a missed refresh: try again on the next tick
+      next = await getJson(checkUrl(projectId));
+    } catch (problem) {
+      if (!stillHere(root, projectId)) return;
+      // A missed refresh: try again on the next tick, but not for ever (the job was deleted, or access ended).
+      if (failures + 1 >= POLL_TRIES) pollStopped(root, data, problem.message);
+      else poll(root, projectId, data, failures + 1);
       return;
     }
     if (!stillHere(root, projectId)) return;
-    if (data.state === "reading") poll(root, projectId);
-    else show(root, projectId, data);
+    if (next.state === "reading") poll(root, projectId, next);
+    else show(root, projectId, next);
   }, POLL_MS);
 }
 
@@ -169,7 +190,7 @@ function bind(root, projectId, data) {
         retry.disabled = false;
       }
     });
-  } else poll(root, projectId);
+  } else poll(root, projectId, data);
 }
 
 export async function renderCheck(projectId, project = {}) {
