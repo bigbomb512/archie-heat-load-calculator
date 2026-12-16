@@ -1214,6 +1214,228 @@ body.job-preview {
     transform: none;
   }
 }
+/* Check screen: the pages Archie found up front, the site address and Start pinned on the right. */
+.job-check {
+  padding-top: 24px;
+}
+.job-check h1 {
+  margin: 0 0 4px;
+  font-size: 24px;
+  line-height: 1.2;
+  letter-spacing: -0.01em;
+}
+.job-check-lede {
+  margin: 0 0 20px;
+  color: var(--ink-2);
+}
+.job-check-lede b {
+  color: var(--desk-ok);
+  font-weight: 600;
+}
+.job-check-columns {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 290px;
+  gap: 18px;
+  align-items: start;
+}
+.job-check-section {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 0 0 10px;
+  font-size: 13px;
+  font-weight: 700;
+}
+.job-check-section span {
+  font-weight: 500;
+  color: var(--ink-3);
+}
+.job-check-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+}
+.job-check-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  padding: 0;
+  overflow: hidden;
+  border: 1.5px solid var(--line-soft);
+  border-radius: 9px;
+  background: var(--sheet);
+  color: var(--ink);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.job-check-card:hover {
+  border-color: var(--line);
+}
+.job-check-card.skipped {
+  opacity: 0.55;
+}
+.job-check-thumb {
+  position: relative;
+  display: block;
+  aspect-ratio: 745 / 527;
+  background: var(--page);
+  border-bottom: 1px solid var(--line-soft);
+}
+/* Without a preview (a viewer, or a page the packet has none for) the page number stands in. */
+.job-check-thumb::before {
+  content: attr(data-page-number);
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  color: var(--ink-3);
+  font-size: 12px;
+}
+.job-check-thumb img {
+  position: relative;
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  background: var(--sheet);
+}
+.job-check-tick {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  width: 22px;
+  height: 22px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 6px;
+  background: var(--ink);
+  color: var(--sheet);
+  font-size: 13px;
+  font-weight: 800;
+}
+.job-check-card.skipped .job-check-tick {
+  background: var(--sheet);
+  border: 1.5px solid var(--ink-3);
+  color: transparent;
+}
+.job-check-meta {
+  display: flex;
+  flex-direction: column;
+  padding: 8px 10px;
+}
+.job-check-meta strong {
+  font-size: 13px;
+}
+.job-check-meta span {
+  font-size: 12px;
+  color: var(--ink-3);
+}
+.job-check-other {
+  margin-top: 14px;
+}
+.job-check-other summary {
+  margin-bottom: 10px;
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+}
+.job-check-panel {
+  position: sticky;
+  top: 16px;
+  padding: 18px;
+  border: 1px solid var(--line-soft);
+  border-radius: 10px;
+  background: var(--sheet);
+}
+.job-check-address {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0 0 18px;
+  padding: 0;
+  border: 0;
+}
+.job-check-address legend {
+  margin-bottom: 6px;
+  padding: 0;
+  font-size: 13px;
+  font-weight: 700;
+}
+.job-check-option {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  font-size: 14px;
+  cursor: pointer;
+}
+.job-check-option input {
+  margin: 3px 0 0;
+  accent-color: var(--ink);
+}
+.job-check-option small,
+.job-check-hint {
+  display: block;
+  color: var(--ink-3);
+  font-size: 12.5px;
+}
+.job-check-input {
+  margin-top: 2px;
+  padding: 9px 11px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--sheet);
+  color: var(--ink);
+  font: inherit;
+  font-size: 14px;
+}
+.job-check-input[hidden] {
+  display: none;
+}
+.job-check-start {
+  width: 100%;
+}
+.job-check-error {
+  margin: 10px 0 0;
+  color: var(--desk-stop);
+  font-size: 13px;
+  font-weight: 600;
+}
+.job-check-error:empty {
+  display: none;
+}
+.job-check-hint {
+  margin: 10px 0 0;
+}
+.job-check-wait {
+  color: var(--ink-2);
+}
+.job-check-stopped {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 12px;
+}
+.job-check-stopped .job-check-error {
+  margin: 0;
+}
+@media (max-width: 1100px) {
+  .job-check-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+@media (max-width: 860px) {
+  .job-check-columns {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .job-check-panel {
+    position: static;
+  }
+  .job-check-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
 /* Read out by screen readers; the tile already shows the same words. */
 .job-sr-only {
   position: absolute;

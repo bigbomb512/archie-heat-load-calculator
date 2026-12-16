@@ -4013,6 +4013,9 @@ def project_list(identity=None):
                          "drawings_confirmed": False, "phase1_complete": False, "phase2_complete": False, "results_ready": False,
                          "address": "", "found_site": "", "result_stale": False,
                          "display_name": str(project["name"]).removesuffix(".pdf")})
+        # The check screen's hold: "awaiting_start" / "started"; left out for a job uploaded before it existed.
+        if "start_status" in project:
+            item["start_status"] = project["start_status"]
         item["cooling_load_kw"], item["cooling_load_kind"] = _saved_cooling_load(project)
         try:
             busy = calculation_service._JOB.status(project).get("status") in {"queued", "running", "stopping"}

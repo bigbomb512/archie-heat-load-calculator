@@ -37,6 +37,18 @@ class ProjectListTests(unittest.TestCase):
         self.assertEqual(projects[0]["stage"], "drawings")
         self.assertIn("phase1", projects[0]["needs_you"])
 
+    def test_start_status_is_listed_only_for_jobs_that_have_it(self):
+        base = {"pages": 4, "analysed": True, "updated_at": "2026-12-16T10:00:00+0000"}
+        with patch.object(web_app, "load_projects", return_value={
+            "new": {"id": "new", "name": "New.pdf", "start_status": "awaiting_start", **base},
+            "old": {"id": "old", "name": "Old.pdf", **base},
+        }):
+            projects = {project["id"]: project for project in web_app.project_list()}
+
+        self.assertEqual(projects["new"]["start_status"], "awaiting_start")
+        # A job uploaded before the check screen opens exactly as before: no start_status key at all.
+        self.assertNotIn("start_status", projects["old"])
+
 
 if __name__ == "__main__":
     unittest.main()
