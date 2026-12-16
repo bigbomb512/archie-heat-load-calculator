@@ -216,3 +216,36 @@ test("a job the jobs list doesn't show yet is checked with the server, and a sta
   await page.goto(`/?preview=1#/job/${projectId}/check`);
   await expect(page).toHaveURL(new RegExp(`#/job/${projectId}/drawings$`));
 });
+
+test("forty pages with six read show six cards and a closed Other pages (34)", async ({ page }) => {
+  const forty = Array.from({ length: 40 }, (_, index) => ({ page: index + 1, title: index < 6 ? `PLAN ${index + 1}` : "", label: index < 6 ? `Floor plan ${index + 1}` : `Page ${index + 1}`,
+    purpose: index < 6 ? "rooms and windows" : "not needed", read: index < 6, thumbnail: "" }));
+  await mock(page, { checks: [{ ...ready, page_count: 40, pages: forty }] });
+  await page.goto(`/?preview=1#/job/${projectId}/check`);
+  await expect(page.locator("[data-check-page]:visible")).toHaveCount(6);
+  const other = page.locator("details[data-check-other]");
+  await expect(other.locator("summary")).toHaveText("Other pages (34)");
+  await expect(other).not.toHaveAttribute("open", "");
+  await expect(page.locator("[data-check-count]")).toContainText("6 of 40");
+});
+
+test("a page with no title and type other gets a plain Page N label", async ({ page }) => {
+  const scan = pages.map((row) => row.page === 7 ? { ...row, title: "", label: "Page 7", purpose: "not needed", read: false } : row);
+  await mock(page, { checks: [{ ...ready, pages: scan }] });
+  await page.goto(`/?preview=1#/job/${projectId}/check`);
+  await expect(card(page, 7)).toContainText("Page 7");
+  await expect(card(page, 7)).not.toContainText("undefined");
+});
+
+test("Start from a second tab after the first started goes to Read with no error", async ({ page }) => {
+  // job_start_service.start on a job already started returns state "started" at once and starts nothing.
+  const state = await mock(page, { start: (route, body, current) => {
+    current.startStatus = "started";
+    return route.fulfill({ json: { ...ready, state: "started" } });
+  } });
+  await page.goto(`/?preview=1#/job/${projectId}/check`);
+  await startButton(page).click();
+  await expect(page).toHaveURL(new RegExp(`#/job/${projectId}/drawings$`));
+  await expect(page.locator("[data-check-error]")).toHaveCount(0);
+  expect(state.posts.length).toBe(1);
+});
