@@ -185,6 +185,36 @@ class JobPlanServiceTests(unittest.TestCase):
                                                       False, True, cooled_choice=True), "needs_area")
         self.assertEqual(job_plan_service._room_state({}, "not_cooled", 9, None, False, True), "not_cooled")
 
+    def test_plan_and_report_agree_on_not_cooled(self):
+        # Demo job, 16 Dec 2026: the desk plan showed Ens and Wir (1) like cooled rooms while the report's map greyed
+        # them. Both maps draw from this plan with one rule (plan.js notCooled) that reads each room's state: the room
+        # and its outline must carry the same state from _room_state, and the person's answer must decide it.
+        candidates = [{"key": "room-use:first:ens", "label": "Ens", "include": True, "status": "calculated", "area_m2": 4.2},
+                      {"key": "room-use:first:wir-1", "label": "Wir (1)", "include": True, "status": "calculated", "area_m2": 4.2},
+                      {"key": "room-use:first:wir", "label": "Wir", "include": True, "status": "calculated", "area_m2": 0.5},
+                      {"key": "room-use:first:robe", "label": "Robe", "include": True, "status": "calculated", "area_m2": 3.0},
+                      {"key": "room-use:first:bed-2", "label": "Bed 2", "include": True, "status": "calculated", "area_m2": 13.7}]
+        uses = [{"room_id": key, "original_label": label, "space_scope": scope}
+                for key, label, scope in (("room-use:first:ens", "Ens", "not_cooled"),
+                                          ("room-use:first:wir-1", "Wir (1)", "not_cooled"),
+                                          ("room-use:first:wir", "Wir", "comfort_hvac"),
+                                          ("room-use:first:robe", "Robe", "not_cooled"),
+                                          ("room-use:first:bed-2", "Bed 2", "comfort_hvac"))]
+        traces = [_trace(row["key"], row["label"], "declared_scale_only") for row in candidates]
+        # Wir marked "Not a cooled room" (the demo job's own answer); Robe switched to "Cool it".
+        with patch("backend.quick_fix_service.cooled_choices",
+                   return_value={"room-use:first:wir": False, "room-use:first:robe": True}):
+            result, rooms = self.plan(candidates, traces, uses=uses)
+        outlines = {row["room_id"]: row for row in result["outlines"]}
+        for key, room in rooms.items():
+            self.assertEqual(outlines[key]["state"], room["state"], key)
+        not_cooled = {key for key, room in rooms.items() if room["state"] == "not_cooled"}
+        self.assertEqual(not_cooled, {"room-use:first:ens", "room-use:first:wir-1", "room-use:first:wir"})
+        self.assertEqual({key for key, room in rooms.items() if room["included"] is False}, not_cooled)
+        # The person's "Cool it" wins over the drawings' "not cooled": the room is worked out as a cooled room.
+        self.assertNotEqual(rooms["room-use:first:robe"]["state"], "not_cooled")
+        self.assertTrue(rooms["room-use:first:robe"]["included"])
+
 class OpenInformationNeedsTests(unittest.TestCase):
     def test_counts_only_unanswered_undecided_needs_of_the_current_run(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -107,8 +107,11 @@ function shownName(outline, heading) {
 }
 
 // A room left out of the cooling (a garage, a bathroom, a room marked not cooled), so its outline isn't read as cooled.
+// Read from the room's state and inclusion on the job plan (job_plan_service._room_state, which weighs the person's
+// "Cool it" or "Not a cooled room" over the drawings' kind of room), never from the kind alone: the desk and the
+// report draw every room with this one rule (Task 3.4, 17 Dec 2026).
 function notCooled(outline, room) {
-  return outline.kind === "not_cooled" || (outline.kind !== "refrigeration" && (room?.included === false || room?.cooled === false || ["not_cooled", "left_out"].includes(room?.state)));
+  return outline.kind !== "refrigeration" && (room?.included === false || room?.cooled === false || ["not_cooled", "left_out"].includes(room?.state));
 }
 
 function roomDetail(room, shadeLoads) {

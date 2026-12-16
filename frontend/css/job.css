@@ -2512,7 +2512,9 @@ body.job-preview {
 .job-desk .job-plan-page { display: flex; flex-direction: column; border: 0; border-radius: 0; overflow: visible; min-height: 0; }
 .job-desk .job-plan-page figcaption { padding: 8px 16px; font-size: 13px; }
 .job-desk .job-plan-page .job-plan { flex: 1; width: 100%; height: 100%; min-height: 160px; max-height: none; padding: 16px; }
-.job-desk .job-plan polygon:not(.job-plan-wall):not(.job-plan-line) { fill: var(--sheet); }
+/* :where() keeps this base fill below the state fills that follow (not cooled, needs your eye): with two :not()s it
+   outranked them and every room was drawn white (demo job, 16 Dec 2026). */
+.job-desk .job-plan polygon:where(:not(.job-plan-wall):not(.job-plan-line)) { fill: var(--sheet); }
 .job-desk .job-plan polygon.not-cooled { fill: var(--desk-uncooled); }
 .job-desk .job-plan polygon.ask { fill: var(--desk-amber-soft); stroke: var(--desk-amber); stroke-width: 2.5; }
 .job-desk .job-plan polygon.selected { stroke: var(--action); stroke-width: 3.5; }
