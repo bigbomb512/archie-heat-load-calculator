@@ -9,7 +9,7 @@ import uuid
 from pathlib import Path
 
 from ai.room_use_resolution import is_kitchen_only
-from backend import (calculation_service, contractor_report, drawing_tasks_service,
+from backend import (calculation_service, contractor_report, drawing_tasks_service, job_runner,
                      house_windows_service, job_plan_service, phase1_supervisor_service, result_status_service, reviewer_room_geometry_service)
 
 
@@ -664,4 +664,6 @@ def get(web, project):
     return {"project_id": str(project.get("id") or ""), "answer": answer,
             "result_label": result_label,
             "completeness": {"level": level, "text": text}, "todos": todos, "counts": counts, "coverage": coverage,
-            "uses": plan.get("room_use_options") or {}, "sources_failed": failed}
+            "uses": plan.get("room_use_options") or {}, "sources_failed": failed,
+            # A finished job's worker is still saving the new view: until it exits, the numbers above may be the old ones.
+            "view_updating": bool(project.get("review_dir")) and job_runner.folder_busy(Path(project["review_dir"]))}

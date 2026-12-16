@@ -22,6 +22,9 @@ const STATE_BADGE = {
 let lastShown = { projectId: "", html: "", todos: "", summary: null };
 // What the last fix saved, shown once after the step is drawn again.
 let flash = { projectId: "", text: "" };
+// After a calculation: the server may still serve the old saved view for a few seconds (view_updating), so the summary
+// is asked again until it is current.
+let waitingFresh = { projectId: "", left: 0 };
 
 function storageGet(key) {
   try {
@@ -220,6 +223,7 @@ export async function act(button, summary, projectId, host) {
     } else if (type === "recalculate") {
       message.textContent = "Updating the load…";
       await runCalculationWithNote(projectId, action.phase || "full", message);
+      waitingFresh = { projectId, left: 20 };
       message.textContent = "The load is up to date.";
       flash = { projectId, text: message.textContent };
     }
@@ -365,6 +369,10 @@ export async function loadJobSummary(projectId, isCurrent = () => true) {
     flash = { projectId: "", text: "" };
     lastShown = { projectId, html, todos, summary };
     show(lastShown, saved);
+    if (waitingFresh.projectId === projectId) {
+      if (summary.view_updating && waitingFresh.left-- > 0) setTimeout(() => { if (isCurrent() && host.isConnected) loadJobSummary(projectId, isCurrent); }, 2000);
+      else waitingFresh = { projectId: "", left: 0 };
+    }
   } catch (error) {
     if (!isCurrent() || !host.isConnected) return;
     if (todoSlot) todoSlot.innerHTML = "";

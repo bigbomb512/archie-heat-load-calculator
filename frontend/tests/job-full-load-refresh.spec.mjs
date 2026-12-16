@@ -19,16 +19,22 @@ const before = { project_id: projectId, answer: { state: "building_only", headli
 const after = { project_id: projectId, answer: { state: "current", headline: "Cooling load", total_kw: 17.5, rooms_counted: 15, rooms_found: 15, note: "" },
   completeness: { level: "complete", text: "" }, todos: [], counts: { total: 0, by_step: {} }, uses: {} };
 
-async function open(page, step, polls = ["running", "done"]) {
+async function open(page, step, polls = ["running", "done"], updatingReads = 0) {
   // Server behaviour mirrored (backend/calculation_service.start -> job_runner.start): POST for phase "full" returns the new
   // job as "queued" (a run already going comes back "running", deduplicated); GET then reports "running" until the job
   // finishes with "done". The saved summary changes only once the job is done.
-  const state = { gets: 0, posts: [], finished: false };
+  const state = { gets: 0, posts: [], finished: false, updating: updatingReads };
   // Before the full load the job has only the building load (results_ready false); the saved flags change once it is done.
   await page.route("**/api/projects", (route) => route.fulfill({ json: [{ id: projectId, name: "Full load job", phase1_complete: true, phase2_complete: state.finished, results_ready: state.finished }] }));
   await page.route("**/api/job-plan?**", (route) => route.fulfill({ json: { ...plan, status: { ...plan.status, results_ready: state.finished, phase2_complete: state.finished } } }));
   await page.route("**/api/result-status?**", (route) => route.fulfill({ json: {} }));
-  await page.route("**/api/job-summary?**", (route) => route.fulfill({ json: state.finished ? after : before }));
+  await page.route("**/api/job-summary?**", (route) => {
+    // Real server (reproduced on the sample house): the calculation file says "done" while its worker process is still
+    // saving the new view (ai_preliminary_service._checked_workspace_view), so for a few seconds /api/job-summary
+    // serves the OLD saved view, now flagged view_updating (job_summary_service.get).
+    if (state.finished && state.updating > 0) { state.updating -= 1; return route.fulfill({ json: { ...before, view_updating: true } }); }
+    return route.fulfill({ json: state.finished ? after : before });
+  });
   await page.route("**/api/job-calculation**", (route) => {
     if (route.request().method() === "POST") {
       state.posts.push(route.request().postDataJSON());
@@ -62,4 +68,12 @@ test("one failed status check while the full load runs does not stop the refresh
   await page.locator('[data-action="recalculate"]').first().click();
   await expect(page.locator("[data-answer-total]").first()).toHaveText("17.5 kW", { timeout: 15000 });
   expect(state.posts).toHaveLength(1);
+});
+
+test("the figure still updates when the first summary after the load is the old saved view", async ({ page }) => {
+  const state = await open(page, "rooms", ["running", "done"], 2);
+  await page.locator('[data-action="recalculate"]').first().click();
+  await expect(page.locator("[data-answer-total]").first()).toHaveText("17.5 kW", { timeout: 20000 });
+  await expect(page.locator("[data-answer-badge]").first()).toHaveText("Current");
+  expect(state.updating).toBe(0);
 });

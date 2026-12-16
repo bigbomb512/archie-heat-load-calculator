@@ -33,6 +33,15 @@ class SummaryTests(unittest.TestCase):
              patch.object(service.contractor_report, "ducted", return_value={"suggested": "1 × 10 kW"}):
             return service.get(None, {"id": "job", **({"review_dir": review_dir} if review_dir else {})})
 
+    def test_summary_says_when_the_saved_view_is_still_updating(self):
+        # A finished calculation's worker process is still saving the new view for a few seconds; the page asks again.
+        from backend import job_runner
+        with patch.object(job_runner, "folder_busy", return_value=True):
+            self.assertIs(self.summary([room("bed", "Bedroom 1")])["view_updating"], True)
+            self.assertIs(self.summary([room("bed", "Bedroom 1")], review_dir=None)["view_updating"], False)
+        with patch.object(job_runner, "folder_busy", return_value=False):
+            self.assertIs(self.summary([room("bed", "Bedroom 1")])["view_updating"], False)
+
     def test_normal_rooms_have_no_room_todos(self):
         rooms = [room("bed", "Bedroom 1"), room("wir", "WIR", 2.9, "not_cooled", "not_cooled", None, use_id="robe"),
                  room("ens", "Ensuite", 5, "not_cooled", "not_cooled", None, use_id="bathroom"),
