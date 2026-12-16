@@ -41,7 +41,8 @@ class NewJobServiceTests(unittest.TestCase):
             WEB_REVIEW=self.tmp.name,
             project_by_id=lambda project_id: dict(self.projects[project_id]),
             analyse_project=analyse_project,
-            analysis_response=lambda project: {"sheets": sheets})
+            analysis_response=lambda project: {"sheets": sheets},
+            awaiting_start=lambda project: project.get("start_status") == "awaiting_start")
 
     def test_failed_preparation_resumes_saved_page_choices_even_when_a_packet_exists(self):
         root = Path(self.tmp.name) / "p1"

@@ -20,11 +20,6 @@ _JOB = BackgroundJob(JOB_FILE, STEPS, "archie-new-job",
                      entry="backend.new_job_service:_JOB")
 
 
-def awaiting_start(project):
-    """True for a new upload held after the local read until the user presses Start; older jobs have no field."""
-    return project.get("start_status") == "awaiting_start"
-
-
 def _with_folder(web, project):
     """The project with its review folder: a new upload has none until the analysis makes it."""
     if project.get("review_dir"):
@@ -65,7 +60,7 @@ def status(web, project):
     running = preparation if preparation.get("status") in {"queued", "running", "stopping"} else job
     error = next((row.get("error") for row in (preparation, job)
                   if row.get("status") in {"failed", "interrupted"} and row.get("error")), "")
-    return {"id": project["id"], "awaiting_start": awaiting_start(project), "state": state, "step_state": step_state(state), "analysed": analysed, "drawings_ready": ready,
+    return {"id": project["id"], "awaiting_start": web.awaiting_start(project), "state": state, "step_state": step_state(state), "analysed": analysed, "drawings_ready": ready,
             "pages": project.get("pages"), "step_label": running.get("step_label", "") if state == "running" else "",
             "error": error if state == "failed" else "", "job": job, "preparation": preparation,
             "recovery_run_id": running.get("job_id"),
@@ -76,14 +71,15 @@ def status(web, project):
 def run_job(web, project_id: str, step, fields: dict, project: dict | None = None) -> dict | None:
     project = project if project is not None else web.project_by_id(project_id)
     current = _with_folder(web, project)
+    held = web.awaiting_start(current)
     if not (current.get("analysed") and current.get("packet")):
         step("analyse")
-        if awaiting_start(current):
+        if held:
             web.analyse_project(current, start_ai=False)
         else:
             web.analyse_project(current)
         current = web.project_by_id(project_id)
-    if awaiting_start(current):
+    if held:
         return {"awaiting_start": True}
     if current.get("reasoning_packet"):
         return {}
