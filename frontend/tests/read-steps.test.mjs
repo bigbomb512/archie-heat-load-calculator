@@ -90,10 +90,8 @@ test("done header: minutes run from the first started_at to the last finished_at
   assert.equal(readHeader(data).line, "Took 1 minute. Next, check the rooms Archie wasn't sure about.");
 });
 
-test("done header: a span of a day or more leaves the time out", () => {
-  const data = finished();
-  data.calculation.finished_at = "2026-12-16T00:00:00+11:00";   // the demo stages started 14 Dec, 23:18
-  const header = readHeader(data);
+test("done header: a span over 60 minutes leaves the time out", () => {
+  const header = readHeader(finished());      // the real demo job: first start to last finish is about 22 hours
   assert.equal(header.state, "done");
   assert.equal(header.line, "Next, check the rooms Archie wasn't sure about.");
 });
@@ -126,4 +124,16 @@ test("a job before Start is waiting and has no retry", () => {
   data.reading = { step_state: "waiting" };
   assert.equal(readSteps(data)[0].retry, null);
   assert.match(readHeader(data).line, /Start reading/);
+});
+
+test("done header: exactly 60 minutes still shows the time, 61 does not", () => {
+  const data = finished();
+  for (const payload of [data.newJob.job, data.reading, data.rooms, data.envelope, data.supervisor, data.calculation]) {
+    payload.started_at = "2026-12-16T10:00:00+11:00";
+    payload.finished_at = "2026-12-16T10:00:00+11:00";
+  }
+  data.calculation.finished_at = "2026-12-16T11:00:00+11:00";
+  assert.match(readHeader(data).line, /^Took 60 minutes\. /);
+  data.calculation.finished_at = "2026-12-16T11:01:00+11:00";
+  assert.doesNotMatch(readHeader(data).line, /Took/);
 });

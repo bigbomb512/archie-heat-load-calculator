@@ -199,8 +199,8 @@ export function readHeader(data, now = Date.now()) {
     const starts = stages.map((payload) => startedAt(payload?.started_at)).filter((time) => time !== null);
     const ends = stages.map((payload) => startedAt(payload?.finished_at)).filter((time) => time !== null);
     const span = starts.length && ends.length ? Math.max(...ends) - Math.min(...starts) : null;
-    // Wall-clock from the first start to the last finish; a day or more (a later recalculation) or no timestamps: left out.
-    const took = span !== null && span >= 0 && span < 24 * 3600000 ? `Took ${minutes(span / 60000)}. ` : "";
+    // Wall-clock from the first start to the last finish; over 60 minutes (a later recalculation) or no timestamps: left out.
+    const took = span !== null && span >= 0 && span <= 60 * 60000 ? `Took ${minutes(span / 60000)}. ` : "";
     return { state: "done", title: "The drawings are read",
       line: `${took}Next, check the rooms Archie wasn't sure about.` };
   }
