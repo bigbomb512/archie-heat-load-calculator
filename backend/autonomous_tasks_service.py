@@ -3229,13 +3229,17 @@ def _p8_packets(root):
         return []
     ai_input, _spatial, _building = _load_inputs(root)
     pdf = Path(str(ai_input.get("source_pdf", "")))
+    # A page discarded in the page choice (skipped on the check screen) is never read, whatever its title says.
+    discarded = {int(row["page"]) for row in (ai_input.get("drawing_set") or {}).get("pages", [])
+                 if isinstance(row, dict) and str(row.get("page", "")).isdigit() and row.get("confirmed_decision") == "Discard"}
     # The page reading's titles first (the drawing set's own often hold only a title-block artefact, set 16).
     titles = {int(page): str(row.get("title") or "") for page, row in (_read(root / "page_inventory.json", {}).get("pages") or {}).items()
               if isinstance(row, dict) and str(page).isdigit()}
     for row in (ai_input.get("drawing_set") or {}).get("pages", []):
         if isinstance(row, dict) and str(row.get("page", "")).isdigit() and CERTIFICATE_TITLE.search(str(row.get("title") or "")):
             titles.setdefault(int(row["page"]), str(row["title"]))
-    pages = [{"page": page, "title": title} for page, title in sorted(titles.items()) if CERTIFICATE_TITLE.search(title)]
+    pages = [{"page": page, "title": title} for page, title in sorted(titles.items())
+             if CERTIFICATE_TITLE.search(title) and page not in discarded]
     result = []
     for row in pages:
         page = int(row["page"])

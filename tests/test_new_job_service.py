@@ -61,6 +61,22 @@ class NewJobServiceTests(unittest.TestCase):
         prepare.assert_called_once()
         self.assertEqual(result["state"], "running")
 
+    def test_restart_during_preparation_keeps_the_users_page_choice(self):
+        # The server restarted while preparation was still saving the page choice (no reviewed_decisions.json yet):
+        # the interrupted run's own page rows (the user's skips from Start) are used again, not the default pages.
+        root = Path(self.tmp.name) / "p1"
+        root.mkdir()
+        self.projects["p1"].update(review_dir=str(root))
+        rows = [{"page": 2, "detected_type": "floor_plan", "decision": "Confirm as floor plan", "scale_confirmed": False, "note": ""},
+                {"page": 3, "detected_type": "reflected_ceiling_plan", "decision": "Discard", "scale_confirmed": False, "note": ""}]
+        state = {"status": "interrupted", "error": "Preparing the pages stopped", "page_rows": rows}
+        sent = []
+        with patch.object(new_job_service.page_preparation_service, "status", side_effect=lambda *args: dict(state)), \
+                patch.object(new_job_service.page_preparation_service, "start",
+                             side_effect=lambda web, project, data: sent.append(data) or {}):
+            new_job_service.start(self.web, self.projects["p1"], {"action": "resume"})
+        self.assertEqual([data["pages"] for data in sent], [rows])
+
     def test_default_pages_follow_the_workspace_choice(self):
         pages = new_job_service.default_pages(self.web, self.projects["p1"])
         self.assertEqual([(row["page"], row["decision"]) for row in pages],

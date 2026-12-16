@@ -783,6 +783,13 @@ def awaiting_start(project):
     return project.get("start_status") == "awaiting_start"
 
 
+def require_started(project):
+    """Refuse paid AI work for a job still waiting on the check screen (400): only Start begins it. Older and started
+    jobs pass."""
+    if awaiting_start(project):
+        raise ValueError("Press Start on the check screen first.")
+
+
 def api_upload(request):
     filename, content = read_pdf_upload(request)
     if not filename:
@@ -968,7 +975,8 @@ def analyse_project(project, review_dir=None, *, app=None, persist_project=True,
 
 
 def selected_pages(project):
-    """Pages in the saved page selection (reviewed_decisions.json), or None before any selection is saved."""
+    """Pages in the saved page selection (reviewed_decisions.json), or None before any selection is saved. A page saved
+    as "Discard" (skipped on the check screen) isn't selected."""
     path = Path(project.get("review_dir") or "") / "reviewed_decisions.json"
     if not project.get("review_dir") or not path.exists():
         return None
@@ -976,7 +984,8 @@ def selected_pages(project):
         rows = json.loads(path.read_text(encoding="utf-8")).get("pages", [])
     except (OSError, ValueError, AttributeError):
         return None
-    return sorted({row["page"] for row in rows if isinstance(row, dict) and isinstance(row.get("page"), int)})
+    return sorted({row["page"] for row in rows if isinstance(row, dict) and isinstance(row.get("page"), int)
+                   and row.get("decision") != "Discard"})
 
 
 
@@ -2629,6 +2638,8 @@ def api_save_skill_workflow(request):
     data = read_json_body(request)
     project = project_by_id(data.get("project_id") or data.get("id", ""))
     ensure_review_dir(project)
+    if str(data.get("action", "start")) in {"start", "retry", "resume", "restart"}:
+        require_started(project)
     return skill_workflow_service.post(sys.modules[__name__], project, data)
 
 
@@ -2648,6 +2659,7 @@ def api_start_calculation(request):
     project = project_by_id(data.get("project_id") or data.get("id", ""))
     ensure_review_dir(project)
     security.require_project_role(project, request._identity(), "editor")
+    require_started(project)
     if not project.get("reasoning_packet"):
         raise ValueError("Prepare the drawing pages before calculating.")
     return calculation_service.start(sys.modules[__name__], project, data)
@@ -2670,6 +2682,7 @@ def api_page_reading(request):
     if action == "set_enabled":
         return page_inventory_service.set_enabled(sys.modules[__name__], project, data)
     if action in {"start", "retry", "resume", "restart"}:
+        require_started(project)
         if action == "restart" and page_inventory_service._JOB.request_restart(project, data.get("expected_run_id")) is not None:
             return page_inventory_service.status(sys.modules[__name__], project)
         if action in {"resume", "restart"}:
@@ -2744,6 +2757,7 @@ def api_phase1_supervisor(request, save=False):
     action = data.get("action", "start")
     if action not in {"start", "retry", "resume", "restart"}:
         raise ValueError("Choose start, retry, resume or restart.")
+    require_started(project)
     return phase1_supervisor_service.start(sys.modules[__name__], project, action=action,
                                            expected_run_id=data.get("expected_run_id"))
 
@@ -2755,6 +2769,7 @@ def api_drawing_tasks(request):
     ensure_review_dir(project)
     security.require_project_role(project, request._identity(), "editor")
     if data.get("action", "start") in {"start", "retry", "resume", "restart"}:
+        require_started(project)
         if data.get("action") == "restart" and drawing_tasks_service._JOB.request_restart(project, data.get("expected_run_id")) is not None:
             return drawing_tasks_service.status(sys.modules[__name__], project)
         from backend.job_progress import stage_blocker, blocked_status
@@ -2781,6 +2796,7 @@ def api_page_extraction(request):
     if action == "review":
         return page_extraction_service.review(sys.modules[__name__], project, data)
     if action in {"start", "retry", "resume", "restart"}:
+        require_started(project)
         if action == "restart" and page_extraction_service._JOB.request_restart(project, data.get("expected_run_id")) is not None:
             return page_extraction_service.status(sys.modules[__name__], project)
         if action in {"resume", "restart"}:
@@ -3012,6 +3028,8 @@ def api_save_ai_preliminary_model(request):
     data = read_json_body(request)
     project = project_by_id(data.get("project_id") or data.get("id", ""))
     ensure_review_dir(project)
+    if data.get("action") == "run":
+        require_started(project)
     return ai_preliminary_service.post(sys.modules[__name__], project, data)
 
 
@@ -4128,13 +4146,16 @@ def _projects_lock_path() -> Path:
     return Path(tempfile.gettempdir()) / f"archie-projects-{digest}.lock"
 
 
-def update_project(project, removed=()):
+def update_project(project, removed=(), *, undo_start=False):
     """Save a job's record by merging into the stored one: a field the caller's copy lacks is kept, not deleted.
 
     Background steps each hold their own copy of the record, taken when they started. Replacing the stored record
     with a copy let a step that started before a field was added wipe it on its next save (2026-10-23: Casa Nova lost
     its prepared drawing set, so Phase 1 never started). A field is removed only when the caller names it in
-    `removed`."""
+    `removed`.
+
+    start_status only goes forward: a copy taken before Start (room inference started during the local read) never
+    puts a started job back on hold. undo_start=True is the one way back, for a Start that failed part-way."""
     with _PROJECTS_LOCK:
         PROJECTS_FILE.parent.mkdir(parents=True, exist_ok=True)
         with _projects_lock_path().open("a+") as lock_file:
@@ -4143,6 +4164,9 @@ def update_project(project, removed=()):
                 projects = load_projects()
                 previous = projects.get(project["id"])
                 merged = {**(previous or {}), **project}
+                if (not undo_start and (previous or {}).get("start_status") == "started"
+                        and merged.get("start_status") == "awaiting_start"):
+                    merged["start_status"] = "started"
                 for key in removed:
                     merged.pop(key, None)
                 projects[project["id"]] = merged

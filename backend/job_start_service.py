@@ -87,7 +87,7 @@ def check(web, project):
             state = "ready"
         elif run.get("state") == "not_started":
             # The server restarted after upload, before the local read began: nothing will read it on its own.
-            state, error = "failed", "Reading the PDF didn't start. Read the PDF again."
+            state, error = "failed", "Reading the PDF didn't start."
         else:
             state = "reading"
     pages = []
@@ -130,6 +130,11 @@ def _confirmed_site(project, address):
     return site_location_resolution.validate_site_location_resolution({**current, "confirmed_address": address})
 
 
+def _discarded(sheet):
+    """A page skipped on the check screen: discarded, so it is left out of the AI packet and the page readers."""
+    return {**new_job_service.page_decision(sheet), "decision": "Discard"}
+
+
 def start(web, project, data):
     """Start reading the chosen pages. data: {"pages": [int, ...], "site_address": str | None}."""
     data = data or {}
@@ -139,21 +144,30 @@ def start(web, project, data):
             return check(web, project)          # already started: a second click or tab starts nothing
         state = check(web, project)["state"]
         if state == "failed":
-            raise ValueError("Reading the PDF stopped. Read the PDF again.")
+            raise ValueError("Reading the PDF stopped.")
         if state != "ready":
             raise ValueError("Archie is still reading the PDF. Try again in a few seconds.")
         sheets = _chosen_pages(_sheets(web, project), data.get("pages"))
         raw_address = data.get("site_address")
         address = " ".join(raw_address.split()) if isinstance(raw_address, str) else ""
         site = _confirmed_site(project, address) if address else None
+        chosen = {sheet["page"] for sheet in sheets}
+        # Every page gets a decision: a page left out would count as "Confirm as detected" and still reach the AI
+        # readers, so a skipped page is discarded, as the review page's Discard does.
+        rows = [new_job_service.page_decision(sheet) if sheet["page"] in chosen else _discarded(sheet)
+                for sheet in _sheets(web, project)]
         # Saved first, so any later request sees the job as started.
         web.update_project({"id": project["id"], "start_status": "started"})
-        project = web.project_by_id(project["id"])
-        if site is not None:
-            job_service.save_job_setup(project, {"address": address})
-            write_json(Path(project["review_dir"]) / SITE_FILE, site)
-        page_preparation_service.start(web, project, {"pages": [new_job_service.page_decision(sheet) for sheet in sheets],
-                                                      "requested_by": "Start"})
-        page_inventory_service.start_after_analysis(web, project, pages=[sheet["page"] for sheet in sheets])
+        try:
+            project = web.project_by_id(project["id"])
+            if site is not None:
+                job_service.save_job_setup(project, {"address": address})
+                write_json(Path(project["review_dir"]) / SITE_FILE, site)
+            page_preparation_service.start(web, project, {"pages": rows, "requested_by": "Start"})
+        except BaseException:
+            # Nothing is running: put the job back on the check screen so Start can be pressed again.
+            web.update_project({"id": project["id"], "start_status": "awaiting_start"}, undo_start=True)
+            raise
+        page_inventory_service.start_after_analysis(web, project, pages=sorted(chosen))
         skill_workflow_service.start_after_analysis(web, project)
     return check(web, web.project_by_id(project["id"]))

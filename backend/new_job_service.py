@@ -110,6 +110,8 @@ def start(web, project, data=None):
     preparation = page_preparation_service.status(web, folder_project)
     if preparation.get("status") in {"failed", "interrupted"}:
         saved_pages = read_json(Path(folder_project["review_dir"]) / "reviewed_decisions.json").get("pages")
+        # Stopped before the page choice was saved: the interrupted run's own rows (the user's skips from Start).
+        saved_pages = saved_pages or preparation.get("page_rows")
         page_preparation_service.start(web, folder_project, {"pages": saved_pages or default_pages(web, project),
                                                             "action": data.get("action", "resume")})
         return status(web, project)
