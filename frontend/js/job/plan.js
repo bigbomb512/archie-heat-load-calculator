@@ -130,6 +130,35 @@ function textEm(text, widths = EM_BOLD) {
   return em;
 }
 
+// The top and bottom of a label of `rows` lines centred on the label point, as outlineLabel draws it.
+function labelBox(point, size, rows) {
+  const top = Number(point[1]) - size * 0.575 * (rows - 1) + size * 0.35 - size * 0.8;
+  return [top, top + size * (0.8 + 1.15 * (rows - 1)) + size * 0.25];
+}
+
+// How wide a label centred on x can be and stay inside the room from its top to its bottom: no wall may enter the
+// label's band. Each wall is cut to the band; one crossing the label's centre line leaves no room at all, any other
+// limits the half-width to its distance from the centre. 0 when the centre itself is outside the room.
+function roomWidthAround(points, point, [top, bottom]) {
+  const [x, y] = point.map(Number);
+  let half = Infinity;
+  let inside = false;
+  points.forEach((a, index) => {
+    const b = points[(index + 1) % points.length];
+    let [ax, ay, bx, by] = [Number(a[0]), Number(a[1]), Number(b[0]), Number(b[1])];
+    if ((ay <= y && by > y) || (by <= y && ay > y)) {
+      if (ax + ((y - ay) * (bx - ax)) / (by - ay) > x) inside = !inside;
+    }
+    if (ay > by) [ax, ay, bx, by] = [bx, by, ax, ay];
+    if (by < top || ay > bottom) return;
+    const at = (v) => (by === ay ? ax : ax + ((v - ay) * (bx - ax)) / (by - ay));
+    const x0 = at(Math.max(ay, top)), x1 = by === ay ? bx : at(Math.min(by, bottom));
+    const low = Math.min(x0, x1), high = Math.max(x0, x1);
+    half = low <= x && x <= high ? 0 : Math.min(half, high < x ? x - high : low - x);
+  });
+  return inside ? 2 * half : 0;
+}
+
 // A label about 2.6% of the plan's width, smaller in a small room; null when even the smallest size would not fit
 // (the room is then listed under the plan instead of crowding it). The area line under the name must fit too: it is
 // shortened to the area alone, then left off (the room card and room list still give it), before the name gives way.
@@ -137,7 +166,21 @@ function labelSize(outline, name, planWidth, detail = "") {
   const box = boxOf(outline.points);
   const fit = (lines, extra) => {
     const widest = Math.max(1.74, ...lines.map((line) => textEm(line)), textEm(extra, EM_REGULAR) * 0.78);
-    const size = Math.min(planWidth * 0.026, (box.width * 0.82) / widest, (box.height * 0.26 * 2) / (lines.length + (extra ? 1 : 0)));
+    const rows = lines.length + (extra ? 1 : 0);
+    let size = Math.min(planWidth * 0.026, (box.width * 0.82) / widest, (box.height * 0.26 * 2) / rows);
+    // A slanted or tapering room (a wedge-shaped alfresco) is narrower at the label than its box: the label must fit
+    // the room's own width across every line it covers, or it would run over the walls (sample house, 15 Dec 2026).
+    // A smaller label is shorter too, so it may fit where a larger one doesn't: take the largest size that fits.
+    const fits = (value) => widest * value <= roomWidthAround(outline.points, outline.label_point, labelBox(outline.label_point, value, rows)) * 0.92;
+    if (outline.label_point && !fits(size)) {
+      let low = planWidth * 0.011, high = size;
+      if (!fits(low)) return null;
+      for (let step = 0; step < 16; step += 1) {
+        const middle = (low + high) / 2;
+        if (fits(middle)) low = middle; else high = middle;
+      }
+      size = low;
+    }
     return size >= planWidth * 0.011 ? { size, lines, detail: extra } : null;
   };
   const words = name.split(" ");
@@ -154,13 +197,13 @@ function labelSize(outline, name, planWidth, detail = "") {
   return labels.find((label) => label.size >= largest * 0.75);
 }
 
-function outlineLabel(point, name, label) {
+function outlineLabel(point, name, label, roomId = "") {
   const [x, y] = point;
   const { size, lines, detail } = label;
   const rows = lines.length + (detail ? 1 : 0);
   const top = y - size * 0.575 * (rows - 1) + size * 0.35;
   const names = lines.map((line, index) => `<tspan class="job-plan-name" x="${x}"${index ? ' dy="1.15em"' : ""}>${escapeHtml(line)}</tspan>`).join("");
-  return `<text class="job-plan-label" x="${x}" y="${top}" text-anchor="middle" style="font-size:${size.toFixed(1)}px">${names}${detail ? `<tspan class="job-plan-detail" x="${x}" dy="1.15em" style="font-size:${(size * 0.78).toFixed(1)}px">${escapeHtml(detail)}</tspan>` : ""}</text>`;
+  return `<text class="job-plan-label" data-label-for="${escapeHtml(roomId)}" x="${x}" y="${top}" text-anchor="middle" style="font-size:${size.toFixed(1)}px">${names}${detail ? `<tspan class="job-plan-detail" x="${x}" dy="1.15em" style="font-size:${(size * 0.78).toFixed(1)}px">${escapeHtml(detail)}</tspan>` : ""}</text>`;
 }
 
 // A numbered dot for a room too small to label; the number is keyed under the plan.
@@ -174,6 +217,17 @@ function centreOf(points) {
   const xs = points.map((point) => Number(point[0]));
   const ys = points.map((point) => Number(point[1]));
   return [(Math.min(...xs) + Math.max(...xs)) / 2, (Math.min(...ys) + Math.max(...ys)) / 2];
+}
+
+// Whether two window marks' printed labels would touch: each label's box from its anchor, with a little room around it.
+function labelsOverlap(a, b, fontSize) {
+  const box = ({ label: [x, y], anchor, text }) => {
+    const width = textEm(text) * fontSize;
+    const left = anchor === "start" ? x : anchor === "end" ? x - width : x - width / 2;
+    return [left, y - fontSize * 0.6, left + width, y + fontSize * 0.6];
+  };
+  const [al, at, ar, ab] = box(a), [bl, bt, br, bb] = box(b), pad = fontSize * 0.25;
+  return al < br + pad && bl < ar + pad && at < bb + pad && bt < ab + pad;
 }
 
 export function renderPage(plan, page, options = {}) {
@@ -193,6 +247,8 @@ export function renderPage(plan, page, options = {}) {
   const patternId = `refrigeration-${page.page}`;
   const heading = page.level_name || outlines.find((outline) => outline.level)?.level || "";
   const unlabelled = [];
+  const labels = [];
+  const lines = [];
   const seen = new Set();
   let total = 0;
   const roomOf = (outline) => rooms.find((item) => item.room_id === outline.room_id) || outline;
@@ -252,20 +308,31 @@ export function renderPage(plan, page, options = {}) {
         }
         marker = outlineMarker(outline.label_point || centreOf(outline.points), row.number, scaleWidth);
       }
-      return `<g class="job-plan-room"><polygon class="${classes}" points="${points}"${fill ? ` fill="${fill}" style="fill:${fill}"` : ""} data-room-id="${escapeHtml(outline.room_id)}" ${options.desk ? 'role="button" tabindex="0"' : 'role="img"'} aria-label="${escapeHtml(name)}${level}"/><title>${escapeHtml(name)}${level}${detail ? ` · ${escapeHtml(detail)}` : ""}</title>${size ? outlineLabel(outline.label_point, name, size) : marker}</g>`;
+      labels.push(size ? outlineLabel(outline.label_point, name, size, outline.room_id) : marker);
+      // The room's outline is drawn again in the line layer above every room, so a later room's fill can't hide it.
+      const lineClasses = ["job-plan-line", ...classes.split(" ").filter((name) => ["assumed", "estimated", "selected", "ask"].includes(name)).map((name) => `line-${name}`)].join(" ");
+      lines.push({ on: /line-(selected|ask)/.test(lineClasses), html: `<polygon class="${lineClasses}" points="${points}" aria-hidden="true"/>` });
+      return `<g class="job-plan-room"><polygon class="${classes}" points="${points}"${fill ? ` fill="${fill}" style="fill:${fill}"` : ""} data-room-id="${escapeHtml(outline.room_id)}" ${options.desk ? 'role="button" tabindex="0"' : 'role="img"'} aria-label="${escapeHtml(name)}${level}"/><title>${escapeHtml(name)}${level}${detail ? ` · ${escapeHtml(detail)}` : ""}</title></g>`;
     })
     .join("");
-  const windowMarks = (options.windows || []).filter(window => window.page === page.page).map(window => {
-    let start, end, label, anchor = "middle";
+  // Selected and asked rooms last, so their coloured outline is never under a neighbour's line.
+  const lineLayer = `<g class="job-plan-lines" aria-hidden="true">${[...lines.filter((line) => !line.on), ...lines.filter((line) => line.on)].map((line) => line.html).join("")}</g>`;
+  const fontSize = scaleWidth * 0.022;
+  const marks = (options.windows || []).filter(window => window.page === page.page).map(window => {
+    let start, end, label, anchor = "middle", wall = null, at = 0;
     if (window.state === "placed") {
       const outline = outlines.find(outline => outline.trace_id === window.trace_id);
       const index = window.edge_index;
       if (!outline || !Number.isInteger(index) || index < 0 || index >= outline.points.length) return "";
       const a = outline.points[index], b = outline.points[(index + 1) % outline.points.length];
       const along = fraction => [Number(a[0]) + (Number(b[0]) - Number(a[0])) * fraction, Number(a[1]) + (Number(b[1]) - Number(a[1])) * fraction];
-      start = along(1 / 3); end = along(2 / 3);
+      // Where the window is on its wall (from its tag and scheduled width); the middle third when that isn't known.
+      const span = Array.isArray(window.span) && window.span.length === 2 && window.span.every(Number.isFinite)
+        && window.span[0] >= 0 && window.span[1] <= 1 && window.span[0] < window.span[1] ? window.span : [1 / 3, 2 / 3];
+      start = along(span[0]); end = along(span[1]);
+      wall = `${window.trace_id}|${index}`; at = (span[0] + span[1]) / 2;
       // The mark sits just outside the wall, away from the room, so it never covers the room's own label.
-      const mid = along(1 / 2), centre = centreOf(outline.points);
+      const mid = along(at), centre = centreOf(outline.points);
       let nx = -(Number(b[1]) - Number(a[1])), ny = Number(b[0]) - Number(a[0]);
       const length = Math.hypot(nx, ny) || 1;
       nx /= length; ny /= length;
@@ -276,9 +343,33 @@ export function renderPage(plan, page, options = {}) {
       label = [Number(window.tag.x), Number(window.tag.y)];
       start = [label[0] - scaleWidth * 0.02, label[1]]; end = [label[0] + scaleWidth * 0.02, label[1]];
       label = [label[0], label[1] - scaleWidth * 0.02];
-    } else return "";
-    return `<g class="job-window ${window.state}" data-window-mark="${escapeHtml(window.mark)}" role="img" aria-label="${escapeHtml(window.mark)}: ${window.state === "placed" ? "on the wall" : "not on a wall"}"><line class="${window.state === "placed" ? "win-placed" : "win-missing"}" x1="${start[0]}" y1="${start[1]}" x2="${end[0]}" y2="${end[1]}"/><text class="job-window-label" x="${label[0]}" y="${label[1]}" text-anchor="${anchor}" dominant-baseline="middle" style="font-size:${(scaleWidth * 0.022).toFixed(1)}px">${escapeHtml(window.mark)}</text></g>`;
-  }).join("");
+    } else return null;
+    return { window, start, end, label, anchor, wall, at, text: String(window.mark) };
+  }).filter(Boolean);
+  // Two windows close together on one wall (a window beside a glass door) would print their marks over each other:
+  // they share one label, "W06 · D04", between their two places (sample house Family, 15 Dec 2026).
+  const byWall = new Map();
+  for (const mark of marks) if (mark.wall) byWall.set(mark.wall, [...(byWall.get(mark.wall) || []), mark]);
+  for (const group of byWall.values()) {
+    group.sort((a, b) => a.at - b.at);
+    // Each label stands for one or more windows, printed at the middle of their places; a merged label is wider, so
+    // it is checked again against its neighbours until no two touch.
+    const shown = group.map((mark) => ({ marks: [mark], label: mark.label, anchor: mark.anchor, text: mark.text }));
+    for (let index = 0; index + 1 < shown.length;) {
+      const [a, b] = [shown[index], shown[index + 1]];
+      if (!labelsOverlap(a, b, fontSize)) { index += 1; continue; }
+      a.marks.push(...b.marks);
+      a.label = [0, 1].map((axis) => a.marks.reduce((sum, mark) => sum + mark.label[axis], 0) / a.marks.length);
+      a.text = a.marks.map((mark) => mark.text).join(" · ");
+      shown.splice(index + 1, 1);
+      index = Math.max(0, index - 1);
+    }
+    for (const item of shown) item.marks.forEach((mark, index) => {
+      if (index) mark.text = "";
+      else { mark.label = item.label; mark.text = item.text; }
+    });
+  }
+  const windowMarks = marks.map(({ window, start, end, label, anchor, text }) => `<g class="job-window ${window.state}" data-window-mark="${escapeHtml(window.mark)}" role="img" aria-label="${escapeHtml(window.mark)}: ${window.state === "placed" ? "on the wall" : "not on a wall"}"><line class="${window.state === "placed" ? "win-placed" : "win-missing"}" x1="${start[0]}" y1="${start[1]}" x2="${end[0]}" y2="${end[1]}"/>${text ? `<text class="job-window-label" x="${label[0]}" y="${label[1]}" text-anchor="${anchor}" dominant-baseline="middle" style="font-size:${fontSize.toFixed(1)}px">${escapeHtml(text)}</text>` : ""}</g>`).join("");
   const count = seen.size;
   const summary = `${count} room${count === 1 ? "" : "s"}${total > 0 && !options.shadeLoads ? ` · ${fmt(total)} m²` : ""}`;
   const title = `<figcaption><span class="job-plan-level">${escapeHtml(heading || `Plan page ${page.page}`)}</span><span class="job-plan-summary">${escapeHtml(summary)}</span></figcaption>`;
@@ -286,7 +377,7 @@ export function renderPage(plan, page, options = {}) {
     ? `<p class="job-plan-small"><span>Numbered on the plan:</span> ${unlabelled.map((row) => `<span class="job-plan-chip" data-plan-key="${row.number}"><b class="job-plan-key-num" aria-hidden="true">${row.number}</b>${escapeHtml(row.name)}${row.detail ? ` <small>${escapeHtml(row.detail)}</small>` : ""}</span>`).join(" ")}</p>`
     : "";
   const accessibleName = outlines.map((outline) => shownName(outline, heading)).join(", ");
-  return `<figure class="job-plan-page">${title}<svg class="job-plan" viewBox="${bounds.x} ${bounds.y} ${bounds.width} ${bounds.height}"${options.widthShare && options.widthShare < 0.999 ? ` style="width:${(options.widthShare * 100).toFixed(1)}%"` : ""} role="${options.desk ? "group" : "img"}" aria-label="Plan page ${page.page}${page.title ? `: ${escapeHtml(page.title)}` : ""}${accessibleName ? `, rooms: ${escapeHtml(accessibleName)}` : ""}" xmlns="http://www.w3.org/2000/svg"><defs><pattern id="${patternId}" width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><line x1="0" y1="0" x2="0" y2="8" stroke="#9AAAB3" stroke-width="2"/></pattern></defs><g class="job-plan-walls">${walls}</g>${polygons}${windowMarks}</svg>${small}</figure>`;
+  return `<figure class="job-plan-page">${title}<svg class="job-plan" viewBox="${bounds.x} ${bounds.y} ${bounds.width} ${bounds.height}"${options.widthShare && options.widthShare < 0.999 ? ` style="width:${(options.widthShare * 100).toFixed(1)}%"` : ""} role="${options.desk ? "group" : "img"}" aria-label="Plan page ${page.page}${page.title ? `: ${escapeHtml(page.title)}` : ""}${accessibleName ? `, rooms: ${escapeHtml(accessibleName)}` : ""}" xmlns="http://www.w3.org/2000/svg"><defs><pattern id="${patternId}" width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><line x1="0" y1="0" x2="0" y2="8" stroke="#9AAAB3" stroke-width="2"/></pattern></defs><g class="job-plan-walls">${walls}</g>${polygons}${lineLayer}${windowMarks}<g class="job-plan-labels">${labels.join("")}</g></svg>${small}</figure>`;
 }
 
 export function planSvg(

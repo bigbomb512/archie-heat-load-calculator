@@ -231,5 +231,33 @@ class CachedFreshnessTests(unittest.TestCase):
             self.assertIn(str(root / "runs" / "p.json"), {row[0] for row in before})
 
 
+
+class PlanWindowSpanTests(unittest.TestCase):
+    TRACE = {"trace_id": "t1", "points_image_px": [[0, 0], [100, 0], [100, 50], [0, 50]],
+             "calibration": {"mm_per_px": 50}}  # edge 0 is 5 m long
+
+    def span(self, **row):
+        base = {"mark": "W1", "trace_id": "t1", "edge_index": 0, "width_m": 1.0,
+                "tag_position": {"page": 1, "x": 20, "y": -8}}
+        return job_plan_service._plan_windows({"placed": [{**base, **row}]}, [self.TRACE])[0].get("span")
+
+    def test_window_is_drawn_where_its_tag_is_at_its_scheduled_width(self):
+        self.assertEqual(self.span(), [0.1, 0.3])  # centred 1 m along, 1 m wide
+
+    def test_two_windows_on_one_wall_get_their_own_places(self):
+        self.assertNotEqual(self.span(), self.span(mark="W2", tag_position={"page": 1, "x": 80, "y": -8}))
+
+    def test_window_stays_inside_its_wall(self):
+        self.assertEqual(self.span(tag_position={"page": 1, "x": 99, "y": 0}), [0.8, 1.0])
+        self.assertEqual(self.span(width_m=9), [0.0, 1.0])
+
+    def test_closing_edge_and_unknown_scale(self):
+        self.assertEqual(self.span(edge_index=3, tag_position={"page": 1, "x": 0, "y": 25}), [0.3, 0.7])  # 2.5 m wall, centred
+        self.assertIsNone(job_plan_service._plan_windows(
+            {"placed": [{"mark": "W1", "trace_id": "t1", "edge_index": 0, "width_m": 1,
+                         "tag_position": {"x": 1, "y": 1}}]}, [{"trace_id": "t1", "points_image_px": [[0, 0], [1, 0], [1, 1]]}])[0].get("span"))
+        self.assertIsNone(self.span(edge_index=9))
+
+
 if __name__ == "__main__":
     unittest.main()
