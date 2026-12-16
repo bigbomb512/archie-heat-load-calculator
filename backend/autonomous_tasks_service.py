@@ -156,37 +156,32 @@ def _current_task(run_root, task, target):
     return _read(path / "record.json", None)
 
 
-def _went_through_start(root):
-    """True when the saved job for this folder has start_status (uploaded with the check screen, as
-    web_app.awaiting_start reads it); an older job, or a folder no saved job names, is False."""
-    from backend import web_app
-    try:
-        projects = web_app.load_projects()
-        target = Path(root).resolve()
-        return any("start_status" in record for record in projects.values()
-                   if isinstance(record, dict) and record.get("review_dir") and Path(record["review_dir"]).resolve() == target)
-    except (OSError, ValueError, TypeError):
-        return False
-
-
 def _ai_input(root):
-    """The job's ai_input.json as every task builder reads it. For a job that went through Start, the pages skipped on
-    the check screen (saved as "Discard") are left out of its page lists here, once, so no builder asks the AI about
-    them. An older job's ai_input is read as it always was."""
+    """The job's ai_input.json as every task builder reads it: its page lists hold only the pages the user chose on the
+    check screen (backend/page_choice.py); an older job's is read as it always was."""
+    from backend import page_choice
     ai_input = _read(Path(root) / "ai_input.json", {})
     rows = (ai_input.get("drawing_set") or {}).get("pages") if isinstance(ai_input.get("drawing_set"), dict) else None
     if not isinstance(rows, list):
         return ai_input
-    discarded = {row.get("page") for row in rows if isinstance(row, dict) and row.get("confirmed_decision") == "Discard"}
-    if not discarded or not _went_through_start(root):
+    chosen = page_choice.chosen_pages_for_folder(root)
+    if chosen is None:
         return ai_input
-    ai_input = {**ai_input, "drawing_set": {**ai_input["drawing_set"],
-                                            "pages": [row for row in rows if not (isinstance(row, dict) and row.get("page") in discarded)]}}
+    ai_input = {**ai_input, "drawing_set": {**ai_input["drawing_set"], "pages": page_choice.keep(rows, chosen)}}
     files = ai_input.get("source_files")
     if isinstance(files, dict) and isinstance(files.get("page_images"), list):
-        ai_input["source_files"] = {**files, "page_images": [row for row in files["page_images"]
-                                                             if not (isinstance(row, dict) and row.get("page") in discarded)]}
+        ai_input["source_files"] = {**files, "page_images": page_choice.keep(files["page_images"], chosen)}
     return ai_input
+
+
+def _inventory(root):
+    """The page reading (page_inventory.json) as every task builder reads it: only the pages the user chose on the
+    check screen; an older job's is read as it always was."""
+    from backend import page_choice
+    inventory = _read(Path(root) / "page_inventory.json", {})
+    pages = inventory.get("pages")
+    chosen = page_choice.chosen_pages_for_folder(root) if isinstance(pages, dict) else None
+    return inventory if chosen is None else {**inventory, "pages": page_choice.keep(pages, chosen)}
 
 
 def _load_inputs(root):
@@ -222,7 +217,7 @@ def _status_for_accuracy(source, accuracy):
 
 def _site_packet(root):
     ai_input, spatial, building = _load_inputs(root)
-    page_inventory = _read(root / "page_inventory.json", {})
+    page_inventory = _inventory(root)
     packet, prompt = autonomous_tasks.build_site_packet(ai_input, spatial, building, page_inventory)
     return packet, prompt, {"ai_input": ai_input, "spatial_ocr": spatial, "building_evidence": building}
 
@@ -346,7 +341,7 @@ def _compute_p0_page_selection(root):
     spatial_by_page = {row.get("page"): row for row in spatial.get("pages", []) if isinstance(row, dict)}
     # Page reading (pass 1) looks at each whole sheet; when it says elevation or section, a small plan inset on that
     # sheet is not the floor plan (Casa Nova 2026-10-23: a toilet inset on an interior-elevation sheet was traced).
-    readings = {str(number): row for number, row in (_read(root / "page_inventory.json", {}).get("pages") or {}).items()
+    readings = {str(number): row for number, row in (_inventory(root).get("pages") or {}).items()
                 if isinstance(row, dict)}
     read_types = {number: str(row.get("page_type") or "") for number, row in readings.items()}
     # The page reading's main plans per level (proposed whole-floor plans; an existing plan only when no proposed one
@@ -1276,6 +1271,12 @@ def _s1_packets(root):
 
 
 def _image_only_pages(root):
+    """Pages with no text (for title transcription), only among the pages the user chose on the check screen."""
+    from backend import page_choice
+    return sorted(page_choice.keep(_image_only_pages_in_pdf(root), page_choice.chosen_pages_for_folder(root)))
+
+
+def _image_only_pages_in_pdf(root):
     import pdfplumber
     ai_input, _spatial, _building = _load_inputs(root)
     source = Path(str(ai_input.get("source_pdf", "")))
@@ -1586,7 +1587,7 @@ def _reading_room_names(root, page):
     """The room names the page reading listed for a plan ("Bedroom 2 3500x3940" gives "Bedroom 2"). A house's plans
     print most room names as drawn lettering, not text, so the text layer alone gave one "Bedroom" for four bedrooms
     (house set 18, 2026-11-01)."""
-    reading = ((_read(root / "page_inventory.json", {}).get("pages") or {}).get(str(page))) or {}
+    reading = ((_inventory(root).get("pages") or {}).get(str(page))) or {}
     names = set()
     for item in reading.get("information") or []:
         if not isinstance(item, dict) or item.get("kind") != "room_geometry":
@@ -1666,7 +1667,7 @@ def _cached_inferred_room_data(root, input_signature):
     from ai import room_inference
     ai_input, spatial, _building = _load_inputs(root)
     from ai import page_inventory
-    readings = {int(number): row for number, row in _read(root / "page_inventory.json", {}).get("pages", {}).items()
+    readings = {int(number): row for number, row in _inventory(root).get("pages", {}).items()
                 if str(number).isdigit() and isinstance(row, dict)}
     arguments = (ai_input, _read(root / "drawing_coverage.json", {}), spatial, _read(root / "vector_geometry.json", {}))
     inferred = room_inference.infer(*arguments, page_levels=_main_plan_levels(root),
@@ -2973,7 +2974,7 @@ def _house_without_shared_walls(root):
     from backend import house_windows_service
     if not house_windows_service.is_dwelling(root):
         return False
-    pages = list(_read(Path(root) / "page_inventory.json", {}).get("pages", {}).values())
+    pages = list(_inventory(root).get("pages", {}).values())
     pages += [row for row in _ai_input(root).get("drawing_set", {}).get("pages", []) if isinstance(row, dict)]
     text = json.dumps([{key: page.get(key) for key in ("title", "information", "structured_content")} for page in pages], ensure_ascii=False)
     return not _SHARED_WALL.search(text)
@@ -3263,7 +3264,7 @@ def _p8_packets(root):
     ai_input, _spatial, _building = _load_inputs(root)
     pdf = Path(str(ai_input.get("source_pdf", "")))
     # The page reading's titles first (the drawing set's own often hold only a title-block artefact, set 16).
-    titles = {int(page): str(row.get("title") or "") for page, row in (_read(root / "page_inventory.json", {}).get("pages") or {}).items()
+    titles = {int(page): str(row.get("title") or "") for page, row in (_inventory(root).get("pages") or {}).items()
               if isinstance(row, dict) and str(page).isdigit()}
     for row in (ai_input.get("drawing_set") or {}).get("pages", []):
         if isinstance(row, dict) and str(row.get("page", "")).isdigit() and CERTIFICATE_TITLE.search(str(row.get("title") or "")):
@@ -3485,7 +3486,7 @@ def _context_pages(root, plan_page):
     """Up to two sheets that can show what stands around the building: site/location/context plans first, then
     streetscape or context elevations (pass 1 page reading and the sheet titles)."""
     ai_input = _ai_input(root)
-    inventory = _read(root / "page_inventory.json", {}).get("pages") or {}
+    inventory = _inventory(root).get("pages") or {}
     plans, elevations = [], []
     for row in (ai_input.get("drawing_set", {}) or {}).get("pages", []):
         if not isinstance(row, dict) or type(row.get("page")) is not int or row["page"] == plan_page:
@@ -4017,7 +4018,7 @@ def _main_plan_levels(root):
 
 def _compute_main_plan_levels(root):
     from ai import page_inventory
-    readings = {int(number): row for number, row in (_read(Path(root) / "page_inventory.json", {}).get("pages") or {}).items()
+    readings = {int(number): row for number, row in (_inventory(root).get("pages") or {}).items()
                 if str(number).isdigit() and isinstance(row, dict)}
     coverage = {row.get("page"): row.get("level_name") for row in _read(Path(root) / "drawing_coverage.json", {}).get("page_roles", [])
                 if isinstance(row, dict)}
@@ -4033,7 +4034,7 @@ def _page_level(root, page):
         return level
     return next((row.get("level_name") for row in _read(root / "drawing_coverage.json", {}).get("page_roles", [])
                  if isinstance(row, dict) and row.get("page") == page and row.get("level_name")), "") or \
-        str(((_read(root / "page_inventory.json", {}).get("pages") or {}).get(str(page)) or {}).get("level") or "")
+        str(((_inventory(root).get("pages") or {}).get(str(page)) or {}).get("level") or "")
 
 
 def _outlined_names_to_add(packet, validated, rooms):
@@ -4912,7 +4913,7 @@ def _add_main_plan_linework(root):
     A page whose image isn't written yet waits for the next refresh: preparation can still be running, and linework saved
     without the image's size has no pixel scale and crashed the drawing step (2026-11-07); such a row is replaced."""
     from ai import page_inventory, vector_geometry
-    readings = {int(number): row for number, row in (_read(root / "page_inventory.json", {}).get("pages") or {}).items()
+    readings = {int(number): row for number, row in (_inventory(root).get("pages") or {}).items()
                 if str(number).isdigit() and isinstance(row, dict)}
     vector = _read(root / "vector_geometry.json", {})
     rows = (vector.get("geometry_key_points") or {}).get("pages") if isinstance(vector, dict) else None
@@ -4961,7 +4962,7 @@ def _add_main_plan_text(root):
     reads a page (spatial_ocr.analyse_page), once page preparation has finished writing. Needs no AI. A failure leaves
     the job as it was. Returns the pages added."""
     from ai import page_inventory
-    readings = {int(number): row for number, row in (_read(root / "page_inventory.json", {}).get("pages") or {}).items()
+    readings = {int(number): row for number, row in (_inventory(root).get("pages") or {}).items()
                 if str(number).isdigit() and isinstance(row, dict)}
     spatial = _read(root / "spatial_ocr.json", {})
     rows = spatial.get("pages") if isinstance(spatial, dict) else None

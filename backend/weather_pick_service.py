@@ -44,7 +44,10 @@ def clues(root, project):
     # Only an explicitly labelled project or site address from the title block; a consultant's office never counts.
     ai_input = _read(root / "ai_input.json", {})
     lines = []
-    for page in (ai_input.get("drawing_set") or {}).get("pages", [])[:40]:
+    # Only pages the user chose on the check screen are quoted to the AI (all pages for an older job).
+    from backend import page_choice
+    chosen = page_choice.chosen_pages(project) if isinstance(project, dict) else None
+    for page in page_choice.keep((ai_input.get("drawing_set") or {}).get("pages", []), chosen)[:40]:
         text = " ".join(str((page.get("structured_content") or {}).get("markdown", "")).split()) if isinstance(page, dict) else ""
         for match in re.finditer(r"\b(?:PROJECT|SITE)\s+ADDRESS\s*:?\s*(.{10,90})", text, re.I):
             line = match.group(0)[:120]

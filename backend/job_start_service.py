@@ -12,7 +12,7 @@ import threading
 from urllib.parse import urlencode
 
 from ai import site_location_resolution
-from backend import job_service, new_job_service, page_inventory_service, page_preparation_service, skill_workflow_service
+from backend import job_service, new_job_service, page_choice, page_inventory_service, page_preparation_service, skill_workflow_service
 from backend.job_runner import read_json, write_json
 
 SITE_FILE = "site_location_resolution.json"
@@ -93,7 +93,7 @@ def check(web, project):
     pages = []
     if analysed and state != "reading":
         sheets = _sheets(web, project)
-        chosen = web.selected_pages(project) if state == "started" else None
+        chosen = (page_choice.chosen_pages(project) or web.selected_pages(project)) if state == "started" else None
         if chosen is None:
             chosen = [row["page"] for row in new_job_service.default_pages(web, project)]
         thumbnails = _thumbnails(project)
@@ -159,8 +159,9 @@ def start(web, project, data):
         # A held job has never prepared its pages, so any preparation record found after a failure is this Start's.
         preparation_record = page_preparation_service._JOB.path(project)
         had_record = preparation_record.exists()
-        # Saved first, so any later request sees the job as started.
-        web.update_project({"id": project["id"], "start_status": "started"})
+        # Saved first, so any later request sees the job as started; the chosen pages go in the same save, as the one
+        # record of which pages the user chose (backend/page_choice.py).
+        web.update_project({"id": project["id"], "start_status": "started", "start_pages": sorted(chosen)})
         try:
             project = web.project_by_id(project["id"])
             if site is not None:
@@ -172,7 +173,7 @@ def start(web, project, data):
             # record this Start wrote goes too, or the check screen would read it as a failed read of the PDF.
             if not had_record:
                 preparation_record.unlink(missing_ok=True)
-            web.update_project({"id": project["id"], "start_status": "awaiting_start"}, undo_start=True)
+            web.update_project({"id": project["id"], "start_status": "awaiting_start"}, removed=("start_pages",), undo_start=True)
             raise
         page_inventory_service.start_after_analysis(web, project, pages=sorted(chosen))
         skill_workflow_service.start_after_analysis(web, project)

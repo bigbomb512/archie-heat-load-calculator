@@ -1529,6 +1529,12 @@ def _matches_contract_type(value, type_name):
 
 
 def _consented_page_ids(paths):
+    """The pages the skills may see: only pages the user chose on the check screen (every page for an older job)."""
+    from backend import page_choice
+    return page_choice.keep(_consented_pages_before_choice(paths), page_choice.chosen_pages_for_folder(paths["root"]))
+
+
+def _consented_pages_before_choice(paths):
     settings = _read(paths["root"] / "vision_extraction_settings.json", {})
     if not settings.get("owner_opt_in"):
         # With page reading on, every page is already sent to the AI one by one, so the skills may see every page.

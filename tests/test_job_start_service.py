@@ -44,7 +44,8 @@ class JobStartTests(unittest.TestCase):
         self.web = SimpleNamespace(
             WEB_REVIEW=self.tmp.name,
             project_by_id=lambda project_id: dict(self.projects[project_id]),
-            update_project=lambda project, **_kwargs: self.projects[project["id"]].update(project),
+            update_project=lambda project, removed=(), **_kwargs: (
+                self.projects[project["id"]].update(project), [self.projects[project["id"]].pop(key, None) for key in removed]),
             analysis_response=lambda project: {"sheets": SHEETS},
             awaiting_start=lambda project: project.get("start_status") == "awaiting_start",
             selected_pages=lambda project: None)
@@ -228,7 +229,7 @@ class JobStartTests(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 job_start_service.start(self.web, self.project(), {"pages": [3, 4]})
         self.assertEqual(self.projects["p1"]["start_status"], "awaiting_start")
-        self.assertIn({"undo_start": True}, calls)
+        self.assertTrue(any(call.get("undo_start") is True for call in calls))
         self.assertEqual((self.page_reading, self.skills), ([], []))
         # Start works again afterwards.
         self.assertEqual(job_start_service.start(self.web, self.project(), {"pages": [3, 4]})["state"], "started")
@@ -252,6 +253,20 @@ class JobStartTests(unittest.TestCase):
         self.assertEqual(job_start_service.start(self.web, self.project(), {"pages": [3, 4]})["state"], "started")
         self.assertEqual((len(self.prepared), len(self.page_reading), len(self.skills)), (1, 1, 1))
 
+    def test_start_saves_the_chosen_pages_with_the_status(self):
+        saves = []
+        update = self.web.update_project
+        self.web.update_project = lambda project, *args, **kwargs: (saves.append(dict(project)), update(project, *args, **kwargs))
+        job_start_service.start(self.web, self.project(), {"pages": [4, 3]})
+        self.assertIn({"id": "p1", "start_status": "started", "start_pages": [3, 4]}, saves)
+        self.assertEqual(self.projects["p1"]["start_pages"], [3, 4])
+
+    def test_a_rolled_back_start_clears_the_chosen_pages(self):
+        with patch.object(job_start_service.page_preparation_service, "start", side_effect=RuntimeError("disk full")):
+            with self.assertRaises(RuntimeError):
+                job_start_service.start(self.web, self.project(), {"pages": [3, 4]})
+        self.assertNotIn("start_pages", self.projects["p1"])
+
     def test_a_failed_address_save_puts_the_job_back_on_hold(self):
         with patch.object(job_start_service.job_service, "save_job_setup", side_effect=OSError("read-only")):
             with self.assertRaises(OSError):
@@ -263,10 +278,12 @@ class SkippedPagesTests(unittest.TestCase):
     """A page skipped on the check screen never reaches the AI readers that look at page lists (P8 certificates)."""
 
     @staticmethod
-    def jobs(root, start_status):
-        """The saved jobs list holding this folder's job: with start_status for a job that went through Start."""
+    def jobs(root, start_status, start_pages=(1,)):
+        """The saved jobs list holding this folder's job: with start_status (and the start_pages Start saves) for a job
+        that went through Start."""
         from backend import web_app
-        record = {"id": "p1", "review_dir": str(root), **({"start_status": start_status} if start_status else {})}
+        record = {"id": "p1", "review_dir": str(root),
+                  **({"start_status": start_status, "start_pages": list(start_pages)} if start_status else {})}
         return patch.object(web_app, "load_projects", return_value={"p1": record})
 
     def run_house(self, chosen):
@@ -303,7 +320,7 @@ class SkippedPagesTests(unittest.TestCase):
             ai_input = build_ai_packet(packet, {"pages": prepared[0]["pages"]}, "reviewed_decisions.json")
             (root / "ai_input.json").write_text(json.dumps(ai_input))
             (root / "room_use_resolution.json").write_text(json.dumps({"dwelling_context": {"is_dwelling": True}}))
-            with self.jobs(root, "started"):
+            with self.jobs(root, "started", projects["p1"]["start_pages"]):
                 return [(task, target) for task, target, *_ in autonomous_tasks_service._p8_packets(root)]
 
     def test_a_skipped_certificate_page_gets_no_certificate_task(self):
@@ -375,13 +392,6 @@ class SkippedPagesTests(unittest.TestCase):
                     self.assertEqual([(task, target) for task, target, *_ in autonomous_tasks_service._p8_packets(root)],
                                      [("P8_glazing_certificate", "page-2")])
 
-    def test_selected_pages_ignore_discarded_pages_only_for_jobs_that_went_through_start(self):
-        from backend import web_app
-        with tempfile.TemporaryDirectory() as folder:
-            (Path(folder) / "reviewed_decisions.json").write_text(json.dumps({"pages": [
-                {"page": 1, "decision": "Confirm as floor plan"}, {"page": 2, "decision": "Discard"}]}))
-            self.assertEqual(web_app.selected_pages({"review_dir": folder, "start_status": "started"}), [1])
-            self.assertEqual(web_app.selected_pages({"review_dir": folder}), [1, 2])     # an old job, as before
 
 
 class HeldProviderTests(unittest.TestCase):

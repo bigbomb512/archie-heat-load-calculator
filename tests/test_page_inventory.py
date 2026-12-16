@@ -289,6 +289,30 @@ class ServiceTests(unittest.TestCase):
         self.assertEqual(calls, list(range(1, 10)))
         self.assertEqual(done["read"], 9)
 
+    def read_three_pages(self, data=None, **job):
+        project = {**self.project, **job}
+        reader = FakeReader({page: self.plan for page in range(1, 4)})
+        service.PROVIDER_FACTORY = lambda: reader
+        web = type("Web", (), {"project_by_id": lambda self, _id: project, "selected_pages": lambda self, _row: None})()
+        with patch("backend.page_extraction_service.start_after_pass1"):
+            service.start(web, project, data or {})
+            done = wait(project)
+        self.assertEqual(done["status"], "done")
+        return sorted(reader.calls)
+
+    def test_a_retry_before_the_page_choice_is_saved_reads_only_the_chosen_pages(self):
+        # Start saved start_pages on the job; preparation hasn't written reviewed_decisions.json yet. A retry with no
+        # pages reads the chosen page only.
+        self.assertEqual(self.read_three_pages({"action": "retry"}, start_status="started", start_pages=[2]), [2])
+
+    def test_a_started_job_with_an_empty_saved_choice_still_reads_only_its_chosen_pages(self):
+        (Path(self.project["review_dir"]) / "reviewed_decisions.json").write_text(json.dumps({"pages": []}))
+        self.assertEqual(self.read_three_pages({}, start_status="started", start_pages=[3]), [3])
+
+    def test_old_job_reads_every_page_even_when_pages_are_named(self):
+        # Before the check screen, page reading ignored any pages in the request and read the whole PDF.
+        self.assertEqual(self.read_three_pages({"action": "start", "pages": [1]}), [1, 2, 3])
+
     def test_switched_off_missing_cli_and_missing_pdf(self):
         service.set_enabled(None, self.project, {"enabled": False})
         self.assertFalse(service.status(None, self.project)["enabled"])

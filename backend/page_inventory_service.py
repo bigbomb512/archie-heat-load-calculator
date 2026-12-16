@@ -276,11 +276,11 @@ def run_job(web, project_id: str, step, fields: dict, project: dict | None = Non
     step("render")
     images = render_pages(pdf, root / WORK_DIR / "pages")
     page_count = len(images)
-    # Only the pages the user chose on the check screen (or saved in the page choice) are sent to the AI. A job from
-    # before the Start button (no start_status) reads every page, as it always did.
-    chosen = fields.get("pages") or (web.selected_pages(project) if web is not None and "start_status" in project else None)
-    if chosen:
-        chosen = set(chosen)
+    # Only the pages the user chose on the check screen are sent to the AI (backend/page_choice.py). A job from before
+    # the Start button (no start_status) reads every page, whatever the request names, as it always did.
+    from backend import page_choice
+    chosen = page_choice.chosen_pages(project)
+    if chosen is not None:
         images = {page: image for page, image in images.items() if page in chosen}
     job_path = _JOB.path(project)
 
