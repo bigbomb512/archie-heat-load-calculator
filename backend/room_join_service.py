@@ -11,8 +11,13 @@ from ai.room_use_resolution import base_label
 from backend import productization, quick_fix_service
 
 FILE = "room_joins.json"
-# Every file a join writes (quick fixes, the use and people overrides, the joins), put back if the join fails part-way.
-JOIN_FILES = ("quick_fixes.json", "room_use_resolution.json", "internal_gains_resolution.json", FILE)
+# The files a join writes, put back if it fails part-way. Every writer of the first two holds the job lock the join holds
+# (calculation_service.save_when_idle: quick-fix saves, joins, splits), so they are put back whole. The use and people
+# files are also written without that lock (the room-use page, answers, background resolves), so each is put back only
+# while it still holds what the join itself left there; an edit made by someone else meanwhile is kept.
+LOCKED_FILES = ("quick_fixes.json", FILE)
+SHARED_FILES = ("room_use_resolution.json", "internal_gains_resolution.json")
+JOIN_FILES = LOCKED_FILES + SHARED_FILES
 
 
 def read(root):
@@ -138,34 +143,71 @@ def join(web, project, data, reviewer):
               "primary_id": primary_id, "created_by": reviewer, "created_at": time.time(), "previous": previous}
     changes = [{"room_id": room_id, "cooled": cooled,
                 **({"use": use} if use and previous[room_id]["has_use_record"] else {})} for room_id in ids]
-    saved = _snapshot(root)
+    rollback = _Rollback(root)
     try:
-        applied = _save_join(web, project, root, ids, rooms, previous, primary_id, primary, people, changes, existing, record, join_id, reviewer)
+        applied = _save_join(web, project, root, ids, rooms, previous, primary_id, primary, people, changes, existing, record, join_id, reviewer, rollback.mark)
     except BaseException:
-        # All or nothing: a join that fails part-way (pilot, 16 Dec 2026) put back every file it had already changed.
-        _restore(root, saved)
+        # All or nothing: a join that failed part-way (pilot, 16 Dec 2026) left the quick fixes and uses it had saved.
+        rollback.undo(ids, reviewer)
         raise
     return {"join": record, "applied": applied}
 
 
-def _snapshot(root):
-    return {name: (Path(root) / name).read_bytes() if (Path(root) / name).exists() else None for name in JOIN_FILES}
+def _bytes(path):
+    return path.read_bytes() if path.exists() else None
 
 
-def _restore(root, saved):
-    for name, content in saved.items():
-        path = Path(root) / name
-        if content is None:
-            path.unlink(missing_ok=True)
-        else:
-            temporary = path.with_name(f".{path.name}.{os.getpid()}.restore.tmp")
-            temporary.write_bytes(content)
-            os.replace(temporary, path)
+def _put_back(path, content):
+    if content is None:
+        path.unlink(missing_ok=True)
+        return
+    temporary = path.with_name(f".{path.name}.{os.getpid()}.restore.tmp")
+    temporary.write_bytes(content)
+    os.replace(temporary, path)
 
 
-def _save_join(web, project, root, ids, rooms, previous, primary_id, primary, people, changes, existing, record, join_id, reviewer):
+class _Rollback:
+    """The join's files as they were before it, and the shared files as the join last left them (mark() after each step)."""
+
+    def __init__(self, root):
+        self.root = Path(root)
+        self.before = {name: _bytes(self.root / name) for name in JOIN_FILES}
+        self.seen = {name: self.before[name] for name in SHARED_FILES}
+
+    def mark(self):
+        self.seen = {name: _bytes(self.root / name) for name in SHARED_FILES}
+
+    def undo(self, ids, reviewer):
+        """Put the files back, each on its own so one failure skips none of the rest; never raises, so the join's own
+        error is the one returned. The audit log gets one event saying the earlier override events were undone."""
+        restored, kept = [], []
+        for name in JOIN_FILES:
+            path = self.root / name
+            try:
+                current = _bytes(path)
+                if current == self.before[name]:
+                    continue
+                if name in SHARED_FILES and current != self.seen[name]:
+                    kept.append(name)       # changed since the join's last step: by someone else, or mid-step
+                    continue
+                _put_back(path, self.before[name])
+                restored.append(name)
+            except Exception:
+                kept.append(name)
+        try:
+            productization.append_audit_event(
+                self.root, action="room_join_rolled_back", target=FILE, actor=reviewer, result="rolled_back",
+                affected_ids=ids, error_code="room_join_failed",
+                remediation=("Put back: " + ", ".join(restored) + "." if restored else "Nothing to put back.")
+                + (" Not put back (changed by another save, or the put-back failed): " + ", ".join(kept) + "." if kept else ""))
+        except Exception:
+            pass
+
+
+def _save_join(web, project, root, ids, rooms, previous, primary_id, primary, people, changes, existing, record, join_id, reviewer, mark):
     from backend import need_answers_service
     applied = quick_fix_service.save(web, project, {"rooms": changes}, reviewer)["applied"]
+    mark()
     for room_id in ids:
         if not previous[room_id]["has_gains_record"]:
             applied.append(f"{rooms[room_id]['label']} has no internal-gains record yet; its occupancy cannot be changed until resolved.")
@@ -176,9 +218,11 @@ def _save_join(web, project, root, ids, rooms, previous, primary_id, primary, pe
         need_answers_service.apply(web, project, {"kind": "occupancy", "room": rooms[room_id]["label"], "room_id": room_id,
                                                   "value": value, "reviewer": reviewer,
                                                   "source": f"room join {join_id}"})
+        mark()
         applied.append(f"{rooms[room_id]['label']}: {value:g} people in joined room.")
         if room_id != primary_id and previous[room_id]["typical_fixed_equipment"]:
             _apply_internal(web, project, room_id, "equipment", [], reviewer, f"Set by room join {join_id} to avoid repeating fixed typical appliances.")
+            mark()
             applied.append(f"{rooms[room_id]['label']}: fixed typical appliances counted once in the joined room.")
     old_fp = productization.fingerprint({"version": 1, "joins": existing})
     _write(root, [*existing, record])

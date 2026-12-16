@@ -95,6 +95,81 @@ class JoinTests(unittest.TestCase):
         self.assertEqual({name: (self.root / name).read_bytes() for name in names}, before)
         self.assertFalse((self.root / "room_joins.json").exists())
         self.assertEqual(joins.read(self.root), [])
+        events = [json.loads(line) for line in (self.root / "audit_log.jsonl").read_text().splitlines()]
+        self.assertEqual((events[-1]["action"], events[-1]["affected_ids"]), ("room_join_rolled_back", ["a", "b"]))
+
+    def _failing_join(self, answer=None, audit=None, put_back=None):
+        """Join a and b with the use and people steps writing their files, as the real services do."""
+        def use(_web, _project, room_id, use, _reviewer):
+            path = self.root / "room_use_resolution.json"
+            data = json.loads(path.read_text())
+            data["records"] = [{**row, "override": {"taxonomy_id": use}} if row["room_id"] == room_id else row for row in data["records"]]
+            path.write_text(json.dumps(data))
+        patches = [patch.object(quick_fix_service, "get", return_value={"rooms": self.rooms, "uses": {"bathroom": "Bathroom"}}),
+                   patch.object(quick_fix_service, "_apply_use", side_effect=use),
+                   patch.object(need_answers_service, "apply", side_effect=answer or (lambda *_args: None)),
+                   patch.object(joins, "_apply_internal")]
+        if audit:
+            patches.append(patch.object(joins.productization, "append_audit_event", side_effect=audit))
+        if put_back:
+            patches.append(patch.object(joins, "_put_back", side_effect=put_back))
+        for item in patches:
+            item.start()
+            self.addCleanup(item.stop)
+        return lambda: joins.join(None, self.project, {"room_ids": ["a", "b"], "people": 4}, "Tester")
+
+    def test_failed_join_keeps_a_concurrent_edit(self):
+        """Another request (the room-use page, an answer) writes the use or people file while the join runs, without the
+        job lock the join holds; the join's rollback must not undo that edit along with its own."""
+        uses = self.root / "room_use_resolution.json"
+        concurrent = json.dumps({"records": [{"room_id": "a", "override": {"taxonomy_id": "study", "reviewer": "Someone else"}},
+                                             {"room_id": "b"}]})
+
+        def answer(_web, _project, data):
+            if data["room"] == "Ensuite (2)":
+                uses.write_text(concurrent)     # lands between the join's save and its failure
+                raise ValueError("Choose the room this answer is for.")
+        run = self._failing_join(answer=answer)
+        with self.assertRaisesRegex(ValueError, "Choose the room this answer is for."):
+            run()
+        self.assertEqual(uses.read_text(), concurrent)
+        self.assertFalse((self.root / "quick_fixes.json").exists())
+        self.assertFalse((self.root / "room_joins.json").exists())
+        events = [json.loads(line) for line in (self.root / "audit_log.jsonl").read_text().splitlines()]
+        self.assertEqual(events[-1]["action"], "room_join_rolled_back")
+        self.assertIn("room_use_resolution.json", events[-1]["remediation"])
+
+    def test_failure_after_the_join_is_written_removes_it(self):
+        def audit(_root, **event):
+            if event["action"] == "room_joined":
+                raise OSError("audit log is read-only")
+            recorded.append(event)
+        recorded = []
+        before = (self.root / "room_use_resolution.json").read_bytes()
+        run = self._failing_join(audit=audit)
+        with self.assertRaisesRegex(OSError, "audit log is read-only"):
+            run()
+        self.assertFalse((self.root / "room_joins.json").exists())
+        self.assertFalse((self.root / "quick_fixes.json").exists())
+        self.assertEqual((self.root / "room_use_resolution.json").read_bytes(), before)
+        self.assertEqual([event["action"] for event in recorded], ["room_join_rolled_back"])
+
+    def test_one_failed_restore_neither_hides_the_error_nor_stops_the_rest(self):
+        real = joins._put_back
+
+        def put_back(path, content):
+            if path.name == "quick_fixes.json":
+                raise OSError("disk full")
+            real(path, content)
+        before = (self.root / "room_use_resolution.json").read_bytes()
+        run = self._failing_join(answer=lambda _web, _project, data: (_ for _ in ()).throw(ValueError("Choose the room this answer is for.")),
+                                 put_back=put_back)
+        with self.assertRaisesRegex(ValueError, "Choose the room this answer is for."):
+            run()
+        self.assertEqual((self.root / "room_use_resolution.json").read_bytes(), before)
+        events = [json.loads(line) for line in (self.root / "audit_log.jsonl").read_text().splitlines()]
+        self.assertEqual(events[-1]["action"], "room_join_rolled_back")
+        self.assertIn("quick_fixes.json", events[-1]["remediation"])
 
     def test_join_of_three_pieces_succeeds(self):
         """The demo job's walk-in robe: three pieces, one name. "Wir" has no area or use, so the answer form's room list
