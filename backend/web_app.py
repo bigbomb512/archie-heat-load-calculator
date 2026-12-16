@@ -757,6 +757,11 @@ class Handler(SimpleHTTPRequestHandler):
         return None
 
 
+def awaiting_start(project):
+    """True only for a new upload held for the Start button; a project without the field is an older, started job."""
+    return project.get("start_status") == "awaiting_start"
+
+
 def api_upload(request):
     filename, content = read_pdf_upload(request)
     if not filename:
@@ -777,6 +782,7 @@ def api_upload(request):
         "pages": pdf_page_count(pdf_path),
         "size_bytes": len(content),
         "analysed": False,
+        "start_status": "awaiting_start",
         "created_at": now,
         "updated_at": now,
     }
@@ -888,7 +894,7 @@ def _rebuild_evidence_chain(project):
             "component_interpretations": interpretations}
 
 
-def analyse_project(project, review_dir=None, *, app=None, persist_project=True):
+def analyse_project(project, review_dir=None, *, app=None, persist_project=True, start_ai: bool = True):
     pdf_path = Path(project["pdf"])
     review_dir = Path(review_dir) if review_dir is not None else WEB_REVIEW / project["id"]
     result = create_review_packet(pdf_path, review_dir, include_structure=True)
@@ -932,9 +938,11 @@ def analyse_project(project, review_dir=None, *, app=None, persist_project=True)
     # the consent endpoint starts it when consent is granted later.
     from backend import skill_workflow_service
     checkpoint()
-    skill_workflow_service.start_after_analysis(app, project)
-    # Pass 1 of the PDF review: every page read by the AI (switched off per job or by ARCHIE_PAGE_READING=off).
-    page_inventory_service.start_after_analysis(app, project)
+    # start_ai=False is a new upload held until the user presses Start: the free local read is done, no AI starts.
+    if start_ai:
+        skill_workflow_service.start_after_analysis(app, project)
+        # Pass 1 of the PDF review: every page read by the AI (switched off per job or by ARCHIE_PAGE_READING=off).
+        page_inventory_service.start_after_analysis(app, project)
     return project
 
 

@@ -121,6 +121,70 @@ class NewJobServiceTests(unittest.TestCase):
             result = new_job_service.status(self.web, {**self.projects["p1"], "analysed": True, "packet": "p"})
         self.assertEqual((result["state"], result["step_label"]), ("running", "Preparing the drawings"))
 
+    def _recording_web(self):
+        calls = []
+        original = self.web.analyse_project
+
+        def analyse(project, start_ai=True):
+            calls.append(start_ai)
+            return original(project)
+
+        self.web.analyse_project = analyse
+        return calls
+
+    def test_awaiting_job_reads_pdf_without_ai(self):
+        calls = self._recording_web()
+        self.projects["p1"]["start_status"] = "awaiting_start"
+        with patch.object(new_job_service.page_preparation_service, "start") as prepare:
+            result = new_job_service.run_job(self.web, "p1", lambda _step: None, {}, project=self.projects["p1"])
+        self.assertEqual(calls, [False])
+        prepare.assert_not_called()
+        self.assertEqual(result, {"awaiting_start": True})
+
+    def test_old_job_without_start_status_runs_as_before(self):
+        calls = self._recording_web()
+        with patch.object(new_job_service.page_preparation_service, "start", return_value={"job_id": "prep-1"}) as prepare:
+            result = new_job_service.run_job(self.web, "p1", lambda _step: None, {}, project=self.projects["p1"])
+        self.assertEqual(calls, [True])
+        self.assertEqual([row["page"] for row in prepare.call_args.args[2]["pages"]], [2, 3, 4])
+        self.assertEqual(result, {"preparation_job_id": "prep-1"})
+
+    def test_status_reports_awaiting_start_only_for_held_jobs(self):
+        with patch.object(new_job_service.page_preparation_service, "status", return_value={"status": "none"}):
+            old = new_job_service.status(self.web, self.projects["p1"])
+            held = new_job_service.status(self.web, {**self.projects["p1"], "start_status": "awaiting_start"})
+        self.assertIs(old["awaiting_start"], False)
+        self.assertIs(held["awaiting_start"], True)
+
+    def test_interrupted_local_read_restarts_local_read_only(self):
+        calls = self._recording_web()
+        project = {**self.projects["p1"], "start_status": "awaiting_start"}
+        self.projects["p1"] = project
+        folder = new_job_service._with_folder(self.web, project)
+        Path(folder["review_dir"]).mkdir(parents=True, exist_ok=True)
+        new_job_service._JOB.path(folder).write_text(json.dumps({"job_id": "old", "status": "running"}))
+        with patch.object(new_job_service.page_preparation_service, "start") as prepare, \
+             patch.object(new_job_service.page_preparation_service, "status", return_value={"status": "none"}):
+            self.assertEqual(new_job_service.status(self.web, project)["state"], "failed")
+            new_job_service.start(self.web, project, {"action": "retry"})
+            job = _wait_until_finished(self.web, project)
+        self.assertEqual(job["status"], "done")
+        self.assertEqual(calls, [False])
+        prepare.assert_not_called()
+
+    def test_upload_marks_new_job_awaiting_start(self):
+        from backend import web_app
+        saved = []
+        with tempfile.TemporaryDirectory() as uploads, \
+             patch.object(web_app, "read_pdf_upload", return_value=("plan.pdf", b"%PDF-1.4")), \
+             patch.object(web_app, "UPLOADS", Path(uploads)), \
+             patch.object(web_app, "pdf_page_count", return_value=3), \
+             patch.object(web_app, "update_project", side_effect=saved.append):
+            web_app.api_upload(SimpleNamespace())
+        self.assertEqual(saved[0]["start_status"], "awaiting_start")
+        self.assertTrue(web_app.awaiting_start(saved[0]))
+        self.assertFalse(web_app.awaiting_start({"id": "old"}))
+
 
 if __name__ == "__main__":
     unittest.main()
