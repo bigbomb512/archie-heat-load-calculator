@@ -18,6 +18,9 @@ export function stateOf(data) {
 // instead of the provider's raw error. Anything else gets the fallback.
 export function plainProblem(data, fallback) {
   const problem = String(data?.problem || data?.error || "");
+  if (/\bno\b[^.]*api[ _]?key[^.]*\bset\b|api[ _]?key (is )?(not set|missing)/i.test(problem) && !/\b401\b|refused|invalid|expired/i.test(problem)) {
+    return "Archie has no AI key set up, so it can't read the pages. Add a key, then try again.";
+  }
   if (/\b401\b|api[ _]?key|invalid_token|unauthori[sz]ed/i.test(problem)) {
     return "The AI key on this computer was refused (it may have expired). Replace the key, restart Archie, then try again.";
   }
@@ -192,10 +195,14 @@ export function readHeader(data, now = Date.now()) {
   }
   if (stopped) return { state: "stopped", title: "Archie stopped", line: stopped.line };
   if (steps.every((step) => step.state === "done")) {
-    const seconds = [data.newJob?.job, data.reading, data.rooms, data.envelope, data.supervisor, data.calculation]
-      .reduce((sum, payload) => sum + (Number(payload?.seconds) || 0), 0);
+    const stages = [data.newJob?.job, data.reading, data.rooms, data.envelope, data.supervisor, data.calculation];
+    const starts = stages.map((payload) => startedAt(payload?.started_at)).filter((time) => time !== null);
+    const ends = stages.map((payload) => startedAt(payload?.finished_at)).filter((time) => time !== null);
+    const span = starts.length && ends.length ? Math.max(...ends) - Math.min(...starts) : null;
+    // Wall-clock from the first start to the last finish; a day or more (a later recalculation) or no timestamps: left out.
+    const took = span !== null && span >= 0 && span < 24 * 3600000 ? `Took ${minutes(span / 60000)}. ` : "";
     return { state: "done", title: "The drawings are read",
-      line: `${seconds ? `Took ${minutes(seconds / 60)}. ` : ""}Next, check the rooms Archie wasn't sure about.` };
+      line: `${took}Next, check the rooms Archie wasn't sure about.` };
   }
   return { state: "waiting", title: "Waiting to read the drawings",
     line: data.newJob?.awaiting_start ? "Archie starts when you press Start reading." : "Archie hasn't started reading yet." };

@@ -59,17 +59,52 @@ test("header minutes come from started_at", () => {
   assert.match(header.line, /^Started 3 minutes ago · usually about 5 minutes\. You can close this page; it keeps going\.$/);
 });
 
-test("no AI key: the stopped reading uses the existing AI-key message", () => {
+test("no AI key: the stopped reading says no key is set, not that it was refused", () => {
   const problem = "No OPENROUTER_API_KEY is set on this server, so the pages can't be read.";
-  const key = "The AI key on this computer was refused (it may have expired). Replace the key, restart Archie, then try again.";
-  assert.equal(pageReadingProblem({ problem }), key);
+  const missing = "Archie has no AI key set up, so it can't read the pages. Add a key, then try again.";
+  const refused = "The AI key on this computer was refused (it may have expired). Replace the key, restart Archie, then try again.";
+  assert.equal(pageReadingProblem({ problem }), missing);
+  assert.equal(pageReadingProblem({ problem: "401 invalid api key" }), refused);
   assert.equal(pageReadingProblem({ problem: "boom" }), "Reading the pages stopped before it finished. Try again to continue.");
   const data = finished();
   data.reading = { ...data.reading, step_state: "failed", problem, recovery: { action: "resume", label: "Try again", reason: "" } };
   const [pages] = readSteps(data);
   assert.equal(pages.state, "stopped");
-  assert.ok(pages.line.startsWith(key));
+  assert.ok(pages.line.startsWith(missing));
   assert.equal(pages.retry.endpoint, "/api/page-reading");
+});
+
+test("done header: minutes run from the first started_at to the last finished_at", () => {
+  const data = finished();
+  const stamp = { newJob: ["job"], reading: [], rooms: [], envelope: [], supervisor: [], calculation: [] };
+  for (const name of Object.keys(stamp)) {
+    const target = name === "newJob" ? data.newJob.job : data[name];
+    target.started_at = "2026-12-16T10:00:00+11:00";
+    target.finished_at = "2026-12-16T10:01:00+11:00";
+  }
+  data.calculation.finished_at = "2026-12-16T10:07:20+11:00";
+  data.rooms.seconds = 5;           // per-stage seconds are not summed
+  assert.equal(readHeader(data).line, "Took 7 minutes. Next, check the rooms Archie wasn't sure about.");
+  data.calculation.finished_at = "2026-12-16T10:00:10+11:00";
+  data.reading.finished_at = data.newJob.job.finished_at = data.rooms.finished_at = data.envelope.finished_at = data.supervisor.finished_at = "2026-12-16T10:00:10+11:00";
+  assert.equal(readHeader(data).line, "Took 1 minute. Next, check the rooms Archie wasn't sure about.");
+});
+
+test("done header: a span of a day or more leaves the time out", () => {
+  const data = finished();
+  data.calculation.finished_at = "2026-12-16T00:00:00+11:00";   // the demo stages started 14 Dec, 23:18
+  const header = readHeader(data);
+  assert.equal(header.state, "done");
+  assert.equal(header.line, "Next, check the rooms Archie wasn't sure about.");
+});
+
+test("done header: missing timestamps leave the time out", () => {
+  const data = finished();
+  for (const payload of [data.newJob.job, data.reading, data.rooms, data.envelope, data.supervisor, data.calculation]) {
+    delete payload.started_at;
+    delete payload.finished_at;
+  }
+  assert.equal(readHeader(data).line, "Next, check the rooms Archie wasn't sure about.");
 });
 
 test("started with no preparation run reads as waiting, with a retry on the pages step", () => {
