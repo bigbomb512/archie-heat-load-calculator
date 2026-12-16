@@ -83,8 +83,13 @@ def check(web, project):
             state = "reading"
         elif run.get("state") == "failed":
             state, error = "failed", run.get("error", "")
+        elif analysed:
+            state = "ready"
+        elif run.get("state") == "not_started":
+            # The server restarted after upload, before the local read began: nothing will read it on its own.
+            state, error = "failed", "Reading the PDF didn't start. Read the PDF again."
         else:
-            state = "ready" if analysed else "reading"
+            state = "reading"
     pages = []
     if analysed and state != "reading":
         sheets = _sheets(web, project)
@@ -103,7 +108,8 @@ def check(web, project):
 
 
 def _chosen_pages(sheets, raw):
-    """The chosen page numbers, checked: each one in the PDF, and at least one floor plan."""
+    """The chosen page numbers, checked: each one in the PDF, and at least one floor plan when the local read found
+    any. A scanned set whose pages it couldn't classify has none, and any choice of its pages may start."""
     by_page = {sheet["page"]: sheet for sheet in sheets}
     pages = raw if isinstance(raw, list) else []
     if not pages:
@@ -112,7 +118,8 @@ def _chosen_pages(sheets, raw):
         if type(page) is not int or page not in by_page:
             raise ValueError(f"Page {page} isn't in this PDF.")
     chosen = sorted(set(pages))
-    if not any(by_page[page].get("type") == "floor_plan" for page in chosen):
+    has_floor_plan = any(sheet.get("type") == "floor_plan" for sheet in sheets)
+    if has_floor_plan and not any(by_page[page].get("type") == "floor_plan" for page in chosen):
         raise ValueError("Choose at least one floor plan to read.")
     return [by_page[page] for page in chosen]
 
@@ -130,7 +137,10 @@ def start(web, project, data):
         project = web.project_by_id(project["id"])
         if not web.awaiting_start(project):
             return check(web, project)          # already started: a second click or tab starts nothing
-        if check(web, project)["state"] != "ready":
+        state = check(web, project)["state"]
+        if state == "failed":
+            raise ValueError("Reading the PDF stopped. Read the PDF again.")
+        if state != "ready":
             raise ValueError("Archie is still reading the PDF. Try again in a few seconds.")
         sheets = _chosen_pages(_sheets(web, project), data.get("pages"))
         raw_address = data.get("site_address")

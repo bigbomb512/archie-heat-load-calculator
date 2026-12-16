@@ -256,14 +256,14 @@ class ServiceTests(unittest.TestCase):
         self.assertEqual(wait(self.project)["status"], "done")
         self.assertEqual(sorted(reader.calls), [1, 2, 3])
 
-    def test_page_reading_reads_only_selected_pages(self):
+    def read_nine_page_set_with_pages_3_and_4_chosen(self, **job):
         root = Path(self.temp.name)
         pdf = root / "nine.pdf"
         pages = "".join(f"{3 + i} 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 {200 + 40 * i} 100]>>endobj\n" for i in range(9))
         kids = " ".join(f"{3 + i} 0 R" for i in range(9))
         pdf.write_text(f"%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n"
                        f"2 0 obj<</Type/Pages/Kids[{kids}]/Count 9>>endobj\n{pages}trailer<</Root 1 0 R>>\n%%EOF\n")
-        project = {**self.project, "pdf": str(pdf)}
+        project = {**self.project, "pdf": str(pdf), **job}
         (Path(project["review_dir"]) / "reviewed_decisions.json").write_text(json.dumps(
             {"pages": [{"page": 3, "decision": "Confirm as floor plan"}, {"page": 4, "decision": "Confirm as floor plan"}]}))
         reader = FakeReader({page: self.plan for page in range(1, 10)})
@@ -274,10 +274,20 @@ class ServiceTests(unittest.TestCase):
         with patch("backend.page_extraction_service.start_after_pass1"):
             service.start(web, project)
             done = wait(project)
-        self.assertEqual(done["status"], "done")
-        self.assertEqual(sorted(reader.calls), [3, 4])
-        self.assertEqual((done["page_count"], done["read"]), (9, 2))
+        self.assertEqual((done["status"], done["page_count"]), ("done", 9))
+        return sorted(reader.calls), done
+
+    def test_page_reading_reads_only_selected_pages(self):
+        calls, done = self.read_nine_page_set_with_pages_3_and_4_chosen(start_status="started")
+        self.assertEqual(calls, [3, 4])
+        self.assertEqual(done["read"], 2)
         self.assertEqual([row["status"] for row in done["pages"]][2:4], ["read", "read"])
+
+    def test_old_job_page_reading_unchanged(self):
+        # A job from before the Start button (no start_status) reads every page, as it always did.
+        calls, done = self.read_nine_page_set_with_pages_3_and_4_chosen()
+        self.assertEqual(calls, list(range(1, 10)))
+        self.assertEqual(done["read"], 9)
 
     def test_switched_off_missing_cli_and_missing_pdf(self):
         service.set_enabled(None, self.project, {"enabled": False})

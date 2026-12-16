@@ -2821,9 +2821,13 @@ def api_job_check(request):
     """The check screen between upload and reading: the PDF's pages, the default choice, and whether it can start."""
     query = parse_qs(urlparse(request.path).query)
     project = project_by_id(query.get("project_id", [""])[0])
-    security.require_project_role(project, request._identity(), "viewer")
+    role = security.require_project_role(project, request._identity(), "viewer")
     from backend import job_start_service
-    return {"project_id": project["id"], **job_start_service.check(sys.modules[__name__], project)}
+    result = job_start_service.check(sys.modules[__name__], project)
+    if security.ROLE_RANK.get(role, 0) < security.ROLE_RANK["editor"]:
+        # Page previews are editor-only (/api/page-thumbnail), so a viewer gets none rather than broken images.
+        result["pages"] = [{**row, "thumbnail": ""} for row in result["pages"]]
+    return {"project_id": project["id"], **result}
 
 
 def api_job_start(request):
@@ -2841,10 +2845,11 @@ def page_thumbnail(request):
     query = parse_qs(urlparse(request.path).query)
     project_id = query.get("project_id", [""])[0]
     project = project_by_id(project_id)
+    # Access first, so someone without it gets the same answer whether or not the job folder exists.
+    security.require_project_role(project, request._identity(), "editor")
     root = Path(project.get("review_dir", "")).resolve()
     if project_id != Path(project_id).name or root != WEB_REVIEW.resolve() / project_id or not root.is_dir():
         raise ValueError("Page preview is unavailable.")
-    security.require_project_role(project, request._identity(), "editor")
     from backend import job_start_service
     path = job_start_service.thumbnail_path(project, int(query.get("page", [""])[0]))
     if path is None:

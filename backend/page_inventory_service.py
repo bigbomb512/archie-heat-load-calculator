@@ -1,7 +1,7 @@
 """Pass 1 of the PDF review on the server: read the job's chosen pages with the AI, a few pages per call.
 
-The chosen pages are the ones picked on the check screen, else the saved page choice; a job with no choice
-saved yet has every page read.
+The chosen pages are the ones picked on the check screen, else the saved page choice of a job that went through
+Start; a job from before the Start button, or with no choice saved yet, has every page read.
 
 The AI is the provider chosen in backend.ai_provider (OpenRouter with the team's key by default).
 Each page is rendered to an image, sent on its own, and the checked reply is saved. Replies are
@@ -276,8 +276,9 @@ def run_job(web, project_id: str, step, fields: dict, project: dict | None = Non
     step("render")
     images = render_pages(pdf, root / WORK_DIR / "pages")
     page_count = len(images)
-    # Only the pages the user chose on the check screen (or saved in the page choice) are sent to the AI.
-    chosen = fields.get("pages") or (web.selected_pages(project) if web is not None else None)
+    # Only the pages the user chose on the check screen (or saved in the page choice) are sent to the AI. A job from
+    # before the Start button (no start_status) reads every page, as it always did.
+    chosen = fields.get("pages") or (web.selected_pages(project) if web is not None and "start_status" in project else None)
     if chosen:
         chosen = set(chosen)
         images = {page: image for page, image in images.items() if page in chosen}

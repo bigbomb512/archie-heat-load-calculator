@@ -183,6 +183,66 @@ class JobStartTests(unittest.TestCase):
         result = job_start_service.check(self.web, self.project())
         self.assertEqual(result["state"], "started")
 
+    def test_start_allows_scan_with_no_classified_floor_plan(self):
+        # A scanned set: the local read can't tell what any page is, so no page is a floor plan.
+        scan = [{"page": page, "type": "other", "title": "", "relevant": False, "selected_by_default": False}
+                for page in range(1, 4)]
+        self.web.analysis_response = lambda project: {"sheets": scan}
+        result = job_start_service.start(self.web, self.project(), {"pages": [2, 3]})
+        self.assertEqual(result["state"], "started")
+        (args, _kwargs), = self.prepared
+        self.assertEqual([row["page"] for row in args[2]["pages"]], [2, 3])
+        with self.assertRaises(ValueError):          # an empty choice is still refused
+            self.projects["p1"]["start_status"] = "awaiting_start"
+            job_start_service.start(self.web, self.project(), {"pages": []})
+
+    def test_start_after_a_failed_read_says_read_it_again(self):
+        self.projects["p1"].update(analysed=False, packet="")
+        self.run_status.side_effect = lambda web, project: {"state": "failed", "error": "Reading the PDF stopped."}
+        with self.assertRaises(ValueError) as raised:
+            job_start_service.start(self.web, self.project(), {"pages": [3]})
+        self.assertEqual(str(raised.exception), "Reading the PDF stopped. Read the PDF again.")
+        self.assert_nothing_started()
+
+    def test_check_when_the_local_read_never_started(self):
+        # The server restarted after upload, before the local read began: nothing is running and nothing was read.
+        self.projects["p1"].update(analysed=False, packet="")
+        self.run_status.side_effect = lambda web, project: {"state": "not_started", "error": ""}
+        result = job_start_service.check(self.web, self.project())
+        self.assertEqual((result["state"], result["error"]), ("failed", "Reading the PDF didn't start. Read the PDF again."))
+
+
+class JobCheckRouteTests(unittest.TestCase):
+    """/api/job-check is open to viewers; page previews are editor-only, so a viewer gets none."""
+
+    def call(self, role):
+        from backend import web_app
+        project = {"id": "p1", "review_dir": "/nowhere"}
+        payload = {"state": "ready", "error": "", "page_count": 1, "address_found": "",
+                   "pages": [{"page": 1, "title": "", "label": "Floor plan", "purpose": "rooms and windows", "read": True,
+                              "thumbnail": "/api/page-thumbnail?project_id=p1&page=1"}]}
+        request = SimpleNamespace(path="/api/job-check?project_id=p1", _identity=lambda: None)
+        with patch.object(web_app, "project_by_id", return_value=project), \
+                patch.object(web_app.security, "require_project_role", return_value=role), \
+                patch.object(job_start_service, "check", return_value=payload):
+            return web_app.api_job_check(request)
+
+    def test_viewer_gets_no_thumbnails(self):
+        self.assertEqual([row["thumbnail"] for row in self.call("viewer")["pages"]], [""])
+
+    def test_thumbnail_access_is_checked_before_the_job_folder(self):
+        # Someone without access gets "denied" whether or not the job folder exists.
+        from backend import web_app
+        request = SimpleNamespace(path="/api/page-thumbnail?project_id=p1&page=1", _identity=lambda: None)
+        with patch.object(web_app, "project_by_id", return_value={"id": "p1", "review_dir": "/no/such/folder"}), \
+                patch.object(web_app.security, "require_project_role", side_effect=web_app.security.SecurityError("denied")):
+            with self.assertRaises(web_app.security.SecurityError):
+                web_app.page_thumbnail(request)
+
+    def test_editor_gets_thumbnails(self):
+        self.assertEqual([row["thumbnail"] for row in self.call("editor")["pages"]],
+                         ["/api/page-thumbnail?project_id=p1&page=1"])
+
 
 class PageThumbnailRouteTests(unittest.TestCase):
     def test_serves_the_packets_thumbnail_for_that_page_only(self):
