@@ -2883,7 +2883,7 @@ def api_job_summary(request):
     query = parse_qs(urlparse(request.path).query)
     project = project_by_id(query.get("project_id", [""])[0])
     security.require_project_role(project, request._identity(), "viewer")
-    ensure_review_dir(project)
+    # No review_dir yet means the PDF is still being read: the summary answers that itself, it is not an error.
     from backend import job_summary_service
     return {"project_id": project["id"], **job_summary_service.get(sys.modules[__name__], project)}
 

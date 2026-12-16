@@ -33,6 +33,25 @@ class SummaryTests(unittest.TestCase):
              patch.object(service.contractor_report, "ducted", return_value={"suggested": "1 × 10 kW"}):
             return service.get(None, {"id": "job", **({"review_dir": review_dir} if review_dir else {})})
 
+    def test_summary_during_first_read_is_not_an_error(self):
+        """A job whose PDF is still being read has no packet: that is a normal state, not an error."""
+        project = {"id": "job", "name": "House.pdf"}
+        summary = service.get(None, project)
+        self.assertIs(summary["reading"], True)
+        self.assertEqual(summary["sources_failed"], [])
+        self.assertEqual(summary["answer"]["state"], "none")
+        self.assertEqual(summary["answer"]["note"], "Archie is still reading the drawings.")
+        self.assertEqual(summary["todos"], [])
+        self.assertIsNot(self.summary(review_dir="/tmp/review").get("reading"), True)
+        # The route that serves it must not refuse the job either (it raised "Analyse the PDF before saving...").
+        from backend import web_app
+        request = type("Request", (), {"path": "/api/job-summary?project_id=job", "_identity": lambda self: None})()
+        with patch.object(web_app, "project_by_id", return_value=project), \
+             patch.object(web_app.security, "require_project_role", return_value="viewer"):
+            body = web_app.api_job_summary(request)
+        self.assertIs(body["reading"], True)
+        self.assertEqual(body["project_id"], "job")
+
     def test_summary_carries_the_calculations_view_updating_flag(self):
         with patch.object(service.calculation_service, "view_updating", return_value=True) as asked:
             self.assertIs(self.summary([room("bed", "Bedroom 1")])["view_updating"], True)

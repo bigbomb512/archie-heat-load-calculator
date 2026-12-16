@@ -639,6 +639,10 @@ def get(web, project):
     unchecked = counts["check"]
     uncounted = max(0, cooled - answer["rooms_counted"])
     dwelling, windows = _window_state(project["review_dir"]) if project.get("review_dir") else (False, None)
+    reading = not project.get("review_dir")
+    if reading:
+        # A new upload whose PDF isn't read yet has no packet: a normal state, not an error.
+        answer["note"] = "Archie is still reading the drawings."
     answer["ready_for_sizing"], answer["not_ready_reason"] = _readiness(answer["state"], windows, uncounted, dwelling)
     if stamps and not failed and answer["state"] not in {"none", "working"}:
         save_verdict(project, stamps, uncounted)
@@ -665,5 +669,6 @@ def get(web, project):
             "result_label": result_label,
             "completeness": {"level": level, "text": text}, "todos": todos, "counts": counts, "coverage": coverage,
             "uses": plan.get("room_use_options") or {}, "sources_failed": failed,
+            "reading": reading,
             # The calculation's own view is still being written: the numbers above may be the old ones.
             "view_updating": bool(project.get("review_dir")) and calculation_service.view_updating(project)}
