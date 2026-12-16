@@ -159,6 +159,7 @@ class ServiceTests(unittest.TestCase):
         service.PROVIDER_FACTORY = lambda: reader
         class Web:
             def project_by_id(self, _project_id): return service_test.project
+            def selected_pages(self, _project): return None
         service_test = self
         with patch("backend.page_extraction_service.start_after_pass1") as continue_review:
             service.start(Web(), self.project)
@@ -254,6 +255,29 @@ class ServiceTests(unittest.TestCase):
         gate.set()
         self.assertEqual(wait(self.project)["status"], "done")
         self.assertEqual(sorted(reader.calls), [1, 2, 3])
+
+    def test_page_reading_reads_only_selected_pages(self):
+        root = Path(self.temp.name)
+        pdf = root / "nine.pdf"
+        pages = "".join(f"{3 + i} 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 {200 + 40 * i} 100]>>endobj\n" for i in range(9))
+        kids = " ".join(f"{3 + i} 0 R" for i in range(9))
+        pdf.write_text(f"%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n"
+                       f"2 0 obj<</Type/Pages/Kids[{kids}]/Count 9>>endobj\n{pages}trailer<</Root 1 0 R>>\n%%EOF\n")
+        project = {**self.project, "pdf": str(pdf)}
+        (Path(project["review_dir"]) / "reviewed_decisions.json").write_text(json.dumps(
+            {"pages": [{"page": 3, "decision": "Confirm as floor plan"}, {"page": 4, "decision": "Confirm as floor plan"}]}))
+        reader = FakeReader({page: self.plan for page in range(1, 10)})
+        service.PROVIDER_FACTORY = lambda: reader
+        from backend import web_app
+        web = type("Web", (), {"project_by_id": lambda self, _id: project,
+                               "selected_pages": lambda self, row: web_app.selected_pages(row)})()
+        with patch("backend.page_extraction_service.start_after_pass1"):
+            service.start(web, project)
+            done = wait(project)
+        self.assertEqual(done["status"], "done")
+        self.assertEqual(sorted(reader.calls), [3, 4])
+        self.assertEqual((done["page_count"], done["read"]), (9, 2))
+        self.assertEqual([row["status"] for row in done["pages"]][2:4], ["read", "read"])
 
     def test_switched_off_missing_cli_and_missing_pdf(self):
         service.set_enabled(None, self.project, {"enabled": False})

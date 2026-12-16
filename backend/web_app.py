@@ -441,6 +441,20 @@ class Handler(SimpleHTTPRequestHandler):
                 return self._send_security_error(error, 403)
             except Exception as error:
                 return self.send_json(product_error(error), 400)
+        if urlparse(self.path).path == "/api/job-check":
+            try:
+                return self.send_json(api_job_check(self))
+            except security.SecurityError as error:
+                return self._send_security_error(error, 403)
+            except Exception as error:
+                return self.send_json(product_error(error), 400)
+        if urlparse(self.path).path == "/api/page-thumbnail":
+            try:
+                return self.send_file(page_thumbnail(self), "image/png")
+            except security.SecurityError as error:
+                return self._send_security_error(error, 403)
+            except Exception:
+                return self.send_json({"error": "Page preview is unavailable.", "code": "page_thumbnail_unavailable"}, 404)
         if urlparse(self.path).path == "/api/job-plan":
             try:
                 with ai_preliminary_service.status_poll():
@@ -542,6 +556,13 @@ class Handler(SimpleHTTPRequestHandler):
         if urlparse(self.path).path == "/api/new-job":
             try:
                 return self.send_json(api_start_new_job(self))
+            except security.SecurityError as error:
+                return self._send_security_error(error, 403)
+            except Exception as error:
+                return self.send_json(product_error(error), 400)
+        if urlparse(self.path).path == "/api/job-start":
+            try:
+                return self.send_json(api_job_start(self))
             except security.SecurityError as error:
                 return self._send_security_error(error, 403)
             except Exception as error:
@@ -2794,6 +2815,41 @@ def api_start_new_job(request):
     security.require_project_role(project, request._identity(), "editor")
     from backend import new_job_service
     return new_job_service.start(sys.modules[__name__], project, data)
+
+
+def api_job_check(request):
+    """The check screen between upload and reading: the PDF's pages, the default choice, and whether it can start."""
+    query = parse_qs(urlparse(request.path).query)
+    project = project_by_id(query.get("project_id", [""])[0])
+    security.require_project_role(project, request._identity(), "viewer")
+    from backend import job_start_service
+    return {"project_id": project["id"], **job_start_service.check(sys.modules[__name__], project)}
+
+
+def api_job_start(request):
+    """The Start button: read the chosen pages (and confirm a typed site address); starts the AI once."""
+    data = read_json_body(request)
+    project = project_by_id(data.get("project_id") or data.get("id", ""))
+    security.require_project_role(project, request._identity(), "editor")
+    from backend import job_start_service
+    return {"project_id": project["id"], **job_start_service.start(sys.modules[__name__], project, data)}
+
+
+def page_thumbnail(request):
+    """One page's preview image. The file is the one the job's packet.json names for that page, never a path from the
+    request; editor-only, like the other raw drawing files served by /api/artifact."""
+    query = parse_qs(urlparse(request.path).query)
+    project_id = query.get("project_id", [""])[0]
+    project = project_by_id(project_id)
+    root = Path(project.get("review_dir", "")).resolve()
+    if project_id != Path(project_id).name or root != WEB_REVIEW.resolve() / project_id or not root.is_dir():
+        raise ValueError("Page preview is unavailable.")
+    security.require_project_role(project, request._identity(), "editor")
+    from backend import job_start_service
+    path = job_start_service.thumbnail_path(project, int(query.get("page", [""])[0]))
+    if path is None:
+        raise ValueError("Page preview is unavailable.")
+    return path
 
 
 def api_job_plan(request):

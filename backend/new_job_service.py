@@ -29,15 +29,19 @@ def _with_folder(web, project):
     return {**project, "review_dir": str(folder)}
 
 
+def page_decision(sheet):
+    """One page's decision row, as the workspace sends it, from the analysis's sheet for that page."""
+    return {"page": sheet["page"], "detected_type": sheet.get("type", ""),
+            "decision": ("Confirm as floor plan" if sheet.get("plan_role") == "main_floor_plan"
+                         else "Confirm as RCP" if sheet.get("type") == "reflected_ceiling_plan"
+                         else "Confirm as detected" if sheet.get("relevant") else "Keep as reference"),
+            "scale_confirmed": False, "note": ""}
+
+
 def default_pages(web, project):
     """Page decisions for the pages the analysis selects by default, as the workspace sends them."""
     sheets = web.analysis_response(project).get("sheets", [])
-    picked = [sheet for sheet in sheets if sheet.get("selected_by_default") or sheet.get("relevant")]
-    return [{"page": sheet["page"], "detected_type": sheet.get("type", ""),
-             "decision": ("Confirm as floor plan" if sheet.get("plan_role") == "main_floor_plan"
-                          else "Confirm as RCP" if sheet.get("type") == "reflected_ceiling_plan"
-                          else "Confirm as detected" if sheet.get("relevant") else "Keep as reference"),
-             "scale_confirmed": False, "note": ""} for sheet in picked]
+    return [page_decision(sheet) for sheet in sheets if sheet.get("selected_by_default") or sheet.get("relevant")]
 
 
 def status(web, project):
