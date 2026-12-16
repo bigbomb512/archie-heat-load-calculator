@@ -156,8 +156,41 @@ def _current_task(run_root, task, target):
     return _read(path / "record.json", None)
 
 
+def _went_through_start(root):
+    """True when the saved job for this folder has start_status (uploaded with the check screen, as
+    web_app.awaiting_start reads it); an older job, or a folder no saved job names, is False."""
+    from backend import web_app
+    try:
+        projects = web_app.load_projects()
+        target = Path(root).resolve()
+        return any("start_status" in record for record in projects.values()
+                   if isinstance(record, dict) and record.get("review_dir") and Path(record["review_dir"]).resolve() == target)
+    except (OSError, ValueError, TypeError):
+        return False
+
+
+def _ai_input(root):
+    """The job's ai_input.json as every task builder reads it. For a job that went through Start, the pages skipped on
+    the check screen (saved as "Discard") are left out of its page lists here, once, so no builder asks the AI about
+    them. An older job's ai_input is read as it always was."""
+    ai_input = _read(Path(root) / "ai_input.json", {})
+    rows = (ai_input.get("drawing_set") or {}).get("pages") if isinstance(ai_input.get("drawing_set"), dict) else None
+    if not isinstance(rows, list):
+        return ai_input
+    discarded = {row.get("page") for row in rows if isinstance(row, dict) and row.get("confirmed_decision") == "Discard"}
+    if not discarded or not _went_through_start(root):
+        return ai_input
+    ai_input = {**ai_input, "drawing_set": {**ai_input["drawing_set"],
+                                            "pages": [row for row in rows if not (isinstance(row, dict) and row.get("page") in discarded)]}}
+    files = ai_input.get("source_files")
+    if isinstance(files, dict) and isinstance(files.get("page_images"), list):
+        ai_input["source_files"] = {**files, "page_images": [row for row in files["page_images"]
+                                                             if not (isinstance(row, dict) and row.get("page") in discarded)]}
+    return ai_input
+
+
 def _load_inputs(root):
-    ai_input = _read(root / "ai_input.json", {})
+    ai_input = _ai_input(root)
     spatial = _read(root / "spatial_ocr.json", {})
     building = _read(root / "building_evidence.json", {})
     return ai_input, spatial, building
@@ -198,7 +231,7 @@ def _survey_axis(root):
     """The drawing set's orientation from its boundary bearings (ai/survey_bearings.py), read once per PDF and kept in
     the job; None when the set has no agreeing bearings or the PDF can't be read."""
     from backend import survey_axis_service     # kept there so page preparation can read it ahead of the checks
-    pdf = Path(str((_read(root / "ai_input.json", {}) or {}).get("source_pdf") or ""))
+    pdf = Path(str((_ai_input(root) or {}).get("source_pdf") or ""))
     if not pdf.is_file():
         return None
     return survey_axis_service.axis_for_pdf(root, pdf)
@@ -233,7 +266,7 @@ def _north_pages(root):
     all of those were answered without an arrow, the other floor plans and the site or location plan; only when those
     have none either, every plan page. Casa Nova (2026-10-24) asked all 22 plan-like pages (66 images, a third of the
     drawing calls) because its setout plan has no arrow."""
-    ai_input = _read(root / "ai_input.json", {})
+    ai_input = _ai_input(root)
     plans = autonomous_tasks.plan_pages(ai_input)
     try:
         main = {row["page"] for row in _p0_main_geometry_pages(root)}
@@ -2941,7 +2974,7 @@ def _house_without_shared_walls(root):
     if not house_windows_service.is_dwelling(root):
         return False
     pages = list(_read(Path(root) / "page_inventory.json", {}).get("pages", {}).values())
-    pages += [row for row in _read(Path(root) / "ai_input.json", {}).get("drawing_set", {}).get("pages", []) if isinstance(row, dict)]
+    pages += [row for row in _ai_input(root).get("drawing_set", {}).get("pages", []) if isinstance(row, dict)]
     text = json.dumps([{key: page.get(key) for key in ("title", "information", "structured_content")} for page in pages], ensure_ascii=False)
     return not _SHARED_WALL.search(text)
 
@@ -3220,19 +3253,6 @@ CERTIFICATE_TITLE = re.compile(r"\b(?:nathers|basix)\b", re.I)
 CERTIFICATE_DPI = 250      # a certificate sheet tiles several certificate pages; its table text needs ~250 dpi to read
 
 
-def _went_through_start(root):
-    """True when the saved job for this folder has start_status (uploaded with the check screen, as
-    web_app.awaiting_start reads it); an older job, or a folder no saved job names, is False."""
-    from backend import web_app
-    try:
-        projects = web_app.load_projects()
-        target = Path(root).resolve()
-        return any("start_status" in record for record in projects.values()
-                   if isinstance(record, dict) and record.get("review_dir") and Path(record["review_dir"]).resolve() == target)
-    except (OSError, ValueError, TypeError):
-        return False
-
-
 def _p8_packets(root):
     """A house's window glass from its NatHERS or BASIX certificate (P8), one question per certificate sheet the page
     titles name. The sheets are usually pictures pasted onto the drawings, so the AI reads the window types (U-value,
@@ -3242,19 +3262,13 @@ def _p8_packets(root):
         return []
     ai_input, _spatial, _building = _load_inputs(root)
     pdf = Path(str(ai_input.get("source_pdf", "")))
-    # A page skipped on the check screen (saved as Discard) is never read, whatever its title says. Only for a job that
-    # went through Start: an older job keeps its certificate questions exactly as before.
-    discarded = {int(row["page"]) for row in (ai_input.get("drawing_set") or {}).get("pages", [])
-                 if isinstance(row, dict) and str(row.get("page", "")).isdigit() and row.get("confirmed_decision") == "Discard"
-                 } if _went_through_start(root) else set()
     # The page reading's titles first (the drawing set's own often hold only a title-block artefact, set 16).
     titles = {int(page): str(row.get("title") or "") for page, row in (_read(root / "page_inventory.json", {}).get("pages") or {}).items()
               if isinstance(row, dict) and str(page).isdigit()}
     for row in (ai_input.get("drawing_set") or {}).get("pages", []):
         if isinstance(row, dict) and str(row.get("page", "")).isdigit() and CERTIFICATE_TITLE.search(str(row.get("title") or "")):
             titles.setdefault(int(row["page"]), str(row["title"]))
-    pages = [{"page": page, "title": title} for page, title in sorted(titles.items())
-             if CERTIFICATE_TITLE.search(title) and page not in discarded]
+    pages = [{"page": page, "title": title} for page, title in sorted(titles.items()) if CERTIFICATE_TITLE.search(title)]
     result = []
     for row in pages:
         page = int(row["page"])
@@ -3470,7 +3484,7 @@ CONTEXT_TITLE = re.compile(r"\b(?:site|location|locality|context|streetscape|str
 def _context_pages(root, plan_page):
     """Up to two sheets that can show what stands around the building: site/location/context plans first, then
     streetscape or context elevations (pass 1 page reading and the sheet titles)."""
-    ai_input = _read(root / "ai_input.json", {})
+    ai_input = _ai_input(root)
     inventory = _read(root / "page_inventory.json", {}).get("pages") or {}
     plans, elevations = [], []
     for row in (ai_input.get("drawing_set", {}) or {}).get("pages", []):
@@ -4919,7 +4933,7 @@ def _add_main_plan_linework(root):
         if not prepared or not screenshots.exists() or vector_geometry.screenshot_for_page(screenshots, page):
             continue
         from ai import chatgpt_packet
-        ai_input = ai_input if ai_input is not None else _read(root / "ai_input.json", {})
+        ai_input = ai_input if ai_input is not None else _ai_input(root)
         target = screenshots / f"page_{int(page):03d}_floor_plan.png"
         status = chatgpt_packet.render_high_res_page(ai_input, {"page": page}, target, chatgpt_packet.DEFAULT_DPI)
         if not status.get("ok"):
@@ -4930,7 +4944,7 @@ def _add_main_plan_linework(root):
     refs = [{"page": page, "title": str(readings[page].get("title") or ""), "plan_role": "main_floor_plan",
              "evidence_bucket": "page_reading_main_plan"} for page in missing]
     try:
-        added = vector_geometry.extract_pages(_read(root / "ai_input.json", {}), screenshots, refs)
+        added = vector_geometry.extract_pages(_ai_input(root), screenshots, refs)
     except Exception as error:      # any PDF library failure: the plan is still traced from its image
         print(f"Couldn't read the linework of main plans {missing}: {error}", flush=True)
         return []
@@ -4955,7 +4969,7 @@ def _add_main_plan_text(root):
         return []
     have = {row.get("page") for row in rows if isinstance(row, dict)}
     missing = sorted({page for pages in page_inventory.main_plan_pages(readings).values() for page in pages} - have)
-    source = str(_read(root / "ai_input.json", {}).get("source_pdf") or "")
+    source = str(_ai_input(root).get("source_pdf") or "")
     if not missing or not source or not Path(source).is_file():
         return []
     try:

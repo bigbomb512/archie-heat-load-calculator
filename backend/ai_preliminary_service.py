@@ -4053,13 +4053,14 @@ def _auto_start_provider(web, project):
     return "provider_running"
 
 
-def after_pdf_analysis(web, project):
+def after_pdf_analysis(web, project, start_provider=True):
     """Queue local room detection before any downstream resolver runs.
 
     Room inference is local and does not require AI-provider consent.  The
     persisted job invokes the shared model-input resolver after its normalized
     room-use and geometry artifacts are written.  Provider-backed work remains
-    a separate, explicitly opted-in path.
+    a separate, explicitly opted-in path. start_provider=False (a new upload held for the Start button,
+    analyse_project(start_ai=False)) runs the local room detection only: no provider run starts.
     """
     if not project.get("review_dir"):
         return "not_available"
@@ -4070,6 +4071,8 @@ def after_pdf_analysis(web, project):
         # The UI exposes a retry/remediation path; analysis itself remains
         # successful even when local room extraction cannot start.
         pass
+    if not start_provider:
+        return "awaiting_start"
     return _auto_start_provider(web, project)
 
 

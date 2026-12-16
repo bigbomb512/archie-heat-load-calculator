@@ -12,6 +12,9 @@ from unittest.mock import patch
 
 from backend import job_service, job_start_service, new_job_service
 
+# The real run status, for tests that need what check() makes of a preparation record on disk.
+REAL_STATUS = new_job_service.status
+
 
 # The sample house: cover (discarded), site plan, two floor plans, roof plan, two elevations, a section, the schedule.
 SHEETS = [
@@ -230,6 +233,25 @@ class JobStartTests(unittest.TestCase):
         # Start works again afterwards.
         self.assertEqual(job_start_service.start(self.web, self.project(), {"pages": [3, 4]})["state"], "started")
 
+    def test_start_failing_at_worker_spawn_can_be_pressed_again(self):
+        # Preparation wrote its run record, then starting the worker failed: after the rollback the check screen is
+        # ready again (not "failed"), and a second Start starts one run.
+        from backend import page_preparation_service
+        self.run_status.side_effect = REAL_STATUS
+        record = page_preparation_service._JOB.path(self.project())
+
+        def spawn_fails(web, project, data):
+            record.write_text(json.dumps({"job_id": "run-1", "status": "queued", "pid": 999999999}))
+            raise OSError("Couldn't start the worker process.")
+        with patch.object(job_start_service.page_preparation_service, "start", side_effect=spawn_fails):
+            with self.assertRaises(OSError):
+                job_start_service.start(self.web, self.project(), {"pages": [3, 4]})
+        self.assertEqual(self.projects["p1"]["start_status"], "awaiting_start")
+        self.assertFalse(record.exists())
+        self.assertEqual(job_start_service.check(self.web, self.project())["state"], "ready")
+        self.assertEqual(job_start_service.start(self.web, self.project(), {"pages": [3, 4]})["state"], "started")
+        self.assertEqual((len(self.prepared), len(self.page_reading), len(self.skills)), (1, 1, 1))
+
     def test_a_failed_address_save_puts_the_job_back_on_hold(self):
         with patch.object(job_start_service.job_service, "save_job_setup", side_effect=OSError("read-only")):
             with self.assertRaises(OSError):
@@ -300,14 +322,46 @@ class SkippedPagesTests(unittest.TestCase):
         (root / "page_inventory.json").write_text(json.dumps({"pages": {"2": {"title": "BASIX CERTIFICATE"}}}))
         (root / "room_use_resolution.json").write_text(json.dumps({"dwelling_context": {"is_dwelling": True}}))
 
-    def test_a_skipped_page_the_page_reading_also_named_gets_no_task(self):
-        # An older page reading may still name the sheet: a discarded page is left out all the same.
+    def scan(self, root, decision):
+        """A two-page scan (no text on either page) whose page 2 has the given decision."""
+        from PIL import Image
+        pdf = root / "scan.pdf"
+        Image.new("RGB", (842, 595), "white").save(pdf, save_all=True, append_images=[Image.new("RGB", (842, 595), "white")])
+        (root / "ai_input.json").write_text(json.dumps({"source_pdf": str(pdf), "drawing_set": {"pages": [
+            {"page": 1, "title": "", "type": "other", "confirmed_decision": "Confirm as detected", "structured_content": {"word_count": 0}},
+            {"page": 2, "title": "", "type": "other", "confirmed_decision": decision, "structured_content": {"word_count": 0}}]}}))
+
+    def test_a_skipped_scan_page_gets_no_title_transcription(self):
         from backend import autonomous_tasks_service
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
-            self.discarded_certificate(root)
+            self.scan(root, "Discard")
             with self.jobs(root, "started"):
-                self.assertEqual(autonomous_tasks_service._p8_packets(root), [])
+                pages = {packet["page"] for _task, _target, packet, *_ in autonomous_tasks_service._s3_packets(root)}
+            self.assertEqual(pages, {1})
+            with self.jobs(root, None):                   # an old job: both pages, as before
+                pages = {packet["page"] for _task, _target, packet, *_ in autonomous_tasks_service._s3_packets(root)}
+            self.assertEqual(pages, {1, 2})
+
+    def north(self, root, start_status):
+        from backend import autonomous_tasks_service
+        (root / "ai_input.json").write_text(json.dumps({"source_pdf": "", "drawing_set": {"pages": [
+            {"page": 1, "title": "Ground Floor Plan", "type": "floor_plan", "plan_role": "main_floor_plan",
+             "confirmed_decision": "Confirm as floor plan"},
+            {"page": 2, "title": "Site Plan", "type": "site_plan", "confirmed_decision": "Discard"}]}}))
+        # The traced plan's north question was answered with no arrow, so the next stage (site plans) is asked.
+        with self.jobs(root, start_status), \
+                patch.object(autonomous_tasks_service, "_p0_main_geometry_pages", return_value=[{"page": 1}]), \
+                patch.object(autonomous_tasks_service, "_current_task",
+                             side_effect=lambda root, task, target: {"status": "applied", "applied_value": {"found": False}}
+                             if target == "page-1" else None):
+            return [row["page"] for row in autonomous_tasks_service._north_pages(root)]
+
+    def test_a_skipped_site_plan_is_not_asked_for_north(self):
+        with tempfile.TemporaryDirectory() as folder:
+            self.assertNotIn(2, self.north(Path(folder), "started"))
+        with tempfile.TemporaryDirectory() as folder:      # an old job asks it, as before
+            self.assertIn(2, self.north(Path(folder), None))
 
     def test_an_old_job_with_a_discarded_certificate_page_still_gets_its_task(self):
         # A job from before the check screen (no start_status) whose certificate page was discarded in the legacy
@@ -328,6 +382,60 @@ class SkippedPagesTests(unittest.TestCase):
                 {"page": 1, "decision": "Confirm as floor plan"}, {"page": 2, "decision": "Discard"}]}))
             self.assertEqual(web_app.selected_pages({"review_dir": folder, "start_status": "started"}), [1])
             self.assertEqual(web_app.selected_pages({"review_dir": folder}), [1, 2])     # an old job, as before
+
+
+class HeldProviderTests(unittest.TestCase):
+    """A held upload whose job already has saved provider consent and automatic analysis starts no provider run from the
+    free local read (analyse_project(start_ai=False)); local room inference still runs. start_ai=True is unchanged."""
+
+    def after_analysis(self, *args):
+        from backend import ai_preliminary_service, room_inference_service, vision_extraction_service
+        with tempfile.TemporaryDirectory() as folder:
+            project = {"id": "p1", "review_dir": folder, "start_status": "awaiting_start"}
+            # Saved via POST /api/ai-preliminary-model save_settings; the provider itself is a fake.
+            with patch.object(ai_preliminary_service, "_settings",
+                              return_value={"saved_project_consent": True, "automatic_analysis_enabled": True}), \
+                    patch.object(ai_preliminary_service.ai_preliminary, "provider_eligibility", return_value="eligible"), \
+                    patch.object(room_inference_service, "post") as rooms, \
+                    patch.object(vision_extraction_service, "get", return_value={"available_groups": [{"group_id": "g1"}]}), \
+                    patch.object(vision_extraction_service, "post", return_value={}) as provider:
+                ai_preliminary_service.after_pdf_analysis(None, project, *args)
+        return rooms.call_count, provider.call_count
+
+    def test_held_job_starts_no_provider(self):
+        self.assertEqual(self.after_analysis(False), (1, 0))
+
+    def test_started_path_is_unchanged(self):
+        self.assertEqual(self.after_analysis(), (1, 1))
+        self.assertEqual(self.after_analysis(True), (1, 1))
+
+    def test_analyse_project_passes_its_flag_on(self):
+        from backend import web_app
+        seen = []
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            review_dir = root / "p1"
+            review_dir.mkdir()
+            (review_dir / "packet.json").write_text("{}")
+
+            def spatial(_packet, output):
+                Path(output).write_text(json.dumps({"pages": []}))
+                return Path(output)
+            with patch.object(web_app, "WEB_REVIEW", root), \
+                    patch.object(web_app, "create_review_packet", return_value={
+                        "packet": str(review_dir / "packet.json"), "review_dir": str(review_dir),
+                        "html": str(review_dir / "review.html"), "kept_count": 1, "primary_count": 1}), \
+                    patch.object(web_app, "create_spatial_ocr", side_effect=spatial), \
+                    patch.object(web_app, "build_ai_packet", return_value={"pages": []}), \
+                    patch.object(web_app, "_rebuild_evidence_chain", return_value={}), \
+                    patch.object(web_app.ai_preliminary_service, "after_pdf_analysis",
+                                 side_effect=lambda *args: seen.append(args[2:])), \
+                    patch.object(web_app.page_inventory_service, "start_after_analysis"), \
+                    patch("backend.skill_workflow_service.start_after_analysis"), \
+                    patch.object(web_app, "update_project"):
+                for start_ai in (False, True):
+                    web_app.analyse_project({"id": "p1", "pdf": str(root / "x.pdf"), "name": "x.pdf"}, start_ai=start_ai)
+        self.assertEqual(seen, [(False,), (True,)])
 
 
 class StaleCopyTests(unittest.TestCase):

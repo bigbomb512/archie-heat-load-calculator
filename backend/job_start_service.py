@@ -156,6 +156,9 @@ def start(web, project, data):
         # readers, so a skipped page is discarded, as the review page's Discard does.
         rows = [new_job_service.page_decision(sheet) if sheet["page"] in chosen else _discarded(sheet)
                 for sheet in _sheets(web, project)]
+        # A held job has never prepared its pages, so any preparation record found after a failure is this Start's.
+        preparation_record = page_preparation_service._JOB.path(project)
+        had_record = preparation_record.exists()
         # Saved first, so any later request sees the job as started.
         web.update_project({"id": project["id"], "start_status": "started"})
         try:
@@ -165,7 +168,10 @@ def start(web, project, data):
                 write_json(Path(project["review_dir"]) / SITE_FILE, site)
             page_preparation_service.start(web, project, {"pages": rows, "requested_by": "Start"})
         except BaseException:
-            # Nothing is running: put the job back on the check screen so Start can be pressed again.
+            # Nothing is running: put the job back on the check screen so Start can be pressed again. The preparation
+            # record this Start wrote goes too, or the check screen would read it as a failed read of the PDF.
+            if not had_record:
+                preparation_record.unlink(missing_ok=True)
             web.update_project({"id": project["id"], "start_status": "awaiting_start"}, undo_start=True)
             raise
         page_inventory_service.start_after_analysis(web, project, pages=sorted(chosen))

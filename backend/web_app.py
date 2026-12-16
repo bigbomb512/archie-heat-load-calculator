@@ -958,7 +958,8 @@ def analyse_project(project, review_dir=None, *, app=None, persist_project=True,
     # preliminary provider state when the project has explicitly opted in.
     app = app or sys.modules[__name__]
     checkpoint()
-    ai_preliminary_service.after_pdf_analysis(app, project)
+    # Positional, so the stand-ins tests put in its place keep working; False holds the provider until Start.
+    ai_preliminary_service.after_pdf_analysis(app, project, start_ai)
     if persist_project:
         app.update_project(project)
     # The skills review is the normal AI-assisted PDF review path. It is
