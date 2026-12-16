@@ -1,0 +1,451 @@
+{
+ "newJob": {
+  "awaiting_start": false,
+  "state": "done",
+  "step_state": "done",
+  "analysed": true,
+  "drawings_ready": true,
+  "pages": 9,
+  "step_label": "",
+  "error": "",
+  "recovery": {
+   "action": null,
+   "label": "",
+   "reason": ""
+  },
+  "recovery_run_id": "ef7c687a0e614d53a299f2596d7d0894",
+  "job": {
+   "status": "done",
+   "step": "pages",
+   "step_label": "Choosing the drawing pages",
+   "started_at": "2026-12-14T23:18:40+11:00",
+   "finished_at": "2026-12-14T23:18:48+11:00",
+   "seconds": 6.9,
+   "step_state": "done",
+   "job_id": "ef7c687a0e614d53a299f2596d7d0894"
+  }
+ },
+ "reading": {
+  "status": "done",
+  "step": "read",
+  "step_label": "Reading 9 pages",
+  "started_at": "2026-12-14T23:18:46+11:00",
+  "finished_at": "2026-12-14T23:19:31+11:00",
+  "seconds": 44.6,
+  "pages_done": 9,
+  "page_count": 9,
+  "pages_read": 9,
+  "calls": 2,
+  "partial": false,
+  "failed_pages": [],
+  "step_state": "done",
+  "recovery": {
+   "action": null,
+   "label": "",
+   "reason": ""
+  },
+  "problem": "",
+  "enabled": true,
+  "read": 9,
+  "failed": 0,
+  "main_plans": {
+   "ground": [
+    3
+   ],
+   "first": [
+    4
+   ]
+  },
+  "pages": [
+   {
+    "page": 1,
+    "status": "read",
+    "page_type": "cover_or_drawing_list"
+   },
+   {
+    "page": 2,
+    "status": "read",
+    "page_type": "site_or_location_plan"
+   },
+   {
+    "page": 3,
+    "status": "read",
+    "page_type": "floor_plan"
+   },
+   {
+    "page": 4,
+    "status": "read",
+    "page_type": "floor_plan"
+   },
+   {
+    "page": 5,
+    "status": "read",
+    "page_type": "other"
+   },
+   {
+    "page": 6,
+    "status": "read",
+    "page_type": "elevation"
+   },
+   {
+    "page": 7,
+    "status": "read",
+    "page_type": "elevation"
+   },
+   {
+    "page": 8,
+    "status": "read",
+    "page_type": "section"
+   },
+   {
+    "page": 9,
+    "status": "read",
+    "page_type": "schedule"
+   }
+  ]
+ },
+ "equipment": {
+  "status": "none",
+  "step_state": "waiting",
+  "recovery": {
+   "action": "resume",
+   "label": "Check and resume",
+   "reason": ""
+  },
+  "problem": "",
+  "kind": "equipment_appliances",
+  "label": "Equipment",
+  "pages": [],
+  "findings": [],
+  "open": 0
+ },
+ "rooms": {
+  "status": "running",
+  "step": "skills",
+  "step_label": "Starting the skills",
+  "started_at": "2026-12-14T23:19:31+11:00",
+  "finished_at": null,
+  "seconds": 88.6,
+  "answered": 35,
+  "rounds": 7,
+  "step_state": "active",
+  "recovery": {
+   "action": null,
+   "label": "",
+   "reason": ""
+  },
+  "current_task_label": "Reading the room labels",
+  "current_target": "page-4",
+  "task_number": 1,
+  "tasks_in_round": 1,
+  "unresolved": [],
+  "not_needed_tasks": [
+   {
+    "task": "P0_wall_styles",
+    "target": "page-5",
+    "status": "not_needed",
+    "fallback": false,
+    "label": "Telling the wall styles apart",
+    "reason": "Page 5 is no longer one of the plans the rooms are traced on."
+   },
+   {
+    "task": "P2_north",
+    "target": "page-1",
+    "status": "not_needed",
+    "fallback": false,
+    "label": "Finding north",
+    "reason": "This page has no plan image to check for a north arrow; the other plan pages are checked."
+   }
+  ],
+  "not_answered_tasks": [],
+  "last_problem": ""
+ },
+ "envelope": {
+  "status": "none",
+  "step_state": "waiting",
+  "recovery": {
+   "action": null,
+   "label": "",
+   "reason": ""
+  },
+  "stale_reasons": [],
+  "stages": [
+   {
+    "label": "Drawing set and page mapping",
+    "status": "needs_review",
+    "summary": {
+     "subskill_count": 3,
+     "completed_count": 3,
+     "needs_review_count": 3,
+     "failed_count": 0,
+     "blocked_count": 0
+    },
+    "remediation": ""
+   },
+   {
+    "label": "Project location and weather",
+    "status": "needs_review",
+    "summary": {
+     "subskill_count": 2,
+     "completed_count": 2,
+     "needs_review_count": 2,
+     "failed_count": 0,
+     "blocked_count": 0
+    },
+    "remediation": ""
+   },
+   {
+    "label": "Rooms, geometry, and gains",
+    "status": "needs_review",
+    "summary": {
+     "subskill_count": 1,
+     "completed_count": 1,
+     "needs_review_count": 1,
+     "failed_count": 0,
+     "blocked_count": 0
+    },
+    "remediation": ""
+   },
+   {
+    "label": "Opaque envelope",
+    "status": "not_in_scope",
+    "summary": {
+     "subskill_count": 0
+    },
+    "remediation": ""
+   },
+   {
+    "label": "Openings, glazing, and solar",
+    "status": "not_in_scope",
+    "summary": {
+     "subskill_count": 0
+    },
+    "remediation": ""
+   },
+   {
+    "label": "Airflow and process air",
+    "status": "not_in_scope",
+    "summary": {
+     "subskill_count": 0
+    },
+    "remediation": ""
+   },
+   {
+    "label": "AHU and air-side",
+    "status": "not_in_scope",
+    "summary": {
+     "subskill_count": 0
+    },
+    "remediation": ""
+   },
+   {
+    "label": "Plant and hydraulics",
+    "status": "not_in_scope",
+    "summary": {
+     "subskill_count": 0
+    },
+    "remediation": ""
+   },
+   {
+    "label": "Final design policy",
+    "status": "not_in_scope",
+    "summary": {
+     "subskill_count": 0
+    },
+    "remediation": ""
+   },
+   {
+    "label": "Model reconciliation and report",
+    "status": "not_in_scope",
+    "summary": {
+     "subskill_count": 0
+    },
+    "remediation": ""
+   }
+  ],
+  "failed_steps": [],
+  "scope": "phase1_envelope"
+ },
+ "supervisor": {
+  "status": "none",
+  "step": "audit",
+  "step_label": "Checking the empty-room model",
+  "started_at": "2026-12-14T23:23:34+11:00",
+  "finished_at": "2026-12-14T23:23:36+11:00",
+  "seconds": 1.8,
+  "cycle": 0,
+  "max_cycles": 3,
+  "gaps_found": 0,
+  "gaps_fixed": 0,
+  "exceptions": [],
+  "stopped_at_limit": false,
+  "step_state": "waiting",
+  "recovery": {
+   "action": null,
+   "label": "",
+   "reason": ""
+  },
+  "outcome": "draft_ready"
+ },
+ "calculation": {
+  "status": "none",
+  "step": "calculate",
+  "step_label": "Calculating the room load",
+  "started_at": "2026-12-15T21:04:42+11:00",
+  "finished_at": "2026-12-15T21:05:18+11:00",
+  "seconds": 36.0,
+  "step_state": "waiting",
+  "recovery": {
+   "action": null,
+   "label": "",
+   "reason": ""
+  },
+  "readiness": {
+   "ready": false,
+   "reasons": [
+    "waiting"
+   ],
+   "usable_rooms": [],
+   "exceptions": []
+  },
+  "offer_start": false
+ },
+ "plan": {
+  "status": {
+   "address": "1 Example St",
+   "weather_location": "Sydney"
+  },
+  "rooms": [
+   {
+    "name": "Bed 2",
+    "level": "First",
+    "has_outline": false
+   },
+   {
+    "name": "Bed 3",
+    "level": "First",
+    "has_outline": false
+   },
+   {
+    "name": "Bed 4",
+    "level": "First",
+    "has_outline": false
+   },
+   {
+    "name": "Corridor",
+    "level": "First",
+    "has_outline": false
+   },
+   {
+    "name": "Dining",
+    "level": "Ground",
+    "has_outline": true
+   },
+   {
+    "name": "Entry",
+    "level": "Ground",
+    "has_outline": true
+   },
+   {
+    "name": "Family",
+    "level": "Ground",
+    "has_outline": true
+   },
+   {
+    "name": "Hall",
+    "level": "First",
+    "has_outline": false
+   },
+   {
+    "name": "Kitchen",
+    "level": "Ground",
+    "has_outline": true
+   },
+   {
+    "name": "Living",
+    "level": "Ground",
+    "has_outline": true
+   },
+   {
+    "name": "Master Bed",
+    "level": "First",
+    "has_outline": false
+   },
+   {
+    "name": "Pantry",
+    "level": "Ground",
+    "has_outline": true
+   },
+   {
+    "name": "Rumpus",
+    "level": "First",
+    "has_outline": false
+   },
+   {
+    "name": "Stair",
+    "level": "Ground",
+    "has_outline": true
+   },
+   {
+    "name": "Study",
+    "level": "Ground",
+    "has_outline": true
+   },
+   {
+    "name": "Wir",
+    "level": "First",
+    "has_outline": false
+   },
+   {
+    "name": "Porch",
+    "level": "Ground",
+    "has_outline": true
+   },
+   {
+    "name": "Bath",
+    "level": "First",
+    "has_outline": false
+   },
+   {
+    "name": "Wir (1)",
+    "level": "First",
+    "has_outline": false
+   },
+   {
+    "name": "Wir (2)",
+    "level": "First",
+    "has_outline": false
+   },
+   {
+    "name": "Ens",
+    "level": "First",
+    "has_outline": false
+   },
+   {
+    "name": "WC",
+    "level": "First",
+    "has_outline": false
+   },
+   {
+    "name": "Alfresco",
+    "level": "Ground",
+    "has_outline": true
+   },
+   {
+    "name": "Laundry",
+    "level": "Ground",
+    "has_outline": true
+   },
+   {
+    "name": "Powder Room",
+    "level": "Ground",
+    "has_outline": true
+   },
+   {
+    "name": "Garage",
+    "level": "Ground",
+    "has_outline": true
+   }
+  ]
+ }
+}

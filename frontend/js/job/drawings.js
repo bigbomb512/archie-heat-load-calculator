@@ -1,13 +1,9 @@
 import { getJson, sendJson, escapeHtml } from "./api.js";
 import { planSvg, lineLegend } from "./plan.js";
+import { stepOf, working, stopped, stateOf, pageReadingProblem } from "./read-steps.js";
 import { activityMarkup, updateActivity, bindActivity } from "./activity.js";
 
 const query = (projectId) => `?project_id=${encodeURIComponent(projectId)}`;
-// Where each step is comes from the server (job_runner.step_state): waiting, active, stopping, done or failed,
-// whatever word the step's own file uses.
-const stepOf = (data) => String(data?.step_state || "waiting");
-const working = (data) => ["active", "stopping"].includes(stepOf(data));
-const stopped = (data) => stepOf(data) === "failed";
 // Finished, but something is left for the person: drawing questions nobody has sent, or a model check that stopped
 // at its limit with gaps remaining. Such a step never shows the done tick.
 const queuedQuestions = (data) => Number(data?.waiting_tasks) || 0;
@@ -16,25 +12,6 @@ const needsAction = (data, kind) =>
   kind === "rooms" ? stateOf(data) === "done" && queuedQuestions(data) > 0 && !data?.follow_up_sender
     : kind === "supervisor" ? stoppedAtLimit(data) : false;
 const plural = (count, one, many = `${one}s`) => `${count} ${count === 1 ? one : many}`;
-
-function stateOf(data) {
-  if (data?.status === "not_needed") return "done";
-  if (stepOf(data) === "done") return "done";
-  if (data?.enabled === false) return "waiting";
-  return working(data) ? "active" : "waiting";
-}
-
-// A refused or expired AI key stops every page; say so in plain words instead of the provider's raw error.
-function pageReadingProblem(data) {
-  const problem = String(data?.problem || data?.error || "");
-  if (/\b401\b|api key|invalid_token|unauthori[sz]ed/i.test(problem)) {
-    return "The AI key on this computer was refused (it may have expired). Replace the key, restart Archie, then try again.";
-  }
-  if (/\b402\b|credit|insufficient/i.test(problem)) {
-    return "The AI account is out of credit. Add credit, then try again.";
-  }
-  return "Reading the pages stopped before it finished. Try again to continue.";
-}
 
 const pageOf = (target) => {
   const match = String(target || "").match(/page-(\d+)/);
