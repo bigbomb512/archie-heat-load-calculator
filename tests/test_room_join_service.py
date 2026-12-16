@@ -70,6 +70,58 @@ class JoinTests(unittest.TestCase):
             self.assertIn(("a", "occupancy_count", "clear"), calls)
             self.assertIn(("b", "equipment", "clear"), calls)
 
+    def test_failed_join_changes_nothing(self):
+        """A join that fails part-way (pilot, 16 Dec 2026: Wir, Wir (1), Wir (2)) leaves every saved file as it was."""
+        (self.root / "quick_fixes.json").write_text(json.dumps({"version": 1, "rooms": {"a": {"label": "Ensuite (1)", "name": "Main ensuite"}}, "windows": {}}))
+        names = ("quick_fixes.json", "room_use_resolution.json", "internal_gains_resolution.json")
+        before = {name: (self.root / name).read_bytes() for name in names}
+
+        def use(_web, _project, room_id, use, _reviewer):   # what the real use override does: rewrite the use file
+            path = self.root / "room_use_resolution.json"
+            data = json.loads(path.read_text())
+            data["records"] = [{**row, "override": {"taxonomy_id": use}} if row["room_id"] == room_id else row for row in data["records"]]
+            path.write_text(json.dumps(data))
+
+        def answer(_web, _project, data):
+            if data["room"] == "Ensuite (2)":
+                raise ValueError("Choose the room this answer is for.")
+            path = self.root / "internal_gains_resolution.json"
+            path.write_text(path.read_text().replace('"value": 3', f'"value": {data["value"]}'))
+        with patch.object(quick_fix_service, "get", return_value={"rooms": self.rooms, "uses": {"bathroom": "Bathroom"}}), \
+             patch.object(quick_fix_service, "_apply_use", side_effect=use), \
+             patch.object(need_answers_service, "apply", side_effect=answer):
+            with self.assertRaisesRegex(ValueError, "Choose the room this answer is for."):
+                joins.join(None, self.project, {"room_ids": ["a", "b"], "people": 4}, "Tester")
+        self.assertEqual({name: (self.root / name).read_bytes() for name in names}, before)
+        self.assertFalse((self.root / "room_joins.json").exists())
+        self.assertEqual(joins.read(self.root), [])
+
+    def test_join_of_three_pieces_succeeds(self):
+        """The demo job's walk-in robe: three pieces, one name. "Wir" has no area or use, so the answer form's room list
+        leaves it out; its people answer must still reach its own internal-gains record, by room id."""
+        rooms = [{"room_id": "room-use:first:wir", "label": "Wir", "name": "Wir", "level": "First",
+                  "area_m2": None, "use_id": "", "cooled": False, "people": None},
+                 {"room_id": "room-use:first:wir-1", "label": "Wir (1)", "name": "Wir (1)", "level": "First",
+                  "area_m2": 4.2, "use_id": "house_service", "cooled": False, "people": None},
+                 {"room_id": "room-use:first:wir-2", "label": "Wir (2)", "name": "Wir (2)", "level": "First",
+                  "area_m2": 2.64, "use_id": "house_service", "cooled": False, "people": None}]
+        ids = [row["room_id"] for row in rooms]
+        (self.root / "internal_gains_resolution.json").write_text(json.dumps({"records": [{"room_id": ident} for ident in ids]}))
+        (self.root / "room_use_resolution.json").write_text(json.dumps({"records": [{"room_id": ident} for ident in ids[1:]]}))
+        answered = []
+        with patch.object(quick_fix_service, "get", return_value={"rooms": rooms, "uses": {"house_service": "Service"}}), \
+             patch.object(quick_fix_service, "_apply_use"), \
+             patch.object(need_answers_service, "options", return_value={"rooms": [{"label": "Wir (1)", "level": "First"},
+                                                                                   {"label": "Wir (2)", "level": "First"}]}), \
+             patch.object(need_answers_service, "_internal_gains_override",
+                          side_effect=lambda _web, _project, room, field, value, *_rest: answered.append((room["room_id"], field, value))):
+            result = joins.join(None, self.project, {"room_ids": ids}, "Tester")
+        record = result["join"]
+        self.assertEqual((record["name"], record["primary_id"], record["member_ids"]), ("Wir", "room-use:first:wir-1", ids))
+        self.assertEqual(joins.read(self.root)[0]["id"], record["id"])
+        self.assertEqual(sorted(answered), sorted((ident, "occupancy_count", 0) for ident in ids))
+        self.assertEqual(set(quick_fix_service.read(self.root)["rooms"]), set(ids))
+
     def test_simultaneous_peak_and_month(self):
         def room(ident, values):
             return {"room_id": ident, "name": ident, "peak": {"design_total_kw": max(values)},

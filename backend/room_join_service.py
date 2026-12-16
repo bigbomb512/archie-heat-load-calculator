@@ -11,6 +11,8 @@ from ai.room_use_resolution import base_label
 from backend import productization, quick_fix_service
 
 FILE = "room_joins.json"
+# Every file a join writes (quick fixes, the use and people overrides, the joins), put back if the join fails part-way.
+JOIN_FILES = ("quick_fixes.json", "room_use_resolution.json", "internal_gains_resolution.json", FILE)
 
 
 def read(root):
@@ -93,7 +95,6 @@ def _restore_use(web, project, room_id, previous):
 
 
 def join(web, project, data, reviewer):
-    from backend import need_answers_service
     root = Path(project["review_dir"])
     ids = data.get("room_ids")
     if not isinstance(ids, list) or len(ids) < 2 or any(not isinstance(item, str) or not item for item in ids) or len(set(ids)) != len(ids):
@@ -137,6 +138,33 @@ def join(web, project, data, reviewer):
               "primary_id": primary_id, "created_by": reviewer, "created_at": time.time(), "previous": previous}
     changes = [{"room_id": room_id, "cooled": cooled,
                 **({"use": use} if use and previous[room_id]["has_use_record"] else {})} for room_id in ids]
+    saved = _snapshot(root)
+    try:
+        applied = _save_join(web, project, root, ids, rooms, previous, primary_id, primary, people, changes, existing, record, join_id, reviewer)
+    except BaseException:
+        # All or nothing: a join that fails part-way (pilot, 16 Dec 2026) put back every file it had already changed.
+        _restore(root, saved)
+        raise
+    return {"join": record, "applied": applied}
+
+
+def _snapshot(root):
+    return {name: (Path(root) / name).read_bytes() if (Path(root) / name).exists() else None for name in JOIN_FILES}
+
+
+def _restore(root, saved):
+    for name, content in saved.items():
+        path = Path(root) / name
+        if content is None:
+            path.unlink(missing_ok=True)
+        else:
+            temporary = path.with_name(f".{path.name}.{os.getpid()}.restore.tmp")
+            temporary.write_bytes(content)
+            os.replace(temporary, path)
+
+
+def _save_join(web, project, root, ids, rooms, previous, primary_id, primary, people, changes, existing, record, join_id, reviewer):
+    from backend import need_answers_service
     applied = quick_fix_service.save(web, project, {"rooms": changes}, reviewer)["applied"]
     for room_id in ids:
         if not previous[room_id]["has_gains_record"]:
@@ -145,7 +173,7 @@ def join(web, project, data, reviewer):
         value = people if room_id == primary_id and people is not None else (primary.get("people") if room_id == primary_id else 0)
         if value is None:
             value = 0
-        need_answers_service.apply(web, project, {"kind": "occupancy", "room": rooms[room_id]["label"],
+        need_answers_service.apply(web, project, {"kind": "occupancy", "room": rooms[room_id]["label"], "room_id": room_id,
                                                   "value": value, "reviewer": reviewer,
                                                   "source": f"room join {join_id}"})
         applied.append(f"{rooms[room_id]['label']}: {value:g} people in joined room.")
@@ -157,7 +185,7 @@ def join(web, project, data, reviewer):
     productization.append_audit_event(root, action="room_joined", target=FILE, actor=reviewer,
                                       previous_fingerprint=old_fp, new_fingerprint=productization.fingerprint({"version": 1, "joins": [*existing, record]}),
                                       affected_ids=ids)
-    return {"join": record, "applied": applied}
+    return applied
 
 
 def split(web, project, join_id, reviewer):
