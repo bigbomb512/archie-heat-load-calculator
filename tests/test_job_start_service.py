@@ -240,6 +240,13 @@ class JobStartTests(unittest.TestCase):
 class SkippedPagesTests(unittest.TestCase):
     """A page skipped on the check screen never reaches the AI readers that look at page lists (P8 certificates)."""
 
+    @staticmethod
+    def jobs(root, start_status):
+        """The saved jobs list holding this folder's job: with start_status for a job that went through Start."""
+        from backend import web_app
+        record = {"id": "p1", "review_dir": str(root), **({"start_status": start_status} if start_status else {})}
+        return patch.object(web_app, "load_projects", return_value={"p1": record})
+
     def run_house(self, chosen):
         from PIL import Image
         from ai.ai_packet import build_ai_packet
@@ -274,7 +281,8 @@ class SkippedPagesTests(unittest.TestCase):
             ai_input = build_ai_packet(packet, {"pages": prepared[0]["pages"]}, "reviewed_decisions.json")
             (root / "ai_input.json").write_text(json.dumps(ai_input))
             (root / "room_use_resolution.json").write_text(json.dumps({"dwelling_context": {"is_dwelling": True}}))
-            return [(task, target) for task, target, *_ in autonomous_tasks_service._p8_packets(root)]
+            with self.jobs(root, "started"):
+                return [(task, target) for task, target, *_ in autonomous_tasks_service._p8_packets(root)]
 
     def test_a_skipped_certificate_page_gets_no_certificate_task(self):
         self.assertEqual(self.run_house([1]), [])
@@ -282,17 +290,44 @@ class SkippedPagesTests(unittest.TestCase):
     def test_a_chosen_certificate_page_gets_its_task(self):
         self.assertEqual(self.run_house([1, 2]), [("P8_glazing_certificate", "page-2")])
 
+    def discarded_certificate(self, root):
+        from PIL import Image
+        pdf = root / "house.pdf"
+        Image.new("RGB", (842, 595), "white").save(pdf, save_all=True, append_images=[Image.new("RGB", (842, 595), "white")])
+        (root / "ai_input.json").write_text(json.dumps({"source_pdf": str(pdf), "drawing_set": {"pages": [
+            {"page": 1, "title": "Ground Floor Plan", "confirmed_decision": "Confirm as floor plan"},
+            {"page": 2, "title": "GSPublisherVersion", "confirmed_decision": "Discard"}]}}))
+        (root / "page_inventory.json").write_text(json.dumps({"pages": {"2": {"title": "BASIX CERTIFICATE"}}}))
+        (root / "room_use_resolution.json").write_text(json.dumps({"dwelling_context": {"is_dwelling": True}}))
+
     def test_a_skipped_page_the_page_reading_also_named_gets_no_task(self):
         # An older page reading may still name the sheet: a discarded page is left out all the same.
         from backend import autonomous_tasks_service
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
-            (root / "ai_input.json").write_text(json.dumps({"source_pdf": str(root / "none.pdf"), "drawing_set": {"pages": [
-                {"page": 1, "title": "Ground Floor Plan", "confirmed_decision": "Confirm as floor plan"},
-                {"page": 2, "title": "GSPublisherVersion", "confirmed_decision": "Discard"}]}}))
-            (root / "page_inventory.json").write_text(json.dumps({"pages": {"2": {"title": "BASIX CERTIFICATE"}}}))
-            (root / "room_use_resolution.json").write_text(json.dumps({"dwelling_context": {"is_dwelling": True}}))
-            self.assertEqual(autonomous_tasks_service._p8_packets(root), [])
+            self.discarded_certificate(root)
+            with self.jobs(root, "started"):
+                self.assertEqual(autonomous_tasks_service._p8_packets(root), [])
+
+    def test_an_old_job_with_a_discarded_certificate_page_still_gets_its_task(self):
+        # A job from before the check screen (no start_status) whose certificate page was discarded in the legacy
+        # review keeps its certificate question exactly as before, so its glazing and load don't change on a re-run.
+        from backend import autonomous_tasks_service
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            self.discarded_certificate(root)
+            for jobs in (self.jobs(root, None), patch("backend.web_app.load_projects", return_value={})):
+                with jobs:
+                    self.assertEqual([(task, target) for task, target, *_ in autonomous_tasks_service._p8_packets(root)],
+                                     [("P8_glazing_certificate", "page-2")])
+
+    def test_selected_pages_ignore_discarded_pages_only_for_jobs_that_went_through_start(self):
+        from backend import web_app
+        with tempfile.TemporaryDirectory() as folder:
+            (Path(folder) / "reviewed_decisions.json").write_text(json.dumps({"pages": [
+                {"page": 1, "decision": "Confirm as floor plan"}, {"page": 2, "decision": "Discard"}]}))
+            self.assertEqual(web_app.selected_pages({"review_dir": folder, "start_status": "started"}), [1])
+            self.assertEqual(web_app.selected_pages({"review_dir": folder}), [1, 2])     # an old job, as before
 
 
 class StaleCopyTests(unittest.TestCase):

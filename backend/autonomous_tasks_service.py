@@ -3220,6 +3220,19 @@ CERTIFICATE_TITLE = re.compile(r"\b(?:nathers|basix)\b", re.I)
 CERTIFICATE_DPI = 250      # a certificate sheet tiles several certificate pages; its table text needs ~250 dpi to read
 
 
+def _went_through_start(root):
+    """True when the saved job for this folder has start_status (uploaded with the check screen, as
+    web_app.awaiting_start reads it); an older job, or a folder no saved job names, is False."""
+    from backend import web_app
+    try:
+        projects = web_app.load_projects()
+        target = Path(root).resolve()
+        return any("start_status" in record for record in projects.values()
+                   if isinstance(record, dict) and record.get("review_dir") and Path(record["review_dir"]).resolve() == target)
+    except (OSError, ValueError, TypeError):
+        return False
+
+
 def _p8_packets(root):
     """A house's window glass from its NatHERS or BASIX certificate (P8), one question per certificate sheet the page
     titles name. The sheets are usually pictures pasted onto the drawings, so the AI reads the window types (U-value,
@@ -3229,9 +3242,11 @@ def _p8_packets(root):
         return []
     ai_input, _spatial, _building = _load_inputs(root)
     pdf = Path(str(ai_input.get("source_pdf", "")))
-    # A page discarded in the page choice (skipped on the check screen) is never read, whatever its title says.
+    # A page skipped on the check screen (saved as Discard) is never read, whatever its title says. Only for a job that
+    # went through Start: an older job keeps its certificate questions exactly as before.
     discarded = {int(row["page"]) for row in (ai_input.get("drawing_set") or {}).get("pages", [])
-                 if isinstance(row, dict) and str(row.get("page", "")).isdigit() and row.get("confirmed_decision") == "Discard"}
+                 if isinstance(row, dict) and str(row.get("page", "")).isdigit() and row.get("confirmed_decision") == "Discard"
+                 } if _went_through_start(root) else set()
     # The page reading's titles first (the drawing set's own often hold only a title-block artefact, set 16).
     titles = {int(page): str(row.get("title") or "") for page, row in (_read(root / "page_inventory.json", {}).get("pages") or {}).items()
               if isinstance(row, dict) and str(page).isdigit()}

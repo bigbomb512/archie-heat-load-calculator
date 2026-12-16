@@ -975,8 +975,9 @@ def analyse_project(project, review_dir=None, *, app=None, persist_project=True,
 
 
 def selected_pages(project):
-    """Pages in the saved page selection (reviewed_decisions.json), or None before any selection is saved. A page saved
-    as "Discard" (skipped on the check screen) isn't selected."""
+    """Pages in the saved page selection (reviewed_decisions.json), or None before any selection is saved. For a job that
+    went through Start (it has start_status), a page saved as "Discard" (skipped on the check screen) isn't selected;
+    an older job's selection is read as it always was."""
     path = Path(project.get("review_dir") or "") / "reviewed_decisions.json"
     if not project.get("review_dir") or not path.exists():
         return None
@@ -985,7 +986,7 @@ def selected_pages(project):
     except (OSError, ValueError, AttributeError):
         return None
     return sorted({row["page"] for row in rows if isinstance(row, dict) and isinstance(row.get("page"), int)
-                   and row.get("decision") != "Discard"})
+                   and ("start_status" not in project or row.get("decision") != "Discard")})
 
 
 
