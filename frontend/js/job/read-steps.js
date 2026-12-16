@@ -68,6 +68,12 @@ const ENDPOINTS = {
   rooms: "/api/drawing-tasks", envelope: "/api/skill-workflow", supervisor: "/api/phase1-supervisor",
   calculation: "/api/job-calculation",
 };
+// What a retry posts besides the project and the action: the calculation re-runs the Read page's Phase 1 load, the
+// equipment search its one kind (the same bodies the stage list's own Try again buttons send).
+const RETRY_EXTRAS = {
+  calculation: { phase: "phase1_base_room", reviewer: "Job workspace" },
+  equipment: { kinds: ["equipment_appliances"] },
+};
 const payloadOf = (data, part) => (part === "preparation" ? data?.newJob : data?.[part]);
 const stateOfPart = (data, part) => (part === "preparation" ? preparationState(data?.newJob) : partState(data?.[part], part));
 
@@ -103,6 +109,12 @@ const roomsByLevel = (plan) => {
   }
   return levels;
 };
+// Floors from the bottom up (basement, ground, first, ...); anything else keeps its place after them.
+const FLOOR_ORDER = [/basement|cellar/i, /lower ground/i, /ground/i, /\bfirst\b|level 1\b/i, /\bsecond\b|level 2\b/i, /\bthird\b|level 3\b/i];
+const floorRank = (level) => {
+  const rank = FLOOR_ORDER.findIndex((pattern) => pattern.test(level));
+  return rank < 0 ? FLOOR_ORDER.length : rank;
+};
 const levelName = (level) => (/^(floor|level)$/i.test(level) ? "Floor" : /floor|level|roof/i.test(level) ? level : `${level} floor`);
 
 function pagesLine(data, state) {
@@ -124,9 +136,10 @@ function traceLine(data, state) {
   if (state === "wait") return "Starts after the pages are read";
   const levels = roomsByLevel(data.plan);
   if (levels.size) {
-    return [...levels].map(([level, count]) => {
+    return [...levels].sort(([a], [b]) => floorRank(a) - floorRank(b)).map(([level, count]) => {
       const name = levelName(level);
-      return count.traced === 0 && state === "now" ? `${name}: tracing now` : `${name}: ${plural(count.total, "room")}`;
+      // Rooms with an outline, so the count agrees with the plan beside it.
+      return count.traced === 0 && state === "now" ? `${name}: tracing now` : `${name}: ${plural(count.traced, "room")}`;
     }).join(" · ");
   }
   if (state === "now") {
@@ -142,7 +155,7 @@ function checkLine(data, state) {
   const site = data.plan?.status?.weather_location || data.plan?.status?.weather_ai_pick || "";
   const toConfirm = (data.envelope?.stages || []).reduce((sum, row) => sum + (Number(row.summary?.needs_review_count) || 0), 0);
   const parts = [];
-  if (site) parts.push(`Site: ${site}`);
+  if (site) parts.push(`Site: ${site} weather`);
   if (toConfirm) parts.push(`${plural(toConfirm, "item")} to confirm`);
   return parts.join(" · ") || "Room names and the site are checked";
 }
@@ -164,7 +177,7 @@ export function readSteps(data) {
     if (state === "stopped") {
       const part = group.parts[states.indexOf("stopped")];
       line = stoppedReason(data, part);
-      retry = { endpoint: ENDPOINTS[part], action: "retry" };
+      retry = { endpoint: ENDPOINTS[part], action: "retry", ...(RETRY_EXTRAS[part] || {}) };
     } else if (group.key === "pages" && state === "wait" && startedWithoutRun(data.newJob)) {
       // Start was pressed but preparation has no run yet: not stopped, but the same restart covers it.
       line = "Getting ready to read the pages";

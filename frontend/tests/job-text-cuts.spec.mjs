@@ -33,6 +33,13 @@ const drawingStages = {
   newJob: { state: "done", step_state: "done", drawings_ready: true, pages: 2 },
 };
 
+// Task 2.2 (Read page layout A): the full stage list sits behind "What the AI is doing"; open it to see it.
+async function openReadDetail(page) {
+  const detail = page.locator("[data-read-detail]");
+  await detail.locator(":scope > summary").click();
+  await expect(detail).toHaveJSProperty("open", true);
+}
+
 async function open(page, { step = "rooms", currentPlan = plan, data = summary(), stages = {} } = {}) {
   // An unexpected API call must never reach a real backend.
   await page.route("**/api/**", (route) => route.abort());
@@ -149,6 +156,7 @@ test("Drawings puts a stopped step and Try again above the stages without promis
       calculation: { status: "waiting", step_state: "waiting", readiness: { ready: false, reasons: ["Waiting for drawing review."] } },
     },
   });
+  await openReadDetail(page);
   await expect(page.locator(".job-stage-list")).toBeVisible();
   await expect(page.locator("body")).not.toContainText("keeps going");
   const stopped = page.locator(".job-progress-panel [data-stopped]");
@@ -187,6 +195,7 @@ test("Drawings keeps investigation cycles, spend and AI activity in How this was
       calculation: { status: "waiting", step_state: "waiting", readiness: { ready: false } },
     },
   });
+  await openReadDetail(page);
   const stages = page.locator(".job-stage-list");
   await expect(stages).toBeVisible();
   await expect(stages).not.toContainText("US$");
@@ -218,7 +227,7 @@ test("Rooms puts its questions in the desk without strip toggles or sub-tabs", a
   await expect(pane.locator("article[data-todo] h2")).toHaveText(todos.map(todo => todo.title));
 });
 
-test("Try again in the stopped notice and in the stage list sends one request", async ({ page }) => {
+test("Try again in the stopped step and in the stage list sends one request", async ({ page }) => {
   await open(page, { step: "drawings",
     currentPlan: { ...plan, status: { ...status, stage: "drawings", phase1_complete: false, phase2_complete: false, results_ready: false } },
     stages: { calculation: { status: "failed", step_state: "failed", error: "The building load calculation stopped.",
@@ -231,7 +240,9 @@ test("Try again in the stopped notice and in the stage list sends one request", 
     await new Promise((resolve) => setTimeout(resolve, 500));
     return route.fulfill({ json: { status: "queued" } });
   });
-  const buttons = page.locator('[data-retry="/api/job-calculation"]');
+  // Task 2.2: the stopped step's Try again (data-step-retry) replaced the stopped notice's copy of the stage button.
+  await openReadDetail(page);
+  const buttons = page.locator('[data-step-retry="/api/job-calculation"], [data-retry="/api/job-calculation"]');
   await expect(buttons).toHaveCount(2);
   await buttons.first().click();
   await expect(buttons.nth(1)).toBeDisabled();

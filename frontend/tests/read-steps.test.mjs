@@ -137,3 +137,34 @@ test("done header: exactly 60 minutes still shows the time, 61 does not", () => 
   data.calculation.finished_at = "2026-12-16T11:01:00+11:00";
   assert.doesNotMatch(readHeader(data).line, /Took/);
 });
+
+test("finished check step names the site's weather from the plan", () => {
+  const [, , check] = readSteps(finished());
+  assert.match(check.line, /^Site: Sydney weather\b/);
+});
+
+test("a stopped calculation retries Phase 1 and a stopped equipment search retries equipment only", () => {
+  const data = finished();
+  data.calculation = { ...data.calculation, step_state: "failed" };
+  assert.deepEqual(readSteps(data)[3].retry,
+    { endpoint: "/api/job-calculation", action: "retry", phase: "phase1_base_room", reviewer: "Job workspace" });
+  const other = finished();
+  other.equipment = { status: "failed", step_state: "failed" };
+  assert.deepEqual(readSteps(other)[0].retry,
+    { endpoint: "/api/page-extraction", action: "retry", kinds: ["equipment_appliances"] });
+});
+
+test("finished trace line counts the traced rooms, as the plan does", () => {
+  const data = finished();
+  const traced = data.plan.rooms.filter((room) => room.has_outline);
+  const count = (level) => traced.filter((room) => room.level === level).length;
+  assert.match(readSteps(data)[1].line, new RegExp(`First floor: ${count("First")} rooms`));
+  assert.match(readSteps(data)[1].line, new RegExp(`Ground floor: ${count("Ground")} rooms`));
+});
+
+test("floors are listed from the ground up", () => {
+  assert.match(readSteps(finished())[1].line, /^Ground floor: \d+ rooms · First floor: \d+ rooms$/);
+  const data = finished();
+  data.plan.rooms = [{ level: "Second", has_outline: true }, { level: "Basement", has_outline: true }, { level: "Ground", has_outline: true }];
+  assert.match(readSteps(data)[1].line, /^Basement floor: 1 room · Ground floor: 1 room · Second floor: 1 room$/);
+});

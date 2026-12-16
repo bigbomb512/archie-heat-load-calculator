@@ -420,8 +420,11 @@ export function planSvg(
   return markup;
 }
 
-export function lineLegend() {
-  return `<div class="job-legend" aria-label="Plan evidence legend"><span><i class="job-key"></i>Measured from the drawing</span><span><i class="job-key dashed"></i>Assumed: outline or scale not checked against a printed dimension</span><span><i class="job-key dotted"></i>AI estimate or room not traced</span><span><i class="job-key not-cooled"></i>Not cooled</span></div>`;
+// short: the same four keys in words that fit one row under a narrower plan (the Read page).
+export function lineLegend({ short = false } = {}) {
+  const assumed = short ? "Assumed, not yet checked" : "Assumed: outline or scale not checked against a printed dimension";
+  const estimate = short ? "AI estimate or not traced" : "AI estimate or room not traced";
+  return `<div class="job-legend" aria-label="Plan evidence legend"><span><i class="job-key"></i>Measured from the drawing</span><span><i class="job-key dashed"></i>${assumed}</span><span><i class="job-key dotted"></i>${estimate}</span><span><i class="job-key not-cooled"></i>Not cooled</span></div>`;
 }
 
 export function roomList(plan) {

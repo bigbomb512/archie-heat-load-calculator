@@ -26,13 +26,22 @@ async function read(page, overrides = {}, done = false) {
   return posts;
 }
 
+// Task 2.2 (Read page layout A): the header is a title and one line; the stage list and its controls moved behind
+// "What the AI is doing"; a stopped step shows its own Try again in place of the stopped notice in the header.
+async function openReadDetail(page) {
+  const detail = page.locator("[data-read-detail]");
+  await detail.locator(":scope > summary").click();
+  await expect(detail).toHaveJSProperty("open", true);
+}
+
 test("running Read has a calm header and one saved progress line", async ({ page }) => {
   await read(page, { "drawing-tasks": { status: "running", step_state: "active", current_task_label: "Trace Living", task_number: 1, tasks_in_round: 3, rounds: 1 } });
   const header = page.locator("[data-read-status]");
-  await expect(header.getByRole("heading")).toHaveText("Archie is reading the drawings. About 10 to 20 minutes; you can close this page.");
-  await expect(header.locator("[data-read-progress]")).toHaveCount(1);
-  await expect(header.locator("[data-read-progress]")).toContainText("2 of 2 pages read");
-  await expect(header.locator("[data-read-progress]")).toContainText("Trace Living");
+  await expect(header.getByRole("heading")).toHaveText("Archie is reading the drawings");
+  await expect(header.locator("[data-read-line]")).toHaveCount(1);
+  await expect(header.locator("[data-read-line]")).toContainText("You can close this page; it keeps going.");
+  await expect(page.locator('[data-stage="pages"]')).toContainText("2 of 2 pages read");
+  await expect(page.locator('[data-stage="rooms"]')).toContainText("Trace Living");
   await expect(page.locator("[data-how-worked-out] > summary")).toHaveText("How this was worked out");
   await expect(page.locator("[data-ai-activity]")).toBeHidden();
 });
@@ -40,16 +49,18 @@ test("running Read has a calm header and one saved progress line", async ({ page
 test("stopped Read puts the existing retry first in its main content and keeps its handler", async ({ page }) => {
   const posts = await read(page, { "skill-workflow": { status: "failed", step_state: "failed", recovery: { action: "resume", label: "Try again" } } });
   const header = page.locator("main [data-read-status]");
-  await expect(header.getByRole("heading")).toHaveText("Stopped. Nothing is running.");
-  await expect(header.locator("[data-stopped]")).toContainText("stopped part-way");
-  const retry = page.locator('[data-recover="/api/skill-workflow"]');
-  // Existing job-preview specs click the stage copy; keep both original controls.
-  await expect(retry).toHaveCount(2);
-  await expect(header.locator('[data-recover="/api/skill-workflow"]')).toBeVisible();
-  expect(await header.evaluate(element => Boolean(element.compareDocumentPosition(document.querySelector(".job-stage-list")) & Node.DOCUMENT_POSITION_FOLLOWING))).toBe(true);
+  await expect(header.getByRole("heading")).toHaveText("Archie stopped");
+  const stoppedStep = page.locator("[data-stopped]");
+  await expect(stoppedStep).toHaveCount(1);
+  await expect(stoppedStep).toContainText("stopped");
+  expect(await stoppedStep.evaluate(element => Boolean(element.compareDocumentPosition(document.querySelector(".job-stage-list")) & Node.DOCUMENT_POSITION_FOLLOWING))).toBe(true);
   const firstContentButton = page.locator(".job-progress-panel button").first();
-  await expect(firstContentButton).toHaveAttribute("data-recover", "/api/skill-workflow");
-  await header.locator('[data-recover="/api/skill-workflow"]').click();
+  await expect(firstContentButton).toHaveAttribute("data-step-retry", "/api/skill-workflow");
+  // The stage list keeps its own control and its own request.
+  await openReadDetail(page);
+  const retry = page.locator('[data-recover="/api/skill-workflow"]');
+  await expect(retry).toHaveCount(1);
+  await retry.click();
   await expect.poll(() => posts.length).toBe(1);
   expect(posts[0]).toEqual({ endpoint: "skill-workflow", body: { project_id: projectId, action: "resume", scope: "phase1_envelope" } });
 });
@@ -57,7 +68,7 @@ test("stopped Read puts the existing retry first in its main content and keeps i
 test("done Read links to Review", async ({ page }) => {
   await read(page, {}, true);
   const header = page.locator("[data-read-status]");
-  await expect(header.getByRole("heading")).toHaveText("The drawings are read.");
+  await expect(header.getByRole("heading")).toHaveText("The drawings are read");
   await expect(header.getByRole("link", { name: "Go to Review" })).toHaveAttribute("href", `#/job/${projectId}/rooms`);
   await expect(page.locator("[data-stopped]")).toHaveCount(0);
 });
