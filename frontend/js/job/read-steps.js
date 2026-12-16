@@ -36,7 +36,7 @@ export const pageReadingProblem = (data) =>
 const SAFE = "Nothing is lost; Archie carries on from where it stopped.";
 const plural = (count, one, many = `${one}s`) => `${count} ${count === 1 ? one : many}`;
 
-// "done" | "now" | "wait" | "stopped" for one stage payload.
+// "done" | "now" | "wait" | "stopped" for one stage payload ("action" is decided by needsYou below).
 function partState(data, kind) {
   if (!data) return "wait";
   if (data.status === "not_needed") return "done";
@@ -98,6 +98,39 @@ function stoppedReason(data, part) {
   return `${reason} ${SAFE}`;
 }
 
+// What the stage list asks the person to do in each part, as the step panel shows it: never a tick, never plain
+// waiting. Each carries the same request the stage list's own control sends (or a link, for the Fix screen).
+const RECOVER_EXTRAS = { envelope: { scope: "phase1_envelope" }, equipment: { kinds: ["equipment_appliances"] } };
+function needsYou(data, part) {
+  const payload = payloadOf(data, part);
+  if (!payload || part === "preparation" || working(payload) || stepOf(payload) === "failed") return null;
+  if (part === "calculation") {
+    if (stepOf(payload) === "done" || !payload.readiness?.ready || !(payload.offer_start || payload.offerStart)) return null;
+    return { line: "The building load hasn't started. Calculate now works it out from the saved drawing evidence.",
+      label: "Calculate now", retry: { endpoint: ENDPOINTS.calculation, ...RETRY_EXTRAS.calculation }, next: null };
+  }
+  if (part === "rooms" && stepOf(payload) === "done" && Number(payload.waiting_tasks) > 0 && !payload.follow_up_sender) {
+    const count = Number(payload.waiting_tasks);
+    return { line: payload.recovery?.reason || `${plural(count, "drawing question")} ${count === 1 ? "is" : "are"} waiting to be sent.`,
+      label: payload.recovery?.label || "Check and resume",
+      retry: { endpoint: ENDPOINTS.rooms, action: payload.recovery?.action || "resume" }, next: null };
+  }
+  if (part === "supervisor" && stepOf(payload) === "done" && payload.stopped_at_limit) {
+    const left = Number(payload.gaps_remaining) || (payload.exceptions || []).length;
+    return { line: `The model check stopped at its limit with ${left ? plural(left, "gap") : "gaps"} still open. The load uses labelled estimates for them until you fix them.`,
+      label: "Fix the remaining rooms", retry: null, next: "fix" };
+  }
+  if (stepOf(payload) === "waiting" && payload.recovery?.label === "Try again") {
+    // Finished before, but out of date now (a "stale" run): it waits for the person, not for an earlier step.
+    const line = part === "envelope"
+      ? "The drawings or inputs changed after the room names and site were checked. Try again to check them again; the earlier result is kept until then."
+      : "The drawings or inputs changed after this ran. Try again to run it again; the earlier result is kept until then.";
+    return { line, label: "Try again",
+      retry: { endpoint: ENDPOINTS[part], action: payload.recovery.action || "resume", ...(RECOVER_EXTRAS[part] || {}) }, next: null };
+  }
+  return null;
+}
+
 const roomsByLevel = (plan) => {
   const levels = new Map();
   for (const room of plan?.rooms || []) {
@@ -135,6 +168,13 @@ function pagesLine(data, state) {
 function traceLine(data, state) {
   if (state === "wait") return "Starts after the pages are read";
   const levels = roomsByLevel(data.plan);
+  if (levels.size && state === "done") {
+    const traced = [...levels.values()].filter((count) => count.traced > 0);
+    if (traced.length) {
+      const rooms = traced.reduce((sum, count) => sum + count.traced, 0);
+      return `${plural(rooms, "room")} on ${plural(traced.length, "floor")}`;
+    }
+  }
   if (levels.size) {
     return [...levels].sort(([a], [b]) => floorRank(a) - floorRank(b)).map(([level, count]) => {
       const name = levelName(level);
@@ -153,11 +193,8 @@ function checkLine(data, state) {
   if (state === "wait") return "Starts after the rooms are traced";
   if (state === "now") return data.supervisor && working(data.supervisor) ? (data.supervisor.step_label || "Checking the building model") : "Checking room names and the site";
   const site = data.plan?.status?.weather_location || data.plan?.status?.weather_ai_pick || "";
-  const toConfirm = (data.envelope?.stages || []).reduce((sum, row) => sum + (Number(row.summary?.needs_review_count) || 0), 0);
-  const parts = [];
-  if (site) parts.push(`Site: ${site} weather`);
-  if (toConfirm) parts.push(`${plural(toConfirm, "item")} to confirm`);
-  return parts.join(" · ") || "Room names and the site are checked";
+  // The names still to confirm are counted by the job summary (the page adds them), so one number shows per screen.
+  return site ? `Site: ${site} weather` : "Room names and the site are checked";
 }
 
 function loadLine(data, state) {
@@ -170,20 +207,29 @@ function loadLine(data, state) {
 export function readSteps(data) {
   return GROUPS.map((group) => {
     const states = group.parts.map((part) => stateOfPart(data, part));
-    const state = states.includes("stopped") ? "stopped" : states.every((value) => value === "done") ? "done"
-      : states.includes("now") ? "now" : "wait";
-    let line = { pages: pagesLine, trace: traceLine, check: checkLine, load: loadLine }[group.key](data, state);
+    const asks = group.parts.map((part) => needsYou(data, part));
+    const ask = asks.find(Boolean);
+    const state = states.includes("stopped") ? "stopped" : states.includes("now") ? "now" : ask ? "action"
+      : states.every((value) => value === "done") ? "done" : "wait";
+    let line = state === "action" ? ask.line
+      : { pages: pagesLine, trace: traceLine, check: checkLine, load: loadLine }[group.key](data, state);
     let retry = null;
+    let label = null;
+    let next = null;
     if (state === "stopped") {
       const part = group.parts[states.indexOf("stopped")];
       line = stoppedReason(data, part);
       retry = { endpoint: ENDPOINTS[part], action: "retry", ...(RETRY_EXTRAS[part] || {}) };
+      label = "Try again";
+    } else if (state === "action") {
+      ({ retry, label, next } = ask);
     } else if (group.key === "pages" && state === "wait" && startedWithoutRun(data.newJob)) {
       // Start was pressed but preparation has no run yet: not stopped, but the same restart covers it.
       line = "Getting ready to read the pages";
       retry = { endpoint: ENDPOINTS.preparation, action: "resume" };
+      label = "Carry on";
     }
-    return { key: group.key, title: group.title, state, line, retry };
+    return { key: group.key, title: group.title, state, line, retry, label, next };
   });
 }
 
@@ -207,6 +253,10 @@ export function readHeader(data, now = Date.now()) {
       line: `${started} · usually about 5 minutes. You can close this page; it keeps going.` };
   }
   if (stopped) return { state: "stopped", title: "Archie stopped", line: stopped.line };
+  if (steps.some((step) => step.state === "action")) {
+    // The step says what is needed; the header only says that something is.
+    return { state: "action", title: "Archie needs you", line: "One step needs you before Archie can carry on." };
+  }
   if (steps.every((step) => step.state === "done")) {
     const stages = [data.newJob?.job, data.reading, data.rooms, data.envelope, data.supervisor, data.calculation];
     const starts = stages.map((payload) => startedAt(payload?.started_at)).filter((time) => time !== null);
@@ -216,6 +266,9 @@ export function readHeader(data, now = Date.now()) {
     const took = span !== null && span >= 0 && span <= 60 * 60000 ? `Took ${minutes(span / 60000)}. ` : "";
     return { state: "done", title: "The drawings are read",
       line: `${took}Next, check the rooms Archie wasn't sure about.` };
+  }
+  if (!data.newJob?.awaiting_start && steps.some((step) => step.state === "done")) {
+    return { state: "waiting", title: "Waiting to carry on", line: "Some steps are done; the next one hasn't begun yet. Nothing needs you now." };
   }
   return { state: "waiting", title: "Waiting to read the drawings",
     line: data.newJob?.awaiting_start ? "Archie starts when you press Start reading." : "Archie hasn't started reading yet." };

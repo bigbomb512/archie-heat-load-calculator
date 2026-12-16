@@ -509,19 +509,25 @@ function readState(data, plan, status) {
   return { steps, header };
 }
 
-function stepsMarkup(steps) {
+const ICON_OF = { ...ICONS, action: "!" };
+function stepsMarkup(steps, projectId) {
   return steps.map((step, index) => {
     // A waiting step says what it waits for only when it is next; later ones are just their title.
     const showLine = step.state !== "wait" || step.retry || steps[index - 1]?.state === "now";
-    const stoppedNow = step.state === "stopped";
-    const line = stoppedNow ? `<p class="job-read-note" role="status">${escapeHtml(step.line)}</p>`
-      : showLine && step.line ? `<p class="job-read-line">${escapeHtml(step.line)}</p>` : "";
+    const asks = step.state === "stopped" || step.state === "action";
+    // The done trace and check lines end with the summary's windows and names counts (filled from the same summary).
+    const tail = step.state === "done" && step.key === "trace" ? "<span data-read-windows-line></span>"
+      : step.state === "done" && step.key === "check" ? "<span data-read-names-line></span>" : "";
+    const line = asks ? `<p class="job-read-note" role="status">${escapeHtml(step.line)}</p>`
+      : showLine && step.line ? `<p class="job-read-line">${escapeHtml(step.line)}${tail}</p>` : "";
     let button = "";
-    if (step.retry) {
+    if (step.next === "fix") {
+      button = `<a class="job-button job-read-retry" data-next-step href="#/job/${encodeURIComponent(projectId)}/fix">${escapeHtml(step.label)}</a>`;
+    } else if (step.retry) {
       const { endpoint, ...body } = step.retry;
-      button = `<button class="job-button job-read-retry" data-step-retry="${escapeHtml(endpoint)}" data-retry-body="${escapeHtml(JSON.stringify(body))}">${stoppedNow ? "Try again" : "Carry on"}</button><p class="job-note" role="status"></p>`;
+      button = `<button class="job-button job-read-retry" data-step-retry="${escapeHtml(endpoint)}" data-retry-body="${escapeHtml(JSON.stringify(body))}">${escapeHtml(step.label || "Try again")}</button><p class="job-note" role="status"></p>`;
     }
-    return `<li class="job-read-step ${step.state}" data-read-step="${step.key}"${stoppedNow ? " data-stopped" : ""}><span class="job-read-icon ${step.state}" aria-hidden="true">${ICONS[step.state]}</span><span class="job-read-text"><strong>${escapeHtml(step.title)}</strong>${line}${button}</span></li>`;
+    return `<li class="job-read-step ${step.state}" data-read-step="${step.key}"${step.state === "stopped" ? " data-stopped" : ""}><span class="job-read-icon ${step.state}" aria-hidden="true">${ICON_OF[step.state]}</span><span class="job-read-text"><strong>${escapeHtml(step.title)}</strong>${line}${button}</span></li>`;
   }).join("");
 }
 
@@ -548,39 +554,25 @@ function headerMarkup(header, steps, data, plan, projectId) {
   return `<header class="job-read-status ${header.state}" data-read-status data-read-state="${header.state}">${title}${bar}</header>`;
 }
 
-// The done facts that the summary card counts (windows on walls, things to check) come from the same summary, so the
-// two never disagree.
-function fillFacts(summary) {
+// The numbers the summary card counts (windows on walls, names to confirm, things to check) are shown from the same
+// summary, so one number shows per concept on the screen.
+function fillFromSummary(summary) {
+  if (!summary || typeof document === "undefined") return;
+  const cell = (key) => String((summary.coverage || []).find((row) => row.key === key)?.text || "");
+  const windows = cell("windows").match(/^(\d+ of \d+) on walls$/);
+  const names = cell("names").match(/^(\d+) to confirm$/);
+  const set = (selector, text) => document.querySelectorAll(selector).forEach((node) => { node.textContent = text; });
+  set("[data-read-windows-line]", windows ? ` · ${windows[1]} windows placed` : "");
+  set("[data-read-names-line]", names ? ` · ${names[1]} ${names[1] === "1" ? "name" : "names"} to confirm` : "");
   const host = document.querySelector("[data-read-facts]");
-  if (!host || !summary) return;
-  const windows = (summary.coverage || []).find((cell) => cell.key === "windows");
-  const match = String(windows?.text || "").match(/^(\d+ of \d+) on walls$/);
+  if (!host) return;
   const windowsFact = host.querySelector("[data-read-windows]");
-  windowsFact.hidden = !match;
-  if (match) windowsFact.querySelector("b").textContent = match[1];
+  windowsFact.hidden = !windows;
+  if (windows) windowsFact.querySelector("b").textContent = windows[1];
   const total = Number(summary.counts?.total);
   const check = host.querySelector("[data-read-to-check]");
   check.hidden = !Number.isFinite(total);
   if (Number.isFinite(total)) check.querySelector("b").textContent = String(total);
-}
-
-// The running stage's own restart (the only stop the server has): ends the in-flight work, then carries on.
-const STOPPABLE = [["newJob", "/api/new-job", "preparation"], ["reading", "/api/page-reading", "pages"],
-  ["equipment", "/api/page-extraction", "equipment"], ["rooms", "/api/drawing-tasks", "rooms"],
-  ["envelope", "/api/skill-workflow", "envelope"], ["supervisor", "/api/phase1-supervisor", "supervisor"]];
-function stopMarkup(header, data) {
-  if (header.state !== "running") return "";
-  const found = STOPPABLE.find(([name]) => stepOf(data[name]) === "active" && data[name]?.recovery?.action === "restart");
-  if (!found) {
-    // Asked to stop: the button stays, disabled, until the old work has ended and the step carries on.
-    const stopping = STOPPABLE.find(([name]) => stepOf(data[name]) === "stopping");
-    if (!stopping) return "";
-    const note = recoveryNotes.get(`${data[stopping[0]].recovery_project_id}:${stopping[1]}`) || "";
-    return `<button class="job-button secondary job-read-stop" disabled>Restarting…</button><p class="job-note" role="status">${escapeHtml(note)}</p>`;
-  }
-  const [name, endpoint, kind] = found;
-  const busy = pendingRequests.has(`${data[name].recovery_project_id}:${endpoint}`);
-  return `<button class="job-button secondary job-read-stop" data-read-stop="${endpoint}" data-kind="${kind}" data-run-id="${escapeHtml(data[name].job_id || data[name].run_id || "")}" ${busy ? "disabled" : ""}>Stop and restart</button><p class="job-note" role="status"></p>`;
 }
 
 // Floors are the plan pages with outlines, in the plan's order; a floor whose rooms have no outline yet while tracing
@@ -617,13 +609,9 @@ function planMarkup(plan, header, steps, projectId) {
   const total = rooms.length ? `${rooms.length} ${rooms.length === 1 ? "room" : "rooms"}${area > 0 ? ` · ${Math.round(area)} m²` : ""}` : "";
   const tabs = floors.length + busy.length > 1
     ? `<div class="job-read-tabs" role="tablist" aria-label="Floors">${floors.map((floor) =>
-      `<button type="button" class="job-read-tab" role="tab" data-floor-tab="${floor.page}" aria-selected="${floor.page === chosen}">${escapeHtml(floor.label)}</button>`).join("")}${busy.map((level) =>
+      `<button type="button" class="job-read-tab" role="tab" data-floor-tab="${escapeHtml(String(floor.page))}" aria-selected="${floor.page === chosen}">${escapeHtml(floor.label)}</button>`).join("")}${busy.map((level) =>
       `<button type="button" class="job-read-tab busy" role="tab" aria-selected="false" disabled>${escapeHtml(`${level} · tracing…`)}</button>`).join("")}</div>` : "";
-  let index = 0;
-  const drawing = planSvg(plan).replace(/<figure class="job-plan-page">/g, () => {
-    const floor = floors[index++];
-    return `<figure class="job-plan-page" data-floor="${floor?.page ?? ""}"${floor && floor.page !== chosen ? " hidden" : ""}>`;
-  });
+  const drawing = planSvg(plan, { shownPage: chosen ?? null });
   return `<div class="job-read-plan-head"><h2 id="found-title">${header.state === "done" ? "What Archie found" : "Found so far"}</h2>${total ? `<span class="job-caption" data-plan-total>${escapeHtml(total)}</span>` : ""}</div>
       ${tabs}
       <div class="job-read-drawing">${drawing}</div>
@@ -636,8 +624,8 @@ function bindFloorTabs(projectId) {
       const page = Number(tab.dataset.floorTab);
       selectedFloors.set(projectId, page);
       document.querySelectorAll("[data-floor-tab]").forEach((other) => other.setAttribute("aria-selected", String(other === tab)));
-      document.querySelectorAll(".job-read-plan .job-plan-page[data-floor]").forEach((figure) => {
-        figure.hidden = Number(figure.dataset.floor) !== page;
+      document.querySelectorAll(".job-read-plan .job-plan-page[data-page]").forEach((figure) => {
+        figure.hidden = Number(figure.dataset.page) !== page;
       });
     });
   });
@@ -689,10 +677,6 @@ function bindStageButtons(projectId, container) {
   container.querySelectorAll("[data-recover]").forEach((button) => {
     button.addEventListener("click", () => recover(projectId, button, { endpoint: button.dataset.recover,
       action: button.dataset.action, kind: button.dataset.kind, runId: button.dataset.runId }));
-  });
-  container.querySelectorAll("[data-read-stop]").forEach((button) => {
-    button.addEventListener("click", () => recover(projectId, button, { endpoint: button.dataset.readStop,
-      action: "restart", kind: button.dataset.kind, runId: button.dataset.runId }));
   });
   const retry = async (button, endpoint, body) => {
     const same = sameEndpoint(endpoint);
@@ -748,16 +732,12 @@ function watchStages(projectId, data, status, plan) {
     bindStageButtons(projectId, list);
     const stepList = document.querySelector("[data-read-steps]");
     if (stepList) {
-      stepList.innerHTML = stepsMarkup(steps);
+      stepList.innerHTML = stepsMarkup(steps, projectId);
       bindStageButtons(projectId, stepList);
     }
     const top = document.querySelector("[data-read-status]");
     if (top) top.outerHTML = headerMarkup(header, steps, next, plan, projectId);
-    const stop = document.querySelector("[data-read-stop-slot]");
-    if (stop) {
-      stop.innerHTML = stopMarkup(header, next);
-      bindStageButtons(projectId, stop);
-    }
+    fillFromSummary(getLastSummary(projectId));
     updateActivity(document.querySelector("[data-ai-activity]"), next, projectId);
     const sentence = document.querySelector(".job-status");
     if (sentence) sentence.textContent = sentenceFor(next, status, plan);
@@ -780,7 +760,7 @@ export async function renderDrawings(project, projectId) {
     ${headerMarkup(header, steps, data, plan, projectId)}
     <div class="job-read-grid">
     <section class="job-panel job-read-steps" aria-label="Steps">
-      <ol class="job-read-step-list" data-read-steps>${stepsMarkup(steps)}</ol>
+      <ol class="job-read-step-list" data-read-steps>${stepsMarkup(steps, projectId)}</ol>
       <div class="job-read-foot">
         <details class="job-read-detail" data-read-detail data-stage-details="read-detail" ${detailOpen ? "open" : ""}>
           <summary>What the AI is doing</summary>
@@ -797,7 +777,6 @@ export async function renderDrawings(project, projectId) {
             ${facts(status, plan)}
           </div>
         </details>
-        <div class="job-read-stop-slot" data-read-stop-slot>${stopMarkup(header, data)}</div>
       </div>
     </section>
     <section class="job-panel job-found-panel job-read-plan" aria-labelledby="found-title">
@@ -805,7 +784,7 @@ export async function renderDrawings(project, projectId) {
     </section>
     </div>
   </div>`;
-  const onSummary = (event) => fillFacts(event.detail);
+  const onSummary = (event) => fillFromSummary(event.detail);
   return {
     content,
     status,
@@ -817,12 +796,10 @@ export async function renderDrawings(project, projectId) {
       bindActivity(document.querySelector("[data-ai-activity]"), projectId);
       bindStageButtons(projectId, document.querySelector(".job-progress-panel") || document);
       bindFloorTabs(projectId);
-      if (header.state === "done") {
-        fillFacts(getLastSummary(projectId));
-        window.removeEventListener("archie:summary", fillFactsListener);
-        fillFactsListener = onSummary;
-        window.addEventListener("archie:summary", fillFactsListener);
-      }
+      fillFromSummary(getLastSummary(projectId));
+      window.removeEventListener("archie:summary", fillFactsListener);
+      fillFactsListener = onSummary;
+      window.addEventListener("archie:summary", fillFactsListener);
       watchStages(projectId, data, status, plan);
     },
   };

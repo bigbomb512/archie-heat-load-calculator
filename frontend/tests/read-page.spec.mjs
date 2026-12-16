@@ -14,9 +14,8 @@ const DONE = {
 };
 
 // stages: an object whose values may change during the test (each GET reads the current value).
-async function read(page, { stages = {}, done = false, currentPlan = plan } = {}) {
-  await mockDesk(page, { currentPlan: { ...currentPlan, status: { ...currentPlan.status, stage: "drawings", phase1_complete: done } },
-    data: summary({ todos: [], counts: { total: 2, by_step: {} } }) });
+async function read(page, { stages = {}, done = false, currentPlan = plan, data = summary({ todos: [], counts: { total: 2, by_step: {} } }) } = {}) {
+  await mockDesk(page, { currentPlan: { ...currentPlan, status: { ...currentPlan.status, stage: "drawings", phase1_complete: done } }, data });
   const live = Object.assign(stages, { ...DONE, ...stages });
   const posts = [];
   for (const endpoint of Object.keys(DONE)) {
@@ -83,11 +82,12 @@ test("plan key doesn't overlap the site block", async ({ page }) => {
   expect(new Set(tops).size).toBe(1);
 });
 
-test("running job shows the current step spinning and Stop", async ({ page }) => {
+// Ruling, fix round 1: no Stop button (the server has no stop; its restart re-runs paid work).
+test("running job shows the current step spinning and no Stop", async ({ page }) => {
   // Ground floor traced; the first floor's rooms have no outline yet.
   const running = { ...plan, rooms: plan.rooms.map((room) => room.level === "First" ? { ...room, has_outline: false } : room),
     outlines: plan.outlines.filter((outline) => outline.page === 1) };
-  const { posts } = await read(page, { currentPlan: running, stages: {
+  await read(page, { currentPlan: running, stages: {
     "drawing-tasks": { status: "running", step_state: "active", job_id: "run-7", current_task_label: "Trace Living",
       task_number: 1, tasks_in_round: 3, rounds: 1, recovery: { action: "restart", label: "Restart this step", reason: "" } },
     "skill-workflow": { status: "none", step_state: "waiting" },
@@ -109,14 +109,8 @@ test("running job shows the current step spinning and Stop", async ({ page }) =>
   await expect(page.getByRole("tab", { name: "Ground" })).toHaveAttribute("aria-selected", "true");
   await expect(page.getByRole("tab", { name: "First · tracing…" })).toBeDisabled();
   await expect(page.getByRole("link", { name: "Go to Review" })).toHaveCount(0);
-  const stop = page.getByRole("button", { name: "Stop and restart" });
-  await expect(stop).toBeVisible();
-  await stop.click();
-  await expect.poll(() => posts.length).toBe(1);
-  expect(posts[0]).toEqual({ endpoint: "drawing-tasks", body: { project_id: projectId, action: "restart", expected_run_id: "run-7" } });
-  // While the old work ends, the button stays in place, disabled, and says what is happening.
-  await expect(page.getByRole("button", { name: "Restarting…" }).first()).toBeDisabled();
-  await expect(page.locator("[data-read-stop-slot]")).toContainText("Restart requested.");
+  await expect(page.getByRole("button", { name: /Stop/ })).toHaveCount(0);
+  await expect(page.locator("[data-read-stop-slot], .job-read-stop")).toHaveCount(0);
 });
 
 test("stopped step shows Try again that posts the retry", async ({ page }) => {
@@ -177,4 +171,79 @@ test("page does not navigate on finish", async ({ page }) => {
   await page.waitForTimeout(1000);
   expect(page.url()).toMatch(/#\/job\/[^/]+\/drawings$/);
   await expect(page.getByRole("link", { name: "Go to Review" })).toHaveCount(1);
+});
+
+test("the done step lines and facts share the summary's numbers, one per concept", async ({ page }) => {
+  const data = summary({ todos: [], counts: { total: 2, by_step: {} } });
+  data.coverage = data.coverage.map((cell) => cell.key === "names" ? { ...cell, text: "2 to confirm" } : cell);
+  await read(page, { done: true, data, currentPlan: { ...plan, status: { ...plan.status, weather_location: "Sydney" } } });
+  await expect(page.locator('[data-read-step="trace"]')).toContainText("3 rooms on 2 floors · 1 of 3 windows placed");
+  await expect(page.locator('[data-read-step="check"]')).toContainText("Site: Sydney weather · 2 names to confirm");
+  await expect(page.locator("[data-read-facts]")).toContainText("1 of 3windows on walls");
+  await expect(page.getByText(/items to confirm/)).toHaveCount(0);
+});
+
+test("the title sits close under the summary, with no empty space between", async ({ page }) => {
+  await read(page, { done: true, data: summary() });   // one to-do: the hidden list fills the to-do slot
+  const strip = await page.locator("[data-job-summary]").boundingBox();
+  const title = await page.locator("[data-read-status]").boundingBox();
+  expect(title.y - (strip.y + strip.height)).toBeLessThanOrEqual(40);
+});
+
+test("a saved Phase 1 load with silent stage files reads as finished", async ({ page }) => {
+  const empty = Object.fromEntries(Object.keys(DONE).map((key) => [key, {}]));
+  await read(page, { done: true, stages: empty });
+  await expect(page.locator("[data-read-status] h1")).toHaveText("The drawings are read");
+  await expect(page.locator("[data-read-step].done")).toHaveCount(4);
+  await expect(page.getByRole("link", { name: "Go to Review" })).toHaveCount(1);
+});
+
+// Steps that need the person: not a tick, not waiting; the step shows its note and the stage list's own control.
+async function needsYou(page, key) {
+  await expect(page.locator("[data-read-status] h1")).toHaveText("Archie needs you");
+  await expect(page.locator("[data-read-status]")).not.toContainText("hasn't started");
+  const step = page.locator(`[data-read-step="${key}"]`);
+  await expect(step).toHaveClass(/\baction\b/);
+  await expect(step.locator(".job-read-icon")).not.toHaveText("✓");
+  await expect(step.locator(".job-read-note")).toBeVisible();
+  await expect(page.getByRole("link", { name: "Go to Review" })).toHaveCount(0);
+  return step;
+}
+
+test("Calculate now offered: the load step needs you and posts the Calculate now request", async ({ page }) => {
+  const { posts } = await read(page, { stages: {
+    "job-calculation": { status: "none", step_state: "waiting", readiness: { ready: true }, offer_start: true } } });
+  const step = await needsYou(page, "load");
+  await expect(step).toContainText("The building load hasn't started.");
+  await step.getByRole("button", { name: "Calculate now" }).click();
+  await expect.poll(() => posts.length).toBe(1);
+  expect(posts[0]).toEqual({ endpoint: "job-calculation", body: { project_id: projectId, phase: "phase1_base_room", reviewer: "Job workspace" } });
+});
+
+test("a stale room and site check needs you, even with a saved load, and posts its Try again", async ({ page }) => {
+  const { posts } = await read(page, { done: true, stages: {
+    "skill-workflow": { status: "stale", step_state: "waiting", recovery: { action: "resume", label: "Try again", reason: "" } } } });
+  const step = await needsYou(page, "check");
+  await step.getByRole("button", { name: "Try again" }).click();
+  await expect.poll(() => posts.length).toBe(1);
+  expect(posts[0]).toEqual({ endpoint: "skill-workflow", body: { project_id: projectId, action: "resume", scope: "phase1_envelope" } });
+});
+
+test("a queued drawing question needs you and posts Check and resume", async ({ page }) => {
+  const { posts } = await read(page, { stages: {
+    "drawing-tasks": { status: "done", step_state: "done", answered: 45, waiting_tasks: 1,
+      recovery: { action: "resume", label: "Check and resume", reason: "1 drawing question added after the last run is waiting to be sent." } } } });
+  const step = await needsYou(page, "trace");
+  await expect(step.locator(".job-read-note")).toHaveText("1 drawing question added after the last run is waiting to be sent.");
+  await step.getByRole("button", { name: "Check and resume" }).click();
+  await expect.poll(() => posts.length).toBe(1);
+  expect(posts[0]).toEqual({ endpoint: "drawing-tasks", body: { project_id: projectId, action: "resume" } });
+});
+
+test("a model check stopped at its limit needs you and links to Fix the remaining rooms", async ({ page }) => {
+  await read(page, { stages: {
+    "phase1-supervisor": { status: "done", step_state: "done", stopped_at_limit: true, stop_reason: "cycle_limit", gaps_remaining: 4, exceptions: [] } } });
+  const step = await needsYou(page, "check");
+  await expect(step).toContainText("4 gaps still open");
+  await expect(step.getByRole("link", { name: "Fix the remaining rooms" })).toHaveAttribute("href", `#/job/${projectId}/fix`);
 });

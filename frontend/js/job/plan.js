@@ -377,7 +377,7 @@ export function renderPage(plan, page, options = {}) {
     ? `<p class="job-plan-small"><span>Numbered on the plan:</span> ${unlabelled.map((row) => `<span class="job-plan-chip" data-plan-key="${row.number}"><b class="job-plan-key-num" aria-hidden="true">${row.number}</b>${escapeHtml(row.name)}${row.detail ? ` <small>${escapeHtml(row.detail)}</small>` : ""}</span>`).join(" ")}</p>`
     : "";
   const accessibleName = outlines.map((outline) => shownName(outline, heading)).join(", ");
-  return `<figure class="job-plan-page">${title}<svg class="job-plan" viewBox="${bounds.x} ${bounds.y} ${bounds.width} ${bounds.height}"${options.widthShare && options.widthShare < 0.999 ? ` style="width:${(options.widthShare * 100).toFixed(1)}%"` : ""} role="${options.desk ? "group" : "img"}" aria-label="Plan page ${page.page}${page.title ? `: ${escapeHtml(page.title)}` : ""}${accessibleName ? `, rooms: ${escapeHtml(accessibleName)}` : ""}" xmlns="http://www.w3.org/2000/svg"><defs><pattern id="${patternId}" width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><line x1="0" y1="0" x2="0" y2="8" stroke="#9AAAB3" stroke-width="2"/></pattern></defs><g class="job-plan-walls">${walls}</g>${polygons}${lineLayer}${windowMarks}<g class="job-plan-labels">${labels.join("")}</g></svg>${small}</figure>`;
+  return `<figure class="job-plan-page" data-page="${escapeHtml(String(page.page))}"${options.hidden ? " hidden" : ""}>${title}<svg class="job-plan" viewBox="${bounds.x} ${bounds.y} ${bounds.width} ${bounds.height}"${options.widthShare && options.widthShare < 0.999 ? ` style="width:${(options.widthShare * 100).toFixed(1)}%"` : ""} role="${options.desk ? "group" : "img"}" aria-label="Plan page ${page.page}${page.title ? `: ${escapeHtml(page.title)}` : ""}${accessibleName ? `, rooms: ${escapeHtml(accessibleName)}` : ""}" xmlns="http://www.w3.org/2000/svg"><defs><pattern id="${patternId}" width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><line x1="0" y1="0" x2="0" y2="8" stroke="#9AAAB3" stroke-width="2"/></pattern></defs><g class="job-plan-walls">${walls}</g>${polygons}${lineLayer}${windowMarks}<g class="job-plan-labels">${labels.join("")}</g></svg>${small}</figure>`;
 }
 
 export function planSvg(
@@ -387,6 +387,7 @@ export function planSvg(
     selectedRoom = "",
     onSelect = null,
     shadeLoads = false,
+    shownPage = null,   // every floor is drawn; all but this one start hidden (the Read page's floor tabs)
   } = {},
 ) {
   const availablePages = (plan.pages || []).filter((page) =>
@@ -408,7 +409,7 @@ export function planSvg(
   const widest = Math.max(...bounds.map((box) => box.width));
   const markup = `<div class="job-plans">${pages
     .map((page, index) =>
-      renderPage(plan, page, { selectedRoom, shadeLoads, bounds: bounds[index], scaleWidth: widest, widthShare: pages.length > 1 ? bounds[index].width / widest : 1 }))
+      renderPage(plan, page, { selectedRoom, shadeLoads, hidden: shownPage != null && page.page !== shownPage, bounds: bounds[index], scaleWidth: widest, widthShare: pages.length > 1 ? bounds[index].width / widest : 1 }))
     .join("")}</div>`;
   requestAnimationFrame(() => {
     document.querySelectorAll(".job-plan [data-room-id]").forEach((element) => {

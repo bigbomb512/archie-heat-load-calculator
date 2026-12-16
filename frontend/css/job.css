@@ -2772,7 +2772,7 @@ body.job-preview {
 
 /* Read (layout A, mockup read-page-plan.png): a header with the state, four plain steps on the left, the plan on the
    right; the AI detail (the full stage list, the site block) behind one "What the AI is doing" disclosure. */
-.job-read-page { padding-top: 4px; }
+.job-read-page { padding-top: 0; }
 .job-read-status { margin: 0 0 24px; }
 .job-read-status.done { display: flex; align-items: center; gap: 28px; flex-wrap: wrap; }
 .job-read-title { min-width: 0; }
@@ -2799,8 +2799,13 @@ body.job-preview {
 .job-read-icon.done { background: var(--ink); border-color: var(--ink); }
 .job-read-icon.now { border: 3px solid var(--ink); border-right-color: transparent; animation: job-spin 1s linear infinite; }
 .job-read-icon.stopped { background: var(--desk-amber); border-color: var(--desk-amber); }
+/* Needs the person (Calculate now, a stale check, a queued question, a check stopped at its limit): not a tick. */
+.job-read-icon.action { background: var(--needs); border-color: var(--needs-ink); color: var(--needs-ink); }
+a.job-button.job-read-retry { display: inline-flex; }
+/* The to-do list lives in this slot but starts hidden: an empty slot takes no room above the Read header. */
+.job-preview .job-main[data-step="drawings"] > [data-todo-slot]:not(:has(> :not([hidden]))) { display: none; }
 .job-preview .job-read-retry { min-height: 32px; margin-top: 10px; padding: 6px 13px; font-size: 13px; border-radius: 6px; }
-.job-read-foot { position: relative; margin-top: 18px; padding-top: 16px; border-top: 1px solid var(--line-soft); min-height: 40px; }
+.job-read-foot { margin-top: 18px; padding-top: 16px; border-top: 1px solid var(--line-soft); }
 .job-read-detail > summary { display: inline-flex; align-items: center; min-height: 36px; padding-right: 8px; cursor: pointer;
   list-style: none; color: var(--ink-2); font-size: 14px; text-decoration: underline; text-underline-offset: 2px; }
 .job-read-detail > summary::-webkit-details-marker { display: none; }
@@ -2809,10 +2814,6 @@ body.job-preview {
 .job-read-detail-body { margin-top: 12px; }
 .job-read-detail-body .job-status { font-size: 14px; margin: 0 0 8px; }
 .job-read-detail-body .job-facts { grid-template-columns: minmax(0, 1fr); margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--line-soft); }
-.job-read-stop-slot { position: absolute; top: 16px; right: 0; text-align: right; }
-.job-read-stop-slot:empty { display: none; }
-.job-preview .job-read-stop { min-height: 36px; padding: 7px 16px; font-size: 14px; font-weight: 600; border-color: var(--line); border-radius: 9px; }
-.job-read-stop-slot .job-note { margin: 4px 0 0; max-width: 220px; }
 .job-read-plan-head { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; margin: 0 0 6px; }
 .job-preview .job-read-plan-head h2 { font-size: 16px; margin: 0; }
 .job-read-plan-head .job-caption { margin: 0; color: var(--ink-3); }

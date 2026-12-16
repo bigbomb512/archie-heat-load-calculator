@@ -13,7 +13,7 @@ test("finished job gives four done steps", () => {
     "Read the pages", "Trace the rooms and windows", "Check room names and the site", "Work out each room's load"]);
   assert.deepEqual(steps.map((step) => step.state), ["done", "done", "done", "done"]);
   assert.match(steps[0].line, /^9 pages read/);
-  assert.match(steps[1].line, /Ground floor: \d+ rooms/);
+  assert.match(steps[1].line, /^\d+ rooms on 2 floors$/);   // ruling, fix round 1: was /Ground floor: \d+ rooms/
   assert.match(steps[3].line, /^Building load ready · 1 room needs an answer$/);
   assert.ok(steps.every((step) => step.retry === null));
   assert.equal(readHeader(finished()).state, "done");
@@ -154,17 +154,81 @@ test("a stopped calculation retries Phase 1 and a stopped equipment search retri
     { endpoint: "/api/page-extraction", action: "retry", kinds: ["equipment_appliances"] });
 });
 
-test("finished trace line counts the traced rooms, as the plan does", () => {
+test("finished trace line counts the traced rooms and their floors, as the plan does", () => {
   const data = finished();
   const traced = data.plan.rooms.filter((room) => room.has_outline);
-  const count = (level) => traced.filter((room) => room.level === level).length;
-  assert.match(readSteps(data)[1].line, new RegExp(`First floor: ${count("First")} rooms`));
-  assert.match(readSteps(data)[1].line, new RegExp(`Ground floor: ${count("Ground")} rooms`));
+  assert.equal(readSteps(data)[1].line, `${traced.length} rooms on 2 floors`);
 });
 
-test("floors are listed from the ground up", () => {
-  assert.match(readSteps(finished())[1].line, /^Ground floor: \d+ rooms · First floor: \d+ rooms$/);
-  const data = finished();
+test("while tracing, floors are listed from the ground up with their traced rooms", () => {
+  const data = load("rooms-working-derived-from-demo-job");
+  const ground = data.plan.rooms.filter((room) => room.level === "Ground" && room.has_outline).length;
+  assert.equal(readSteps(data)[1].line, `Ground floor: ${ground} rooms · First floor: tracing now`);
   data.plan.rooms = [{ level: "Second", has_outline: true }, { level: "Basement", has_outline: true }, { level: "Ground", has_outline: true }];
-  assert.match(readSteps(data)[1].line, /^Basement floor: 1 room · Ground floor: 1 room · Second floor: 1 room$/);
+  assert.equal(readSteps(data)[1].line, "Basement floor: 1 room · Ground floor: 1 room · Second floor: 1 room");
+});
+
+test("the check step's line names the site only: the count to confirm comes from the summary", () => {
+  assert.equal(readSteps(finished())[2].line, "Site: Sydney weather");
+});
+
+// Steps that need the person: never a tick, never plain waiting; each carries the stage list's own control.
+const needs = (data, key) => readSteps(data).find((step) => step.key === key);
+
+test("Calculate now offered: the load step needs you, with the Calculate now request", () => {
+  const data = finished();
+  data.calculation = { status: "none", step_state: "waiting", readiness: { ready: true }, offer_start: true };
+  const load = needs(data, "load");
+  assert.equal(load.state, "action");
+  assert.equal(load.label, "Calculate now");
+  assert.deepEqual(load.retry, { endpoint: "/api/job-calculation", phase: "phase1_base_room", reviewer: "Job workspace" });
+  assert.match(load.line, /hasn't started/);
+  const header = readHeader(data);
+  assert.equal(header.state, "action");
+  assert.equal(header.title, "Archie needs you");
+  assert.doesNotMatch(header.line, /hasn't started/);
+});
+
+test("a stale room and site check needs you, with its Try again request", () => {
+  const data = finished();
+  data.envelope = { status: "stale", step_state: "waiting", recovery: { action: "resume", label: "Try again", reason: "" } };
+  const check = needs(data, "check");
+  assert.equal(check.state, "action");
+  assert.equal(check.label, "Try again");
+  assert.deepEqual(check.retry, { endpoint: "/api/skill-workflow", action: "resume", scope: "phase1_envelope" });
+  assert.match(check.line, /changed/);
+  assert.equal(readHeader(data).state, "action");
+});
+
+test("a queued drawing question needs you, with Check and resume", () => {
+  const data = finished();
+  data.rooms = { ...data.rooms, step_state: "done", waiting_tasks: 1,
+    recovery: { action: "resume", label: "Check and resume", reason: "1 drawing question added after the last run is waiting to be sent." } };
+  const trace = needs(data, "trace");
+  assert.equal(trace.state, "action");
+  assert.equal(trace.label, "Check and resume");
+  assert.deepEqual(trace.retry, { endpoint: "/api/drawing-tasks", action: "resume" });
+  assert.equal(trace.line, "1 drawing question added after the last run is waiting to be sent.");
+  // Sent by the model check instead: nothing for the person to do.
+  data.rooms.follow_up_sender = "model check";
+  assert.notEqual(needs(data, "trace").state, "action");
+});
+
+test("a model check stopped at its limit needs you, with Fix the remaining rooms", () => {
+  const data = finished();
+  data.supervisor = { ...data.supervisor, step_state: "done", stopped_at_limit: true, gaps_remaining: 4 };
+  const check = needs(data, "check");
+  assert.equal(check.state, "action");
+  assert.equal(check.label, "Fix the remaining rooms");
+  assert.equal(check.retry, null);
+  assert.equal(check.next, "fix");
+  assert.match(check.line, /4 gaps/);
+});
+
+test("waiting with steps already done never says Archie hasn't started", () => {
+  const data = finished();
+  data.calculation = { status: "none", step_state: "waiting", readiness: { ready: false } };
+  const header = readHeader(data);
+  assert.equal(header.state, "waiting");
+  assert.doesNotMatch(`${header.title} ${header.line}`, /hasn't started reading/);
 });
