@@ -1,4 +1,5 @@
 import { getJson, sendJson, escapeHtml, fmt, labelBadge, plainNote } from "./api.js";
+import { runCalculationAndWait, STILL_SAVING } from "./calculation.js";
 import { planSvg } from "./plan.js";
 import { reportSheet, bindReportSheet } from "./report.js";
 
@@ -907,18 +908,14 @@ export async function renderResults(projectId) {
                 "A calculation is already running. Wait for it to finish before retrying.",
               );
             }
-            let job = await sendJson("/api/job-calculation", {
-              project_id: projectId,
-              phase: "full",
-              reviewer: "Job workspace",
-            });
-            while (["queued", "running"].includes(job.status)) {
+            const saved = await runCalculationAndWait(projectId, "full", "Job workspace", () => {
               if (line) line.textContent = "Calculating the final load…";
-              await new Promise((resolve) => setTimeout(resolve, 2000));
-              job = await getJson(`/api/job-calculation${query(projectId)}`);
+            });
+            if (!saved) {
+              if (line) line.textContent = STILL_SAVING;
+              button.disabled = false;
+              return;
             }
-            if (job.status !== "done")
-              throw new Error(job.error || "The final load did not update.");
             location.reload();
           } catch (error) {
             if (line) line.textContent = error.message;

@@ -606,7 +606,7 @@ export function bindRoomActions(projectId, room, plan, status, uses, options = {
         navigate(projectId, "rooms", room.room_id);
       } catch (error) {
         // A failed update must not read as a failed save: saving again only retries the update.
-        message.textContent = saved
+        message.textContent = error.stillSaving ? error.message : saved
           ? `Saved, but the load didn't update: ${error.message} Save again to retry the update.`
           : error.message;
         message.setAttribute("role", "alert");

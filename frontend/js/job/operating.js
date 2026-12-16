@@ -1,4 +1,5 @@
 import { getJson, sendJson, escapeHtml, fmt, navigate } from "./api.js";
+import { runCalculationAndWait, STILL_SAVING } from "./calculation.js";
 import { planSvg, lineLegend } from "./plan.js";
 
 const query = (projectId) => `?project_id=${encodeURIComponent(projectId)}`;
@@ -338,12 +339,10 @@ export async function renderOperating(projectId) {
         if (button) button.disabled = true;
         if (line) line.textContent = "Calculating the final room loads…";
         try {
-          let job = await sendJson("/api/job-calculation", { project_id: projectId, phase: "full", reviewer: "Job workspace" });
-          while (["queued", "running"].includes(job.status)) {
-            await new Promise((resolve) => setTimeout(resolve, 2000));
-            job = await getJson(`/api/job-calculation${query(projectId)}`);
+          if (!(await runCalculationAndWait(projectId, "full", "Job workspace"))) {
+            if (line) line.textContent = STILL_SAVING;
+            return;
           }
-          if (job.status !== "done") throw new Error(job.error || "The final load calculation did not finish.");
           navigate(projectId, "results");
         } catch (error) {
           if (line) line.textContent = `Could not finish the final load: ${error.message}`;

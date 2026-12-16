@@ -23,3 +23,28 @@ export async function runCalculation(projectId, phase, reviewer, onWait = () => 
   if (job.status !== "done") throw new Error(job.error || "The load didn't update.");
   return job;
 }
+
+// A finished calculation's worker is still saving the view the pages read for a few seconds, and until it has, the
+// summary answers the old figures with view_updating: true (backend/calculation_service.view_updating). Every path that
+// starts a calculation waits here before it refreshes, so the page it redraws shows the new figures.
+export const STILL_SAVING = "Archie is still saving the new figures. Refresh the page in a moment.";
+export const FRESH_WAIT = { tries: 20, ms: 2000 };
+export async function waitForFreshView(projectId) {
+  for (let attempt = 0; attempt <= FRESH_WAIT.tries; attempt++) {
+    let summary;
+    try {
+      summary = await getJson(`/api/job-summary?project_id=${encodeURIComponent(projectId)}`);
+    } catch {
+      return true; // can't tell: the page's own refresh will report a failing summary
+    }
+    if (!summary.view_updating) return true;
+    if (attempt < FRESH_WAIT.tries) await new Promise((resolve) => setTimeout(resolve, FRESH_WAIT.ms));
+  }
+  return false;
+}
+
+// runCalculation, then wait for the fresh view. Resolves true when the new figures are readable, false when the wait ran out.
+export async function runCalculationAndWait(projectId, phase, reviewer, onWait) {
+  await runCalculation(projectId, phase, reviewer, onWait);
+  return waitForFreshView(projectId);
+}

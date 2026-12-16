@@ -3,7 +3,7 @@
 // hasn't been calculated stays "Not calculated" with the reason.
 import { labelBadge, getJson, sendJson, escapeHtml, fmt, navigate } from "./api.js";
 import { updateFrameSummary } from "./frame.js";
-import { runCalculation } from "./calculation.js";
+import { runCalculationAndWait, STILL_SAVING } from "./calculation.js";
 
 const query = (projectId) => `?project_id=${encodeURIComponent(projectId)}`;
 const SHOWN = 4;
@@ -22,9 +22,6 @@ const STATE_BADGE = {
 let lastShown = { projectId: "", html: "", todos: "", summary: null };
 // What the last fix saved, shown once after the step is drawn again.
 let flash = { projectId: "", text: "" };
-// After a calculation: the server may still serve the old saved view for a few seconds (view_updating), so the summary
-// is asked again until it is current.
-let waitingFresh = { projectId: "", left: 0 };
 
 function storageGet(key) {
   try {
@@ -165,7 +162,7 @@ export function summaryHtml(summary, projectId) {
 }
 
 async function runCalculationWithNote(projectId, phase, message) {
-  await runCalculation(projectId, phase, "To-do list", () => {
+  return runCalculationAndWait(projectId, phase, "To-do list", () => {
     message.textContent = "Updating the load… this takes about half a minute.";
   });
 }
@@ -222,9 +219,8 @@ export async function act(button, summary, projectId, host) {
       flash = { projectId, text: message.textContent };
     } else if (type === "recalculate") {
       message.textContent = "Updating the load…";
-      await runCalculationWithNote(projectId, action.phase || "full", message);
-      waitingFresh = { projectId, left: 20 };
-      message.textContent = "The load is up to date.";
+      const fresh = await runCalculationWithNote(projectId, action.phase || "full", message);
+      message.textContent = fresh ? "The load is up to date." : STILL_SAVING;
       flash = { projectId, text: message.textContent };
     }
     refreshPage();
@@ -369,10 +365,6 @@ export async function loadJobSummary(projectId, isCurrent = () => true) {
     flash = { projectId: "", text: "" };
     lastShown = { projectId, html, todos, summary };
     show(lastShown, saved);
-    if (waitingFresh.projectId === projectId) {
-      if (summary.view_updating && waitingFresh.left-- > 0) setTimeout(() => { if (isCurrent() && host.isConnected) loadJobSummary(projectId, isCurrent); }, 2000);
-      else waitingFresh = { projectId: "", left: 0 };
-    }
   } catch (error) {
     if (!isCurrent() || !host.isConnected) return;
     if (todoSlot) todoSlot.innerHTML = "";

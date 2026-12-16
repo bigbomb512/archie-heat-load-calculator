@@ -33,13 +33,12 @@ class SummaryTests(unittest.TestCase):
              patch.object(service.contractor_report, "ducted", return_value={"suggested": "1 × 10 kW"}):
             return service.get(None, {"id": "job", **({"review_dir": review_dir} if review_dir else {})})
 
-    def test_summary_says_when_the_saved_view_is_still_updating(self):
-        # A finished calculation's worker process is still saving the new view for a few seconds; the page asks again.
-        from backend import job_runner
-        with patch.object(job_runner, "folder_busy", return_value=True):
+    def test_summary_carries_the_calculations_view_updating_flag(self):
+        with patch.object(service.calculation_service, "view_updating", return_value=True) as asked:
             self.assertIs(self.summary([room("bed", "Bedroom 1")])["view_updating"], True)
+            asked.assert_called_once()
             self.assertIs(self.summary([room("bed", "Bedroom 1")], review_dir=None)["view_updating"], False)
-        with patch.object(job_runner, "folder_busy", return_value=False):
+        with patch.object(service.calculation_service, "view_updating", return_value=False):
             self.assertIs(self.summary([room("bed", "Bedroom 1")])["view_updating"], False)
 
     def test_normal_rooms_have_no_room_todos(self):
@@ -413,3 +412,69 @@ class ReadinessInSummaryTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ViewUpdatingTests(unittest.TestCase):
+    """calculation_service.view_updating reads real job records, never the folder-busy check."""
+
+    def setUp(self):
+        import subprocess, sys, time, os
+        self.dir = tempfile.TemporaryDirectory()
+        self.root = Path(self.dir.name)
+        self.project = {"id": "job", "review_dir": str(self.root)}
+        self.sleeper = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+        self.addCleanup(self.sleeper.wait)
+        self.addCleanup(self.sleeper.kill)
+        self.addCleanup(self.dir.cleanup)
+        self.finished = time.time() - 5
+        self.os = os
+
+    def write_job(self, name, status="done", pid=None, finished=True):
+        pid = self.sleeper.pid if pid is None else pid
+        from datetime import datetime, timezone
+        record = {"status": status, "pid": pid, "worker_pid": pid}
+        if finished:
+            record["finished_at"] = datetime.fromtimestamp(self.finished).astimezone().isoformat(timespec="seconds")
+        (self.root / name).write_text(json.dumps(record), encoding="utf-8")
+
+    def write_view(self, age):
+        path = self.root / ".workspace_view.cache"
+        path.write_text("{}", encoding="utf-8")
+        stamp = self.finished + age
+        self.os.utime(path, (stamp, stamp))
+
+    def test_calculation_done_with_its_worker_alive_and_view_older_than_the_run(self):
+        self.write_job("calculation_job.json")
+        self.write_view(-60)
+        self.assertTrue(service.calculation_service.view_updating(self.project))
+
+    def test_no_saved_view_yet_counts_as_updating(self):
+        self.write_job("calculation_job.json")
+        self.assertTrue(service.calculation_service.view_updating(self.project))
+
+    def test_view_written_after_the_run_is_not_updating(self):
+        self.write_job("calculation_job.json")
+        self.write_view(+3)
+        self.assertFalse(service.calculation_service.view_updating(self.project))
+
+    def test_another_jobs_live_worker_is_not_the_calculations_view(self):
+        self.write_job("assumption_range_job.json", status="running")
+        self.write_job("drawing_tasks_job.json", status="running")
+        self.write_job("calculation_job.json", pid=2 ** 22 + 12345)
+        self.write_view(-60)
+        self.assertFalse(service.calculation_service.view_updating(self.project))
+
+    def test_range_run_alive_and_calculation_never_run(self):
+        self.write_job("assumption_range_job.json", status="running")
+        self.assertFalse(service.calculation_service.view_updating(self.project))
+
+    def test_dead_worker_is_not_updating(self):
+        self.sleeper.kill()
+        self.sleeper.wait()
+        self.write_job("calculation_job.json")
+        self.write_view(-60)
+        self.assertFalse(service.calculation_service.view_updating(self.project))
+
+    def test_a_calculation_still_running_is_the_working_state_not_updating(self):
+        self.write_job("calculation_job.json", status="running", finished=False)
+        self.assertFalse(service.calculation_service.view_updating(self.project))

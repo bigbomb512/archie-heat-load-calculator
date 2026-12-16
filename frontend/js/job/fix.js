@@ -1,5 +1,5 @@
 import { getJson, sendJson, escapeHtml, fmt, navigate } from "./api.js";
-import { runCalculation } from "./calculation.js";
+import { runCalculation, waitForFreshView, STILL_SAVING } from "./calculation.js";
 
 // Quick fixes: correct what the drawings got wrong (a room's name, use, area, people, cooled or not; its windows'
 // glass, blinds and shade) and update the load, without reading the drawings again (backend/quick_fix_service.py).
@@ -211,6 +211,11 @@ export async function updateLoadAfterFixes(projectId, status, line) {
     await updateLoad(projectId, "full", line, "Updating the final load…");
     updated = "final";
   }
+  if (updated && !(await waitForFreshView(projectId))) {
+    const error = new Error(STILL_SAVING);
+    error.stillSaving = true;
+    throw error;
+  }
   return updated;
 }
 
@@ -286,7 +291,7 @@ export async function renderFix(projectId) {
           navigate(projectId, await updateLoadAfterFixes(projectId, data.status || {}, line) === "final" ? "results" : "rooms");
         } catch (error) {
           // Once the fixes are saved, a failed update must not read as a failed save: saving again only retries it.
-          line.textContent = saved
+          line.textContent = error.stillSaving ? error.message : saved
             ? `Saved, but the load didn't update: ${error.message} Save again to retry the update.`
             : `Not saved: ${error.message}`;
           save.disabled = false;

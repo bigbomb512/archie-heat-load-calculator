@@ -134,6 +134,32 @@ def status(web, project):
     return {**job, "readiness": readiness, "offer_start": bool(offer), "automatic_start_problem": auto.get("error", "") if offer else ""}
 
 
+def view_updating(project):
+    """True while the calculation's own view is still being written: its record says done, its worker process is
+    still saving the new view, and the saved view is older than the run. While that holds, status polls are served the
+    old saved view (ai_preliminary_service._checked_workspace_view). Reads only the calculation's job record and the
+    saved view's timestamp; other jobs' workers (a range run, drawing tasks) say nothing about it."""
+    import os
+    from datetime import datetime
+    from backend import ai_preliminary_service
+    from backend.job_runner import _process_alive, read_json
+    job = read_json(_JOB.path(project))
+    if job.get("status") != "done":
+        return False
+    if not any(pid != os.getpid() and _process_alive(pid) for pid in (job.get("worker_pid"), job.get("pid"))):
+        return False
+    try:
+        finished = datetime.fromisoformat(str(job.get("finished_at"))).timestamp()
+    except ValueError:
+        return False
+    try:
+        saved = (Path(project["review_dir"]) / ai_preliminary_service.VIEW_CACHE_NAME).stat().st_mtime
+    except OSError:
+        return True
+    # finished_at is whole seconds, so a view saved in the same second as the run is not counted as written after it.
+    return saved < finished + 1
+
+
 # The files whose "finished" write is followed by the Phase 1 hand-off (job_runner and the envelope review). A hand-off
 # can only have been missed if one of them was written after the server's last startup check of that job began.
 HANDOFF_CHECKED_FILE = "phase1_handoff_checked.json"
