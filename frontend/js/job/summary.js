@@ -3,6 +3,7 @@
 // hasn't been calculated stays "Not calculated" with the reason.
 import { labelBadge, getJson, sendJson, escapeHtml, fmt, navigate } from "./api.js";
 import { updateFrameSummary } from "./frame.js";
+import { runCalculation } from "./calculation.js";
 
 const query = (projectId) => `?project_id=${encodeURIComponent(projectId)}`;
 const SHOWN = 4;
@@ -160,16 +161,10 @@ export function summaryHtml(summary, projectId) {
   return `${answerCard(summary, projectId)}${onReview() ? "" : todoList(summary, projectId)}`;
 }
 
-async function runCalculation(projectId, phase, message) {
-  let job = await sendJson("/api/job-calculation", { project_id: projectId, phase, reviewer: "To-do list" });
-  const started = Date.now();
-  while (["queued", "running"].includes(job.status)) {
-    if (Date.now() - started > 600000) throw new Error("The update is still running. Come back to the job to see it finish.");
+async function runCalculationWithNote(projectId, phase, message) {
+  await runCalculation(projectId, phase, "To-do list", () => {
     message.textContent = "Updating the load… this takes about half a minute.";
-    await new Promise((resolve) => setTimeout(resolve, 2000));
-    job = await getJson(`/api/job-calculation${query(projectId)}`);
-  }
-  if (job.status !== "done") throw new Error(job.error || "The load didn't update.");
+  });
 }
 
 function refreshPage() {
@@ -224,7 +219,7 @@ export async function act(button, summary, projectId, host) {
       flash = { projectId, text: message.textContent };
     } else if (type === "recalculate") {
       message.textContent = "Updating the load…";
-      await runCalculation(projectId, action.phase || "full", message);
+      await runCalculationWithNote(projectId, action.phase || "full", message);
       message.textContent = "The load is up to date.";
       flash = { projectId, text: message.textContent };
     }
