@@ -58,21 +58,24 @@ test("stopped Read puts the existing retry first in its main content and keeps i
   await expect(header.getByRole("heading")).toHaveText("Archie stopped");
   const stoppedStep = page.locator("[data-stopped]");
   await expect(stoppedStep).toHaveCount(1);
-  await expect(stoppedStep).toContainText("stopped");
+  // The original assertion (on the header notice before Task 2.2), now on the stopped step, plus its exact reason.
+  await expect(stoppedStep).toContainText("stopped part-way");
+  await expect(stoppedStep.locator(".job-read-note")).toHaveText("The room and site review stopped part-way. Nothing is lost; Archie carries on from where it stopped.");
   expect(await stoppedStep.evaluate(element => Boolean(element.compareDocumentPosition(document.querySelector(".job-stage-list")) & Node.DOCUMENT_POSITION_FOLLOWING))).toBe(true);
   const firstContentButton = page.locator(".job-progress-panel button").first();
   await expect(firstContentButton).toHaveAttribute("data-step-retry", "/api/skill-workflow");
-  // The stage list keeps its own control and its own request.
+  // Original request restored on the visible control: the stage's own recovery action and the envelope scope.
+  await firstContentButton.click();
+  await expect.poll(() => posts.length).toBe(1);
+  expect(posts[0]).toEqual({ endpoint: "skill-workflow", body: { project_id: projectId, action: "resume", scope: "phase1_envelope" } });
+  // The stage list keeps its own control and the same request.
   await openReadDetail(page);
   const retry = page.locator('[data-recover="/api/skill-workflow"]');
   await expect(retry).toHaveCount(1);
+  await expect(retry).toBeEnabled();
   await retry.click();
-  await expect.poll(() => posts.length).toBe(1);
-  expect(posts[0]).toEqual({ endpoint: "skill-workflow", body: { project_id: projectId, action: "resume", scope: "phase1_envelope" } });
-  // The visible step's Try again posts the step's retry (fix round 1).
-  await page.locator('[data-read-step="check"]').getByRole("button", { name: "Try again" }).click();
   await expect.poll(() => posts.length).toBe(2);
-  expect(posts[1]).toEqual({ endpoint: "skill-workflow", body: { project_id: projectId, action: "retry" } });
+  expect(posts[1]).toEqual({ endpoint: "skill-workflow", body: { project_id: projectId, action: "resume", scope: "phase1_envelope" } });
 });
 
 test("done Read links to Review", async ({ page }) => {

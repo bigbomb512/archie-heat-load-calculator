@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { readSteps, readHeader, pageReadingProblem } from "../js/job/read-steps.js";
+import { readSteps, readHeader, pageReadingProblem, stageAction, groupedGaps } from "../js/job/read-steps.js";
 
 const load = (name) => JSON.parse(readFileSync(new URL(`./fixtures/read-steps/${name}.json`, import.meta.url)));
 const finished = () => load("finished-from-demo-job");
@@ -42,7 +42,8 @@ test("stopped rooms step gives a retry for /api/drawing-tasks", () => {
   const [, trace] = readSteps(data);
   assert.equal(trace.state, "stopped");
   assert.equal(trace.retry.endpoint, "/api/drawing-tasks");
-  assert.equal(trace.retry.action, "retry");
+  // Phase B fix wave (finding A): the step sends the stage's own recovery action, as the stage list does (was "retry").
+  assert.equal(trace.retry.action, "resume");
   assert.match(trace.line, /Nothing is lost; Archie carries on from where it stopped\.$/);
   const header = readHeader(data);
   assert.equal(header.state, "stopped");
@@ -143,15 +144,22 @@ test("finished check step names the site's weather from the plan", () => {
   assert.match(check.line, /^Site: Sydney weather\b/);
 });
 
-test("a stopped calculation retries Phase 1 and a stopped equipment search retries equipment only", () => {
+test("a stopped step sends exactly what the stage list's own control sends", () => {
   const data = finished();
-  data.calculation = { ...data.calculation, step_state: "failed" };
-  assert.deepEqual(readSteps(data)[3].retry,
-    { endpoint: "/api/job-calculation", action: "retry", phase: "phase1_base_room", reviewer: "Job workspace" });
+  data.calculation = { ...data.calculation, step_state: "failed", readiness: { ready: true }, recovery: { label: "Try again" } };
+  assert.deepEqual(readSteps(data)[3].retry, { endpoint: "/api/job-calculation", phase: "phase1_base_room", reviewer: "Job workspace" });
   const other = finished();
-  other.equipment = { status: "failed", step_state: "failed" };
-  assert.deepEqual(readSteps(other)[0].retry,
-    { endpoint: "/api/page-extraction", action: "retry", kinds: ["equipment_appliances"] });
+  other.equipment = { status: "failed", step_state: "failed", recovery: { action: "resume", label: "Try again" } };
+  assert.deepEqual(readSteps(other)[0].retry, { endpoint: "/api/page-extraction", action: "resume", kinds: ["equipment_appliances"] });
+  const envelope = finished();
+  envelope.envelope = { status: "failed", step_state: "failed", recovery: { action: "resume", label: "Try again" } };
+  const check = readSteps(envelope)[2];
+  assert.deepEqual(check.retry, { endpoint: "/api/skill-workflow", action: "resume", scope: "phase1_envelope" });
+  assert.equal(check.label, "Try again");
+  assert.equal(check.line, "The room and site review stopped part-way. Nothing is lost; Archie carries on from where it stopped.");
+  // The same function gives the stage list its control.
+  assert.deepEqual(stageAction(envelope.envelope, "envelope"),
+    { label: "Try again", endpoint: "/api/skill-workflow", body: { action: "resume", scope: "phase1_envelope" }, disabled: false });
 });
 
 test("finished trace line counts the traced rooms and their floors, as the plan does", () => {
@@ -177,7 +185,7 @@ const needs = (data, key) => readSteps(data).find((step) => step.key === key);
 
 test("Calculate now offered: the load step needs you, with the Calculate now request", () => {
   const data = finished();
-  data.calculation = { status: "none", step_state: "waiting", readiness: { ready: true }, offer_start: true };
+  data.calculation = { status: "none", step_state: "waiting", readiness: { ready: true }, offer_start: true, offerStart: true };
   const load = needs(data, "load");
   assert.equal(load.state, "action");
   assert.equal(load.label, "Calculate now");
@@ -231,4 +239,76 @@ test("waiting with steps already done never says Archie hasn't started", () => {
   const header = readHeader(data);
   assert.equal(header.state, "waiting");
   assert.doesNotMatch(`${header.title} ${header.line}`, /hasn't started reading/);
+});
+
+// --- Phase B fix wave ---
+test("B: Calculate now follows the hinted offer, even over a done (stale) calculation", () => {
+  const data = finished();
+  data.calculation = { status: "done", step_state: "done", readiness: { ready: true }, offer_start: true, offerStart: true };
+  const load = readSteps(data)[3];
+  assert.equal(load.state, "action");
+  assert.equal(load.label, "Calculate now");
+  assert.deepEqual(load.retry, { endpoint: "/api/job-calculation", phase: "phase1_base_room", reviewer: "Job workspace" });
+  data.calculation.offerStart = false;     // the raw field alone (Phase 1 already complete) offers nothing
+  assert.notEqual(readSteps(data)[3].state, "action");
+});
+
+test("C: a waiting part that carries a recovery action shows it, never 'Nothing needs you now'", () => {
+  const data = finished();
+  data.rooms = { status: "none", step_state: "waiting", waiting_tasks: 1, recovery: { action: "resume", label: "Check and resume", reason: "" } };
+  const trace = readSteps(data)[1];
+  assert.equal(trace.state, "action");
+  assert.deepEqual(trace.retry, { endpoint: "/api/drawing-tasks", action: "resume" });
+  assert.doesNotMatch(readHeader(data).line, /Nothing needs you now/);
+  const other = finished();
+  other.supervisor = { status: "none", step_state: "waiting", recovery: { action: "resume", label: "Check and resume", reason: "" } };
+  const check = readSteps(other)[2];
+  assert.equal(check.state, "wait");               // the next step, not an alarm: its line and its own control show
+  assert.equal(check.label, "Check and resume");
+  assert.deepEqual(check.retry, { endpoint: "/api/phase1-supervisor", action: "resume" });
+  assert.match(check.line, /Check and resume/);
+  assert.equal(readSteps(other)[3].retry, null);   // only the first waiting step offers it
+  assert.doesNotMatch(readHeader(other).line, /Nothing needs you now/);
+});
+
+test("E: a group with a working part reads as now, with the stopped part's note and control", () => {
+  const data = finished();
+  data.reading = { ...data.reading, step_state: "done", partial: true, recovery: { action: "resume", label: "Try again", reason: "" } };
+  data.equipment = { status: "running", step_state: "active" };
+  const pages = readSteps(data)[0];
+  assert.equal(pages.state, "now");
+  assert.match(pages.note, /Nothing is lost/);
+  assert.deepEqual(pages.retry, { endpoint: "/api/page-reading", action: "resume" });
+  assert.equal(readHeader(data).state, "running");
+});
+
+test("G: the model-limit step counts gaps as the stage list does", () => {
+  const data = finished();
+  const gap = (room, kind) => ({ room, kind, message: kind });
+  const exceptions = [gap("Storage", "roof"), gap("Storage", "roof"), gap("Storage", "unknown_walls"), gap("Store", "room_use"), gap("Kitchen", "room_area")];
+  data.supervisor = { status: "done", step_state: "done", stopped_at_limit: true, gaps_remaining: 5, exceptions };
+  assert.equal(groupedGaps(exceptions).reduce((sum, row) => sum + row.count, 0), 4);
+  assert.match(readSteps(data)[2].line, /with 4 gaps still open/);
+});
+
+test("I: a model check at its limit or a queued question, with all else done, reads as done with what to look at", () => {
+  const data = finished();
+  data.supervisor = { ...data.supervisor, step_state: "done", stopped_at_limit: true, gaps_remaining: 2 };
+  const header = readHeader(data);
+  assert.equal(header.state, "done");
+  assert.equal(header.title, "The drawings are read");
+  assert.match(header.line, /Next, fix the rooms the model check left open\.$/);
+  assert.equal(readSteps(data)[2].next, "fix");
+  const queued = finished();
+  queued.rooms = { ...queued.rooms, step_state: "done", waiting_tasks: 1, recovery: { action: "resume", label: "Check and resume", reason: "" } };
+  assert.equal(readHeader(queued).state, "done");
+  assert.match(readHeader(queued).line, /Next, send the drawing question that is waiting\.$/);
+});
+
+test("a stopped preparation says the recovery reason, not the raw error", () => {
+  const data = finished();
+  data.newJob = { step_state: "failed", drawings_ready: false, error: "Traceback: boom", recovery: { action: "resume", label: "Try again", reason: "Reading the PDF stopped when the server restarted." } };
+  const pages = readSteps(data)[0];
+  assert.match(pages.line, /^Reading the PDF stopped when the server restarted\. /);
+  assert.doesNotMatch(pages.line, /Traceback/);
 });

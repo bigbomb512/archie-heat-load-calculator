@@ -14,19 +14,21 @@ const DONE = {
 };
 
 // stages: an object whose values may change during the test (each GET reads the current value).
-async function read(page, { stages = {}, done = false, currentPlan = plan, data = summary({ todos: [], counts: { total: 2, by_step: {} } }) } = {}) {
+async function read(page, { stages = {}, done = false, currentPlan = plan, data = summary({ todos: [], counts: { total: 2, by_step: {} } }), clock = false, hold = null } = {}) {
   await mockDesk(page, { currentPlan: { ...currentPlan, status: { ...currentPlan.status, stage: "drawings", phase1_complete: done } }, data });
   const live = Object.assign(stages, { ...DONE, ...stages });
   const posts = [];
   for (const endpoint of Object.keys(DONE)) {
-    await page.route(`**/api/${endpoint}**`, (route) => {
+    await page.route(`**/api/${endpoint}**`, async (route) => {
       if (route.request().method() === "POST") {
         posts.push({ endpoint, body: route.request().postDataJSON() });
+        if (hold) await hold.promise;
         return route.fulfill({ json: { ...live[endpoint], step_state: "stopping" } });
       }
       return route.fulfill({ json: live[endpoint] });
     });
   }
+  if (clock) await page.clock.install();
   await openDesk(page, "drawings");
   return { posts, live };
 }
@@ -43,7 +45,7 @@ test("finished job shows one status and one Go to Review", async ({ page }) => {
   const facts = page.locator("[data-read-facts]");
   await expect(facts).toContainText("3rooms");
   await expect(facts).toContainText("1 of 3windows on walls");
-  await expect(facts).toContainText("2to check");
+  await expect(facts).toContainText("0to check");   // the checklist's own count (no to-dos listed), not counts.total (Phase B, F)
   await expect(page.locator("[data-read-step]")).toHaveCount(4);
   await expect(page.locator("[data-read-step].done")).toHaveCount(4);
   await expect(page.getByRole("heading", { name: "What Archie found" })).toBeVisible();
@@ -129,20 +131,20 @@ test("stopped step shows Try again that posts the retry", async ({ page }) => {
   await expect(page.getByText("Nothing is lost; Archie carries on from where it stopped.")).toHaveCount(1);
   await trace.getByRole("button", { name: "Try again" }).click();
   await expect.poll(() => posts.length).toBe(1);
-  expect(posts[0]).toEqual({ endpoint: "drawing-tasks", body: { project_id: projectId, action: "retry" } });
+  expect(posts[0]).toEqual({ endpoint: "drawing-tasks", body: { project_id: projectId, action: "resume" } });   // the stage's own action (Phase B, A)
   await expect(page.getByRole("button", { name: /Stop/ })).toHaveCount(0);
 });
 
-test("a stopped calculation's Try again posts the Phase 1 retry", async ({ page }) => {
+test("a stopped calculation's Try again posts the stage list's Phase 1 request", async ({ page }) => {
   const { posts } = await read(page, { stages: {
     "job-calculation": { status: "failed", step_state: "failed", readiness: { ready: true }, recovery: { label: "Try again" } },
   } });
   await page.locator('[data-read-step="load"]').getByRole("button", { name: "Try again" }).click();
   await expect.poll(() => posts.length).toBe(1);
-  expect(posts[0]).toEqual({ endpoint: "job-calculation", body: { project_id: projectId, action: "retry", phase: "phase1_base_room", reviewer: "Job workspace" } });
+  expect(posts[0]).toEqual({ endpoint: "job-calculation", body: { project_id: projectId, phase: "phase1_base_room", reviewer: "Job workspace" } });
 });
 
-test("a started job with no preparation run offers to carry on", async ({ page }) => {
+test("a started job with no preparation run offers its Check and resume", async ({ page }) => {
   const { posts } = await read(page, { stages: {
     "new-job": { awaiting_start: false, state: "not_started", step_state: "waiting", drawings_ready: false, job: {}, preparation: {},
       recovery: { action: "resume", label: "Check and resume", reason: "" } },
@@ -156,7 +158,7 @@ test("a started job with no preparation run offers to carry on", async ({ page }
   await expect(page.locator("[data-read-status] h1")).toHaveText("Waiting to read the drawings");
   const pages = page.locator('[data-read-step="pages"]');
   await expect(pages).toContainText("Getting ready to read the pages");
-  await pages.getByRole("button", { name: "Carry on" }).click();
+  await pages.getByRole("button", { name: "Check and resume" }).click();
   await expect.poll(() => posts.length).toBe(1);
   expect(posts[0]).toEqual({ endpoint: "new-job", body: { project_id: projectId, action: "resume" } });
 });
@@ -229,11 +231,24 @@ test("a stale room and site check needs you, even with a saved load, and posts i
   expect(posts[0]).toEqual({ endpoint: "skill-workflow", body: { project_id: projectId, action: "resume", scope: "phase1_envelope" } });
 });
 
+// Phase B (I): a queued question or a model check at its limit leaves the load worked out: done header, Go to Review,
+// one line naming the thing; the step keeps its control.
+async function softAsk(page, key, next) {
+  await expect(page.locator("[data-read-status] h1")).toHaveText("The drawings are read");
+  await expect(page.locator("[data-read-status] [data-read-line]")).toContainText(next);
+  await expect(page.getByRole("link", { name: "Go to Review" })).toHaveCount(1);
+  const step = page.locator(`[data-read-step="${key}"]`);
+  await expect(step).toHaveClass(/\baction\b/);
+  await expect(step.locator(".job-read-icon")).not.toHaveText("✓");
+  await expect(step.locator(".job-read-note")).toBeVisible();
+  return step;
+}
+
 test("a queued drawing question needs you and posts Check and resume", async ({ page }) => {
   const { posts } = await read(page, { stages: {
     "drawing-tasks": { status: "done", step_state: "done", answered: 45, waiting_tasks: 1,
       recovery: { action: "resume", label: "Check and resume", reason: "1 drawing question added after the last run is waiting to be sent." } } } });
-  const step = await needsYou(page, "trace");
+  const step = await softAsk(page, "trace", "Next, send the drawing question that is waiting.");
   await expect(step.locator(".job-read-note")).toHaveText("1 drawing question added after the last run is waiting to be sent.");
   await step.getByRole("button", { name: "Check and resume" }).click();
   await expect.poll(() => posts.length).toBe(1);
@@ -243,7 +258,99 @@ test("a queued drawing question needs you and posts Check and resume", async ({ 
 test("a model check stopped at its limit needs you and links to Fix the remaining rooms", async ({ page }) => {
   await read(page, { stages: {
     "phase1-supervisor": { status: "done", step_state: "done", stopped_at_limit: true, stop_reason: "cycle_limit", gaps_remaining: 4, exceptions: [] } } });
-  const step = await needsYou(page, "check");
+  const step = await softAsk(page, "check", "Next, fix the rooms the model check left open.");
   await expect(step).toContainText("4 gaps still open");
   await expect(step.getByRole("link", { name: "Fix the remaining rooms" })).toHaveAttribute("href", `#/job/${projectId}/fix`);
+});
+
+// --- Phase B fix wave ---
+const held = () => { let release; const promise = new Promise((resolve) => { release = resolve; }); return { promise, release }; };
+
+test("B: Calculate now shows over a done calculation whose start failed", async ({ page }) => {
+  const { posts } = await read(page, { stages: {
+    "job-calculation": { status: "done", step_state: "done", readiness: { ready: true }, offer_start: true } } });
+  const step = page.locator('[data-read-step="load"]');
+  await expect(step).toHaveClass(/\baction\b/);
+  await step.getByRole("button", { name: "Calculate now" }).click();
+  await expect.poll(() => posts.length).toBe(1);
+  expect(posts[0].body).toEqual({ project_id: projectId, phase: "phase1_base_room", reviewer: "Job workspace" });
+});
+
+test("C: a waiting queued question shows its control, even with a saved load", async ({ page }) => {
+  const { posts } = await read(page, { done: true, stages: {
+    "drawing-tasks": { status: "none", step_state: "waiting", waiting_tasks: 1, recovery: { action: "resume", label: "Check and resume", reason: "" } } } });
+  await expect(page.locator("body")).not.toContainText("Nothing needs you now");
+  const step = page.locator('[data-read-step="trace"]');
+  await expect(step.locator(".job-read-icon")).not.toHaveText("✓");
+  await step.getByRole("button", { name: "Check and resume" }).click();
+  await expect.poll(() => posts.length).toBe(1);
+  expect(posts[0]).toEqual({ endpoint: "drawing-tasks", body: { project_id: projectId, action: "resume" } });
+});
+
+test("C: the next waiting step after done steps shows its line and its own control", async ({ page }) => {
+  await read(page, { stages: {
+    "phase1-supervisor": { status: "none", step_state: "waiting", recovery: { action: "resume", label: "Check and resume", reason: "" } },
+    "job-calculation": { status: "none", step_state: "waiting", readiness: { ready: false } } } });
+  await expect(page.locator("body")).not.toContainText("Nothing needs you now");
+  const step = page.locator('[data-read-step="check"]');
+  await expect(step.locator(".job-read-line")).toBeVisible();
+  await expect(step.getByRole("button", { name: "Check and resume" })).toBeVisible();
+});
+
+test("D: one request at a time per endpoint, across the step, the stage list and redraws", async ({ page }) => {
+  const hold = held();
+  const { posts } = await read(page, { hold, stages: {
+    "skill-workflow": { status: "failed", step_state: "failed", recovery: { action: "resume", label: "Try again" } } } });
+  await page.locator('[data-read-step="check"]').getByRole("button", { name: "Try again" }).click();
+  await expect.poll(() => posts.length).toBe(1);
+  await page.locator("[data-read-detail] > summary").click();
+  await page.locator('[data-recover="/api/skill-workflow"]').click({ force: true });
+  // A redraw while the request is out keeps every control for it disabled.
+  await page.evaluate(() => window.dispatchEvent(new HashChangeEvent("hashchange")));
+  await expect(page.locator('[data-read-step="check"] [data-step-retry]')).toBeDisabled();
+  await expect(page.locator('[data-recover="/api/skill-workflow"]')).toBeDisabled();
+  await page.waitForTimeout(500);
+  expect(posts.length).toBe(1);
+  hold.release();
+});
+
+test("D: the step's Calculate now and the stage list's share one lock", async ({ page }) => {
+  const hold = held();
+  const { posts } = await read(page, { hold, stages: {
+    "job-calculation": { status: "none", step_state: "waiting", readiness: { ready: true }, offer_start: true } } });
+  await page.locator('[data-read-step="load"]').getByRole("button", { name: "Calculate now" }).click();
+  await expect.poll(() => posts.length).toBe(1);
+  await page.locator("[data-read-detail] > summary").click();
+  await page.locator("[data-calculate-now]").click({ force: true });
+  await page.waitForTimeout(500);
+  expect(posts.length).toBe(1);
+  hold.release();
+});
+
+test("F: to check is the number the summary's checklist shows", async ({ page }) => {
+  const { areaTodo, updateTodo } = await import("./review-desk-fixtures.mjs");
+  await read(page, { done: true, data: summary({ todos: [areaTodo, updateTodo], counts: { total: 2, by_step: {} } }) });
+  await expect(page.getByRole("button", { name: "1 thing to check" })).toBeVisible();
+  await expect(page.locator("[data-read-to-check]")).toHaveText("1to check");
+});
+
+test("H: while tracing, the plan and the trace line follow new rooms, keeping the chosen floor", async ({ page }) => {
+  const first = { ...plan, rooms: plan.rooms.map((room) => room.level === "First" ? { ...room, has_outline: false } : room),
+    outlines: plan.outlines.filter((outline) => outline.page === 1) };
+  let plans = 0;
+  await read(page, { clock: true, currentPlan: first, stages: {
+    "drawing-tasks": { status: "running", step_state: "active", job_id: "r", current_task_label: "Trace Study", task_number: 1, tasks_in_round: 3, rounds: 1 },
+    "skill-workflow": { status: "none", step_state: "waiting" }, "phase1-supervisor": { status: "none", step_state: "waiting" },
+    "job-calculation": { status: "none", step_state: "waiting", readiness: { ready: false } } } });
+  await page.unroute("**/api/job-plan?**");
+  await page.route("**/api/job-plan?**", (route) => {
+    plans += 1;
+    return route.fulfill({ json: { ...plan, status: { ...plan.status, stage: "drawings", phase1_complete: false } } });
+  });
+  await expect(page.getByRole("tab", { name: "First · tracing…" })).toBeDisabled();
+  for (let tick = 0; tick < 4; tick++) await page.clock.runFor(5000);
+  await expect(page.getByRole("tab", { name: "First", exact: true })).toBeEnabled();
+  await expect(page.getByRole("tab", { name: "Ground" })).toHaveAttribute("aria-selected", "true");
+  await expect(page.locator('[data-read-step="trace"] .job-read-line')).toHaveText("Ground floor: 2 rooms · First floor: 1 room");
+  expect(plans).toBe(1);
 });

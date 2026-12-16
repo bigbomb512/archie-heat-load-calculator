@@ -68,12 +68,61 @@ const ENDPOINTS = {
   rooms: "/api/drawing-tasks", envelope: "/api/skill-workflow", supervisor: "/api/phase1-supervisor",
   calculation: "/api/job-calculation",
 };
-// What a retry posts besides the project and the action: the calculation re-runs the Read page's Phase 1 load, the
-// equipment search its one kind (the same bodies the stage list's own Try again buttons send).
-const RETRY_EXTRAS = {
-  calculation: { phase: "phase1_base_room", reviewer: "Job workspace" },
-  equipment: { kinds: ["equipment_appliances"] },
+const PHASE1 = { phase: "phase1_base_room", reviewer: "Job workspace" };
+const RECOVER_EXTRAS = { envelope: { scope: "phase1_envelope" }, equipment: { kinds: ["equipment_appliances"] } };
+
+// The one control each stage offers, used by both the stage list and the step panel so they can't drift:
+// { label, endpoint, body, disabled } or null. The calculation offers Calculate now (only when the page's hint says
+// so) or, stopped and ready, Try again with the Phase 1 body; every other stage offers its own recovery action.
+export function stageAction(payload, part) {
+  if (!payload) return null;
+  const endpoint = ENDPOINTS[part];
+  if (part === "calculation") {
+    if (payload.offerStart) return { label: "Calculate now", endpoint, body: { ...PHASE1 }, disabled: false };
+    if (stepOf(payload) === "failed" && payload.readiness?.ready) return { label: "Try again", endpoint, body: { ...PHASE1 }, disabled: false };
+    return null;
+  }
+  const control = payload.recovery;
+  if (!control?.label) return null;
+  const runId = payload.job_id || payload.run_id || payload.recovery_run_id || "";
+  return { label: control.label, endpoint, disabled: !control.action,
+    body: { action: control.action, ...(control.action === "restart" && runId ? { expected_run_id: runId } : {}),
+      ...(RECOVER_EXTRAS[part] || {}) } };
+}
+const asRetry = (action) => (action && !action.disabled ? { endpoint: action.endpoint, ...action.body } : null);
+
+// What each kind of gap asks the person to check, worded as something to look at (never as a finding).
+const GAP_KINDS = {
+  room_area: "outline and area", room_use: "how it is used", roof: "what is above",
+  unknown_walls: "what its unknown walls face", unanswered: "a drawing check that wasn't answered",
+  storefront_glass: "the shopfront glass", ceiling_height: "ceiling height",
+  internal_perimeter: "which walls face outside", zero_load: "whether it has an outside wall, roof or glass",
+  zero_tenancy: "whether the tenancy has an outside wall, roof or glass",
+  omitted_room: "why it is missing from the result", missing_room: "floor that no traced room covers",
 };
+
+// The remaining gaps, one line per room with what to check there; exact repeats are dropped.
+export function groupedGaps(rows) {
+  const rooms = new Map();
+  const seen = new Set();
+  for (const row of rows || []) {
+    const room = String(row.room || "Other");
+    const what = GAP_KINDS[row.kind] || String(row.message || "").trim();
+    const key = `${room}|${what}`;
+    if (!what) continue;
+    const entry = rooms.get(room) || { room, checks: [], pages: new Set(), count: 0 };
+    for (const page of row.pages || []) entry.pages.add(page);
+    rooms.set(room, entry);
+    if (seen.has(key)) continue;      // the same check for the same room: listed once, its pages kept
+    seen.add(key);
+    entry.checks.push(what);
+    entry.count += 1;
+  }
+  return [...rooms.values()].sort((a, b) => b.count - a.count || a.room.localeCompare(b.room));
+}
+// Gaps left as the stage list counts them (listed lines), or the saved count when none are listed.
+export const gapsLeft = (data) => groupedGaps(data?.exceptions).reduce((sum, row) => sum + row.count, 0) || Number(data?.gaps_remaining) || 0;
+
 const payloadOf = (data, part) => (part === "preparation" ? data?.newJob : data?.[part]);
 const stateOfPart = (data, part) => (part === "preparation" ? preparationState(data?.newJob) : partState(data?.[part], part));
 
@@ -84,13 +133,13 @@ const startedWithoutRun = (newJob) => Boolean(newJob && !newJob.awaiting_start &
 function stoppedReason(data, part) {
   const payload = payloadOf(data, part);
   const reason = {
-    preparation: () => plainProblem(payload, payload?.error || payload?.recovery?.reason || "Preparing the drawing set stopped."),
+    preparation: () => plainProblem(payload, payload?.recovery?.reason || "Preparing the drawing set stopped."),
     reading: () => pageReadingProblem(payload),
     equipment: () => plainProblem(payload, "Finding the equipment stopped."),
     rooms: () => plainProblem(payload, "Tracing the rooms stopped before it finished."),
     envelope: () => {
       const steps = payload?.failed_steps || [];
-      return steps.length ? `${steps.map((row) => row.label).join(" and ")} stopped.` : "Checking the room names and site stopped.";
+      return steps.length ? `${steps.map((row) => row.label).join(" and ")} stopped.` : "The room and site review stopped part-way.";
     },
     supervisor: () => plainProblem(payload, "Checking the building model stopped."),
     calculation: () => plainProblem(payload, "Working out the building load stopped."),
@@ -99,34 +148,32 @@ function stoppedReason(data, part) {
 }
 
 // What the stage list asks the person to do in each part, as the step panel shows it: never a tick, never plain
-// waiting. Each carries the same request the stage list's own control sends (or a link, for the Fix screen).
-const RECOVER_EXTRAS = { envelope: { scope: "phase1_envelope" }, equipment: { kinds: ["equipment_appliances"] } };
+// waiting. Its control is the stage's own (stageAction), or the Fix link the stage list shows. "soft" asks leave the
+// load worked out (a queued drawing question, a model check stopped at its limit): the read still counts as done.
 function needsYou(data, part) {
   const payload = payloadOf(data, part);
   if (!payload || part === "preparation" || working(payload) || stepOf(payload) === "failed") return null;
+  const action = stageAction(payload, part);
   if (part === "calculation") {
-    if (stepOf(payload) === "done" || !payload.readiness?.ready || !(payload.offer_start || payload.offerStart)) return null;
-    return { line: "The building load hasn't started. Calculate now works it out from the saved drawing evidence.",
-      label: "Calculate now", retry: { endpoint: ENDPOINTS.calculation, ...RETRY_EXTRAS.calculation }, next: null };
+    if (!payload.offerStart) return null;
+    return { line: "The building load hasn't started. Calculate now works it out from the saved drawing evidence.", action, soft: false };
   }
-  if (part === "rooms" && stepOf(payload) === "done" && Number(payload.waiting_tasks) > 0 && !payload.follow_up_sender) {
+  if (part === "rooms" && Number(payload.waiting_tasks) > 0 && !payload.follow_up_sender && ["done", "waiting"].includes(stepOf(payload))) {
     const count = Number(payload.waiting_tasks);
     return { line: payload.recovery?.reason || `${plural(count, "drawing question")} ${count === 1 ? "is" : "are"} waiting to be sent.`,
-      label: payload.recovery?.label || "Check and resume",
-      retry: { endpoint: ENDPOINTS.rooms, action: payload.recovery?.action || "resume" }, next: null };
+      action, soft: true };
   }
   if (part === "supervisor" && stepOf(payload) === "done" && payload.stopped_at_limit) {
-    const left = Number(payload.gaps_remaining) || (payload.exceptions || []).length;
+    const left = gapsLeft(payload);
     return { line: `The model check stopped at its limit with ${left ? plural(left, "gap") : "gaps"} still open. The load uses labelled estimates for them until you fix them.`,
-      label: "Fix the remaining rooms", retry: null, next: "fix" };
+      action: null, next: "fix", label: "Fix the remaining rooms", soft: true };
   }
   if (stepOf(payload) === "waiting" && payload.recovery?.label === "Try again") {
     // Finished before, but out of date now (a "stale" run): it waits for the person, not for an earlier step.
     const line = part === "envelope"
       ? "The drawings or inputs changed after the room names and site were checked. Try again to check them again; the earlier result is kept until then."
       : "The drawings or inputs changed after this ran. Try again to run it again; the earlier result is kept until then.";
-    return { line, label: "Try again",
-      retry: { endpoint: ENDPOINTS[part], action: payload.recovery.action || "resume", ...(RECOVER_EXTRAS[part] || {}) }, next: null };
+    return { line, action, soft: false };
   }
   return null;
 }
@@ -205,31 +252,47 @@ function loadLine(data, state) {
 }
 
 export function readSteps(data) {
-  return GROUPS.map((group) => {
-    const states = group.parts.map((part) => stateOfPart(data, part));
+  const parts = GROUPS.map((group) => group.parts.map((part) => stateOfPart(data, part)));
+  const anyRunning = parts.some((states) => states.includes("now"));
+  let progressed = false;     // a done step came before: the first waiting step after it shows its line and control
+  return GROUPS.map((group, index) => {
+    const states = parts[index];
     const asks = group.parts.map((part) => needsYou(data, part));
     const ask = asks.find(Boolean);
-    const state = states.includes("stopped") ? "stopped" : states.includes("now") ? "now" : ask ? "action"
+    const stoppedPart = group.parts[states.indexOf("stopped")];
+    const state = states.includes("now") ? "now" : stoppedPart ? "stopped" : ask ? "action"
       : states.every((value) => value === "done") ? "done" : "wait";
     let line = state === "action" ? ask.line
       : { pages: pagesLine, trace: traceLine, check: checkLine, load: loadLine }[group.key](data, state);
-    let retry = null;
-    let label = null;
+    let note = null;
+    let action = null;
     let next = null;
-    if (state === "stopped") {
-      const part = group.parts[states.indexOf("stopped")];
-      line = stoppedReason(data, part);
-      retry = { endpoint: ENDPOINTS[part], action: "retry", ...(RETRY_EXTRAS[part] || {}) };
-      label = "Try again";
+    let label = null;
+    let soft = false;
+    if (stoppedPart) {
+      // Stopped, or (E) stopped beside a part that is still working: its reason and its own control.
+      action = stageAction(payloadOf(data, stoppedPart), stoppedPart);
+      if (state === "stopped") line = stoppedReason(data, stoppedPart);
+      else note = stoppedReason(data, stoppedPart);
     } else if (state === "action") {
-      ({ retry, label, next } = ask);
+      ({ action, next = null, label = null, soft } = ask);
     } else if (group.key === "pages" && state === "wait" && startedWithoutRun(data.newJob)) {
-      // Start was pressed but preparation has no run yet: not stopped, but the same restart covers it.
+      // Start was pressed but preparation has no run yet: not stopped, but its own Check and resume covers it.
       line = "Getting ready to read the pages";
-      retry = { endpoint: ENDPOINTS.preparation, action: "resume" };
-      label = "Carry on";
+      action = stageAction(data.newJob, "preparation");
+    } else if (state === "wait" && progressed && !anyRunning) {
+      // C: nothing is running and this is the next step; if it carries a recovery action, offer it.
+      const part = group.parts[states.indexOf("wait")];
+      const offered = stageAction(payloadOf(data, part), part);
+      if (offered && !offered.disabled) {
+        action = offered;
+        line = payloadOf(data, part)?.recovery?.reason || `This step should start by itself; if it doesn't, use ${offered.label}.`;
+      }
     }
-    return { key: group.key, title: group.title, state, line, retry, label, next };
+    if (state === "wait") progressed = false;
+    if (state === "done") progressed = true;
+    return { key: group.key, title: group.title, state, line, note, retry: asRetry(action), label: label || action?.label || null,
+      disabled: Boolean(action?.disabled), next, soft };
   });
 }
 
@@ -253,22 +316,28 @@ export function readHeader(data, now = Date.now()) {
       line: `${started} · usually about 5 minutes. You can close this page; it keeps going.` };
   }
   if (stopped) return { state: "stopped", title: "Archie stopped", line: stopped.line };
-  if (steps.some((step) => step.state === "action")) {
+  if (steps.some((step) => step.state === "action" && !step.soft)) {
     // The step says what is needed; the header only says that something is.
     return { state: "action", title: "Archie needs you", line: "One step needs you before Archie can carry on." };
   }
-  if (steps.every((step) => step.state === "done")) {
+  // I: the load is worked out; a soft ask (a model check at its limit, a waiting drawing question) is named as next.
+  const soft = steps.find((step) => step.state === "action" && step.soft);
+  if (steps.every((step) => step.state === "done" || step.state === "action" && step.soft)) {
     const stages = [data.newJob?.job, data.reading, data.rooms, data.envelope, data.supervisor, data.calculation];
     const starts = stages.map((payload) => startedAt(payload?.started_at)).filter((time) => time !== null);
     const ends = stages.map((payload) => startedAt(payload?.finished_at)).filter((time) => time !== null);
     const span = starts.length && ends.length ? Math.max(...ends) - Math.min(...starts) : null;
     // Wall-clock from the first start to the last finish; over 60 minutes (a later recalculation) or no timestamps: left out.
     const took = span !== null && span >= 0 && span <= 60 * 60000 ? `Took ${minutes(span / 60000)}. ` : "";
-    return { state: "done", title: "The drawings are read",
-      line: `${took}Next, check the rooms Archie wasn't sure about.` };
+    const next = !soft ? "check the rooms Archie wasn't sure about." : soft.next === "fix"
+      ? "fix the rooms the model check left open." : "send the drawing question that is waiting.";
+    return { state: "done", title: "The drawings are read", line: `${took}Next, ${next}` };
   }
   if (!data.newJob?.awaiting_start && steps.some((step) => step.state === "done")) {
-    return { state: "waiting", title: "Waiting to carry on", line: "Some steps are done; the next one hasn't begun yet. Nothing needs you now." };
+    const offered = steps.find((step) => step.retry);
+    return { state: "waiting", title: "Waiting to carry on", line: offered
+      ? "Some steps are done; the next one should start by itself."
+      : "Some steps are done; the next one hasn't begun yet. Nothing needs you now." };
   }
   return { state: "waiting", title: "Waiting to read the drawings",
     line: data.newJob?.awaiting_start ? "Archie starts when you press Start reading." : "Archie hasn't started reading yet." };
