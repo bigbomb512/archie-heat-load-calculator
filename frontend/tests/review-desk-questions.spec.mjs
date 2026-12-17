@@ -98,3 +98,19 @@ test("a confirm answered with a run already going updates the load once more", a
   expect(calculations.map(row => row.phase)).toEqual(["full", "full"]);
   await expect(page.getByText("Saved, and the load is up to date.")).toBeVisible();
 });
+
+test("the update after a reused full run is a full update, even from a building-only job", async ({ page }) => {
+  // A job with only a building load asks for phase1_base_room; the server hands back a full run already going (it
+  // doesn't compare phases), so the update after it must be full too (Codex, PR D).
+  const { calculations } = await mockSetup(page, siteTodo({ ...weatherOnly.actions[0], phase: "phase1_base_room" }));
+  await page.route("**/api/job-calculation", route => {
+    if (route.request().method() !== "POST") return route.fulfill({ json: { status: "done", phase: "full" } });
+    calculations.push(route.request().postDataJSON());
+    return route.fulfill({ json: calculations.length === 1 ? { status: "done", phase: "full", deduplicated: true } : { status: "done", phase: "full" } });
+  });
+  await openDesk(page);
+  await page.locator('[data-input="weather"]').selectOption("Melbourne");
+  await page.getByRole("button", { name: "Confirm the weather", exact: true }).click();
+  await expect.poll(() => calculations.length).toBe(2);
+  expect(calculations.map(row => row.phase)).toEqual(["phase1_base_room", "full"]);
+});

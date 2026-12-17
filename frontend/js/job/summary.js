@@ -256,7 +256,11 @@ export async function act(button, summary, projectId, host) {
       const run = await runCalculation(projectId, action.phase || "full", "To-do list", note);
       // A run already going when the site was saved is handed back instead of a new one (job_runner: deduplicated): it
       // read the old site, so update once more now it is done. Any run started after the save includes the new site.
-      if (run.deduplicated) await runCalculation(projectId, action.phase || "full", "To-do list", note);
+      // The server doesn't compare phases when it reuses a run: after a reused full run, update the full load too.
+      if (run.deduplicated) {
+        const again = action.phase === "full" || run.phase === "full" ? "full" : action.phase || "full";
+        await runCalculation(projectId, again, "To-do list", note);
+      }
       const fresh = await waitForFreshView(projectId);
       message.textContent = fresh ? "Saved, and the load is up to date." : STILL_SAVING;
       flash = { projectId, text: message.textContent };
