@@ -40,6 +40,14 @@ def _item(kind, topic, text, tab, detail=""):
     return {"kind": kind, "topic": topic, "text": text, "tab": tab, "detail": detail}
 
 
+def _typed_at_start(project, root):
+    """The user typed the site address on the check screen (a job that went through Start, with a confirmed address):
+    they confirmed it themselves. Only this line reads it; the calculation's site basis is unchanged."""
+    if "start_status" not in project:
+        return False
+    return bool(str(_read(root / "site_location_resolution.json", {}).get("confirmed_address") or "").strip())
+
+
 def gather(web, project):
     root = Path(project["review_dir"])
     report = _read(root / "hourly_ai_preliminary_load_report.json", {})
@@ -69,7 +77,7 @@ def gather(web, project):
         items.append(_item("assumed", "Seasons", months["warning"], "project", months.get("label", "")))
     if basis.get("sun") and not basis["sun"].get("site_specific"):
         items.append(_item("placeholder", "Sun", "Generic sun values by façade direction, not specific to this site.", "project"))
-    if basis.get("site") and not basis["site"].get("confirmed"):
+    if basis.get("site") and not basis["site"].get("confirmed") and not _typed_at_start(project, root):
         items.append(_item("not_set", "Site", "The site address isn't confirmed.", "project"))
 
     # Room inputs still on typical values.

@@ -514,6 +514,8 @@ def status(web, project):
         "rooms": {"total": len(candidates), "included": len(included), "with_area": len(with_area)},
         "area_overrides": overrides, "room_heights": room_heights,
         "envelope": envelope_rooms(root),
+        # The frame shows the Check step only for a job that went through it; an older job has no start_status.
+        **({"start_status": project["start_status"]} if "start_status" in project else {}),
     }
 
 

@@ -57,6 +57,9 @@ body.job-preview {
   padding-left: 40px;
   padding-right: 40px;
 }
+.job-head-back {
+  margin-left: auto;
+}
 .job-head-inner {
   min-height: 66px;
   display: flex;
@@ -1086,7 +1089,7 @@ body.job-preview {
   color: var(--ink-2);
   font-size: 18px;
 }
-/* The one bold element on the page: a large glossy tile that is both the drop target and the button. */
+/* The drop target and the button: a plain white sheet with a dashed rim. */
 .job-drop {
   position: relative;
   width: 100%;
@@ -1098,87 +1101,42 @@ body.job-preview {
   justify-content: center;
   gap: 10px;
   overflow: hidden;
-  border: 0;
-  border-radius: 20px;
-  color: #ffffff;
+  border: 1.5px dashed var(--line);
+  border-radius: 12px;
+  color: var(--ink);
   font: inherit;
   text-align: center;
   cursor: pointer;
-  background:
-    radial-gradient(120% 70% at 50% -10%, rgba(255, 255, 255, 0.34), rgba(255, 255, 255, 0) 60%),
-    linear-gradient(180deg, #4a5057 0%, #2b3036 45%, #1f2328 100%);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.55),
-    inset 0 -2px 0 rgba(0, 0, 0, 0.18),
-    0 24px 48px -24px rgba(31, 35, 40, 0.7),
-    0 2px 6px rgba(31, 35, 40, 0.18);
-  transition:
-    transform 160ms ease,
-    box-shadow 160ms ease,
-    filter 160ms ease;
-}
-/* The dashed rim says "drop here"; the sheen across the top half gives the gloss. */
-.job-drop::before {
-  content: "";
-  position: absolute;
-  inset: 14px;
-  border: 2px dashed rgba(255, 255, 255, 0.5);
-  border-radius: 12px;
-  pointer-events: none;
+  background: #ffffff;
   transition: border-color 160ms ease;
 }
-.job-drop::after {
-  content: "";
-  position: absolute;
-  left: 0;
-  right: 0;
-  top: 0;
-  height: 48%;
-  background: linear-gradient(180deg, rgba(255, 255, 255, 0.22), rgba(255, 255, 255, 0.04));
-  border-radius: 20px 20px 50% 50% / 20px 20px 18% 18%;
-  pointer-events: none;
-}
 .job-drop:hover {
-  transform: translateY(-2px);
-  filter: brightness(1.06);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.6),
-    inset 0 -2px 0 rgba(0, 0, 0, 0.18),
-    0 30px 56px -24px rgba(31, 35, 40, 0.75),
-    0 2px 6px rgba(31, 35, 40, 0.2);
-}
-.job-drop:active {
-  transform: translateY(0);
+  border-color: var(--ink-3);
 }
 .job-drop:focus-visible {
   outline: 3px solid var(--action);
   outline-offset: 4px;
 }
 .job-drop[data-state="dragging"] {
-  transform: scale(1.01);
-  filter: brightness(1.1);
-}
-.job-drop[data-state="dragging"]::before {
-  border-style: solid;
-  border-color: #ffffff;
+  border-color: var(--ink);
 }
 .job-drop:disabled {
   cursor: progress;
 }
 .job-drop-icon {
-  position: relative;
-  z-index: 1;
   width: 84px;
   height: 98px;
   margin-bottom: 10px;
-  filter: drop-shadow(0 10px 14px rgba(8, 28, 40, 0.35));
 }
 .job-drop-icon .sheet {
   fill: #ffffff;
+  stroke: var(--line);
+  stroke-width: 1.5;
+  stroke-linejoin: round;
 }
 .job-drop-icon .fold {
-  fill: #dce9f1;
-  stroke: #9aaab3;
+  fill: var(--line-soft);
+  stroke: var(--hatch);
   stroke-width: 1.5;
   stroke-linejoin: round;
 }
@@ -1193,31 +1151,25 @@ body.job-preview {
   transition: transform 160ms ease;
 }
 .job-drop-title {
-  position: relative;
-  z-index: 1;
   font-size: 30px;
   font-weight: 700;
   line-height: 1.15;
-  text-shadow: 0 1px 2px rgba(8, 28, 40, 0.35);
   overflow-wrap: anywhere;
 }
 .job-drop-help {
-  position: relative;
-  z-index: 1;
   max-width: 100%;
   overflow-wrap: anywhere;
   font-size: 18px;
-  color: rgba(255, 255, 255, 0.86);
+  color: var(--ink-2);
 }
 .job-drop-progress {
-  z-index: 1;
   position: absolute;
   left: 40px;
   right: 40px;
   bottom: 30px;
   height: 6px;
   border-radius: 3px;
-  background: rgba(255, 255, 255, 0.22);
+  background: var(--select);
   overflow: hidden;
   opacity: 0;
   transition: opacity 160ms ease;
@@ -1226,7 +1178,7 @@ body.job-preview {
   display: block;
   height: 100%;
   width: 0;
-  background: #ffffff;
+  background: var(--ink);
   border-radius: 3px;
   transition: width 200ms linear;
 }
@@ -1244,7 +1196,6 @@ body.job-preview {
   }
   .job-drop {
     min-height: 260px;
-    border-radius: 16px;
   }
   .job-drop-title {
     font-size: 24px;
@@ -1256,14 +1207,233 @@ body.job-preview {
 @media (prefers-reduced-motion: reduce) {
   .job-drop,
   .job-drop-icon,
-  .job-drop::before,
   .job-drop-progress i {
     transition: none;
   }
-  .job-drop:hover,
-  .job-drop[data-state="dragging"],
   .job-drop[data-state="dragging"] .job-drop-icon {
     transform: none;
+  }
+}
+/* Check screen: the pages Archie found up front, the site address and Start pinned on the right. */
+.job-check {
+  padding-top: 24px;
+}
+.job-check h1 {
+  margin: 0 0 4px;
+  font-size: 24px;
+  line-height: 1.2;
+  letter-spacing: -0.01em;
+}
+.job-check-lede {
+  margin: 0 0 20px;
+  color: var(--ink-2);
+}
+.job-check-lede b {
+  color: var(--desk-ok);
+  font-weight: 600;
+}
+.job-check-columns {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 290px;
+  gap: 18px;
+  align-items: start;
+}
+.job-check-section {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 0 0 10px;
+  font-size: 13px;
+  font-weight: 700;
+}
+.job-check-section span {
+  font-weight: 500;
+  color: var(--ink-3);
+}
+.job-check-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+}
+.job-check-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  padding: 0;
+  overflow: hidden;
+  border: 1.5px solid var(--line-soft);
+  border-radius: 9px;
+  background: var(--sheet);
+  color: var(--ink);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.job-check-card:hover {
+  border-color: var(--line);
+}
+.job-check-card.skipped {
+  opacity: 0.55;
+}
+.job-check-thumb {
+  position: relative;
+  display: block;
+  aspect-ratio: 745 / 527;
+  background: var(--page);
+  border-bottom: 1px solid var(--line-soft);
+}
+/* Without a preview (a viewer, or a page the packet has none for) the page number stands in. */
+.job-check-thumb::before {
+  content: attr(data-page-number);
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  color: var(--ink-3);
+  font-size: 12px;
+}
+.job-check-thumb img {
+  position: relative;
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  background: var(--sheet);
+}
+.job-check-tick {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  width: 22px;
+  height: 22px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 6px;
+  background: var(--ink);
+  color: var(--sheet);
+  font-size: 13px;
+  font-weight: 800;
+}
+.job-check-card.skipped .job-check-tick {
+  background: var(--sheet);
+  border: 1.5px solid var(--ink-3);
+  color: transparent;
+}
+.job-check-meta {
+  display: flex;
+  flex-direction: column;
+  padding: 8px 10px;
+}
+.job-check-meta strong {
+  font-size: 13px;
+}
+.job-check-meta span {
+  font-size: 12px;
+  color: var(--ink-3);
+}
+.job-check-other {
+  margin-top: 14px;
+}
+.job-check-other summary {
+  margin-bottom: 10px;
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+}
+.job-check-panel {
+  position: sticky;
+  top: 16px;
+  padding: 18px;
+  border: 1px solid var(--line-soft);
+  border-radius: 10px;
+  background: var(--sheet);
+}
+.job-check-address {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0 0 18px;
+  padding: 0;
+  border: 0;
+}
+.job-check-address legend {
+  margin-bottom: 6px;
+  padding: 0;
+  font-size: 13px;
+  font-weight: 700;
+}
+.job-check-option {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  font-size: 14px;
+  cursor: pointer;
+}
+.job-check-option input {
+  margin: 3px 0 0;
+  accent-color: var(--ink);
+}
+.job-check-option small,
+.job-check-hint {
+  display: block;
+  color: var(--ink-3);
+  font-size: 12.5px;
+}
+.job-check-input {
+  margin-top: 2px;
+  padding: 9px 11px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--sheet);
+  color: var(--ink);
+  font: inherit;
+  font-size: 14px;
+}
+.job-check-input[hidden] {
+  display: none;
+}
+.job-check-start {
+  width: 100%;
+}
+.job-check-error {
+  margin: 10px 0 0;
+  color: var(--desk-stop);
+  font-size: 13px;
+  font-weight: 600;
+}
+.job-check-error:empty {
+  display: none;
+}
+.job-check-hint {
+  margin: 10px 0 0;
+}
+.job-check-wait {
+  color: var(--ink-2);
+}
+.job-check-stopped {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 12px;
+}
+.job-check-stopped .job-check-error {
+  margin: 0;
+}
+@media (max-width: 1100px) {
+  .job-check-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+@media (max-width: 860px) {
+  .job-check-columns {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .job-check-panel {
+    position: static;
+  }
+  .job-check-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
 /* Read out by screen readers; the tile already shows the same words. */
