@@ -158,3 +158,27 @@ test("results: summary checks that keep failing end in the still-saving line, no
   await page.locator("#job-update-final").click();
   await expect(page.locator("#job-update-status")).toHaveText(STILL_SAVING, { timeout: 10000 });
 });
+
+// Fix wave C, minor M3: whenever the summary says the saved view is still being updated, the card says so in one short
+// line, and not again beside the still-saving line after a wait ran out.
+test("the card says the new figures are being saved while the summary says so", async ({ page }) => {
+  await setup(page);
+  await page.route("**/api/job-summary?**", (route) => route.fulfill({ json: { ...old(), view_updating: true } }));
+  await page.goto(`/?preview=1#/job/${projectId}/rooms`);
+  await expect(page.locator("[data-view-updating]")).toHaveText("Saving the new figures…");
+  await expect(page.getByText("Saving the new figures…")).toHaveCount(1);
+});
+
+test("summary: after the wait runs out the card's saving line isn't repeated beside the still-saving line", async ({ page }) => {
+  const state = await setup(page, { updatingReads: 1000 });
+  await page.route("**/api/job-summary?**", (route) => route.fulfill({ json: state.finished ? { ...old(), view_updating: true,
+    todos: [] } : summary({ answer: { ...summary().answer, ...cooled, state: "stale", total_kw: 13.9 },
+      todos: [{ id: "stale", kind: "update_load", severity: "blocks", title: "The load is out of date", detail: "", step: "results", room: null, impact: null,
+                actions: [{ type: "recalculate", phase: "full", label: "Update the load" }] }] }) }));
+  await page.goto(`/?preview=1#/job/${projectId}/rooms`);
+  await expect(page.locator('[data-action="recalculate"]').first()).toBeVisible();
+  await shortWait(page);
+  await page.locator('[data-action="recalculate"]').first().click();
+  await expect(page.getByText(STILL_SAVING)).toHaveCount(1, { timeout: 10000 });
+  await expect(page.locator("[data-view-updating]")).toHaveCount(0);
+});
