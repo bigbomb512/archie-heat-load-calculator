@@ -340,6 +340,15 @@ def _resolve_inputs(web, project_id):
 
 
 def run_job(web, project_id: str, step, fields: dict, project: dict | None = None) -> dict | None:
+    """The user's calculation. Range work (assumption_range_service) waits while it runs, and a full load stops the
+    job's range in flight and has it worked out again for the result this load saves."""
+    from backend import assumption_range_service
+    project = project if project is not None else web.project_by_id(project_id)
+    with assumption_range_service.user_calculation(project, restart_range=fields["phase"] == "full"):
+        return _run_calculation(web, project_id, step, fields, project)
+
+
+def _run_calculation(web, project_id: str, step, fields: dict, project: dict | None = None) -> dict | None:
     phase = fields["phase"]
     include = fields["include"]
     reviewer = fields["reviewer"]
