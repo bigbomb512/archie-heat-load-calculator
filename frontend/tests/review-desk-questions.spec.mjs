@@ -180,3 +180,11 @@ test("the phase is read when Confirm is pressed, not when the page was drawn", a
   await expect.poll(() => calculations.length).toBe(1);
   expect(calculations[0].phase).toBe("full");
 });
+
+test("a load made out of date again by another save is not called up to date", async ({ page }) => {
+  // Another tab saves a different site while this confirm's own run is going (Codex, PR D).
+  const calculations = await confirmWithReplies(page, "full", [{ status: "done", phase: "full" }], true, "stale");
+  await expect.poll(() => calculations.length).toBe(1);
+  await expect(page.getByText("Saved, but the job changed again while it updated: press Update the load.")).toBeVisible();
+  await expect(page.getByText("Saved, and the load is up to date.")).toHaveCount(0);
+});

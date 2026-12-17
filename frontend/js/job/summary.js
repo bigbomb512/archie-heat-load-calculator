@@ -268,6 +268,8 @@ export async function act(button, summary, projectId, host) {
       }
       const fresh = !run.deduplicated && await waitForFreshView(projectId);
       if (run.deduplicated) message.textContent = "Saved. Another update was running, so press Update the load once it has finished.";
+      // Another save (another tab, Job details) while this run went makes the load out of date again.
+      else if (fresh && fresh.answer?.state === "stale") message.textContent = "Saved, but the job changed again while it updated: press Update the load.";
       else message.textContent = fresh ? "Saved, and the load is up to date." : STILL_SAVING;
       flash = { projectId, text: message.textContent };
     } else if (join) {

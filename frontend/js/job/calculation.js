@@ -44,13 +44,14 @@ export async function waitForFreshView(projectId) {
     } catch {
       // A failed check says nothing about the figures: not known yet, so ask again (it counts toward the limit).
     }
-    if (summary && !summary.view_updating) return true;
+    // The summary itself (truthy), so a caller can also see whether the load is out of date again.
+    if (summary && !summary.view_updating) return summary;
     if (attempt < FRESH_WAIT.tries) await new Promise((resolve) => setTimeout(resolve, FRESH_WAIT.ms));
   }
   return false;
 }
 
-// runCalculation, then wait for the fresh view. Resolves true when the new figures are readable, false when the wait ran out.
+// runCalculation, then wait for the fresh view. Resolves the fresh summary (truthy) when the new figures are readable, false when the wait ran out.
 export async function runCalculationAndWait(projectId, phase, reviewer, onWait) {
   await runCalculation(projectId, phase, reviewer, onWait);
   return waitForFreshView(projectId);
