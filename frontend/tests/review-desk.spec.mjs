@@ -197,3 +197,25 @@ test("the desk's outline layer leaves room fills visible and markers let the roo
   const markers = await page.locator(".job-plan-marker").evaluateAll((els) => els.map((el) => getComputedStyle(el).pointerEvents));
   expect(markers.every((value) => value === "none")).toBe(true);
 });
+// Demo job, 16 Dec 2026 (Task 3.4): the desk plan drew Ens and Wir (1) white like cooled rooms (their "not cooled"
+// area line was shortened away to fit) while the report's map greyed them. Each room is filled as the plan key says.
+test("the desk plan fills a room that isn't cooled, and a room that needs your eye, as the plan key shows them", async ({ page }) => {
+  const box = (x) => [[x, 30], [x + 150, 30], [x + 150, 180], [x, 180]];
+  const extra = [
+    { room: { room_id: "ens", name: "Ens", display_name: "Ens", level: "Ground", state: "not_cooled", kind: "not_cooled", included: false, area_m2: 4.2, has_outline: true }, x: 360 },
+    { room: { room_id: "robe", name: "Robe", display_name: "Robe", level: "Ground", state: "done", kind: "not_cooled", included: true, cooled_choice: true, area_m2: 3, has_outline: true }, x: 520 },
+  ];
+  const currentPlan = { ...plan, rooms: [...plan.rooms, ...extra.map(({ room }) => room)],
+    outlines: [...plan.outlines, { room_id: "fine", name: "Living", page: 1, points: box(680), label_point: [755, 105], state: "done", kind: "comfort", line_style: "solid" },
+      ...extra.map(({ room, x }) => ({ room_id: room.room_id, name: room.name, page: 1, points: box(x), label_point: [x + 75, 105], state: room.state, kind: room.kind, line_style: "solid" }))] };
+  await mockDesk(page, { currentPlan });
+  await openDesk(page);
+  const fill = (id) => page.locator(`polygon[data-room-id="${id}"]`).evaluate((element) => getComputedStyle(element).fill);
+  const key = (name) => page.locator(`.job-desk-legend i.${name}`).evaluate((element) => getComputedStyle(element).backgroundColor);
+  expect(await fill("ens")).toBe(await key("not-cooled"));
+  expect(await fill("bed")).toBe(await key("ask"));
+  const cooled = await fill("fine");
+  expect(cooled).not.toBe(await key("not-cooled"));
+  // Switched to "Cool it" by the person: drawn as the cooled room it is.
+  expect(await fill("robe")).toBe(cooled);
+});

@@ -581,10 +581,27 @@ def _other_items(drawing, supervisor, result, rooms, status, overlaps=()):
     return items
 
 
+def _first_read_failed(web, project):
+    """True when the run that reads a new upload's PDF has stopped (failed or interrupted). Read-only: no folder is made."""
+    try:
+        from backend import new_job_service
+        folder = Path(web.WEB_REVIEW) / str(project["id"])
+        if not folder.is_dir():
+            return False
+        job = new_job_service._JOB.status({**project, "review_dir": str(folder)})
+        return job.get("status") in {"failed", "interrupted"}
+    except Exception:
+        return False
+
+
 def get(web, project):
     """Gather each source independently; one failed source does not hide the rest."""
     failed = []
     stamps = folder_stamp(project) if project.get("review_dir") else None
+    # Asked before the figures are read and again after: a view saved while this request runs leaves them the old ones
+    # (fix wave C, Turramurra copy: the old 14.48 kW came back with view_updating false), and a report written while it
+    # runs leaves the old view read as well (Codex, fix wave C re-review). Either answer saying so marks them updating.
+    updating = bool(project.get("review_dir")) and calculation_service.view_updating(project)
 
     def gather(name, call):
         try:
@@ -600,6 +617,7 @@ def get(web, project):
         supervisor = gather("phase1_supervisor_service", lambda: phase1_supervisor_service.status(web, project))
         calculation = gather("calculation_service", lambda: calculation_service._JOB.status(project))
         overlaps = _outline_overlaps(project["review_dir"])
+        updating = updating or calculation_service.view_updating(project)
     else:
         result = drawing = supervisor = calculation = {}
         overlaps = []
@@ -639,6 +657,11 @@ def get(web, project):
     unchecked = counts["check"]
     uncounted = max(0, cooled - answer["rooms_counted"])
     dwelling, windows = _window_state(project["review_dir"]) if project.get("review_dir") else (False, None)
+    reading = not project.get("review_dir")
+    read_failed = reading and _first_read_failed(web, project)
+    if reading:
+        # A new upload whose PDF isn't read yet has no packet: a normal state, not an error.
+        answer["note"] = "Reading the PDF stopped." if read_failed else "Archie is still reading the drawings."
     answer["ready_for_sizing"], answer["not_ready_reason"] = _readiness(answer["state"], windows, uncounted, dwelling)
     if stamps and not failed and answer["state"] not in {"none", "working"}:
         save_verdict(project, stamps, uncounted)
@@ -664,4 +687,7 @@ def get(web, project):
     return {"project_id": str(project.get("id") or ""), "answer": answer,
             "result_label": result_label,
             "completeness": {"level": level, "text": text}, "todos": todos, "counts": counts, "coverage": coverage,
-            "uses": plan.get("room_use_options") or {}, "sources_failed": failed}
+            "uses": plan.get("room_use_options") or {}, "sources_failed": failed,
+            "reading": reading, "read_failed": read_failed,
+            # The calculation's own view is still being written: the numbers above may be the old ones.
+            "view_updating": updating}

@@ -1,4 +1,5 @@
 import { getJson, sendJson, escapeHtml, fmt, navigate } from "./api.js";
+import { runCalculation, waitForFreshView, STILL_SAVING } from "./calculation.js";
 
 // Quick fixes: correct what the drawings got wrong (a room's name, use, area, people, cooled or not; its windows'
 // glass, blinds and shade) and update the load, without reading the drawings again (backend/quick_fix_service.py).
@@ -192,16 +193,10 @@ export function collectChanges(form, data) {
   return { rooms, windows };
 }
 
-async function runCalculation(projectId, phase, line, label) {
-  let job = await sendJson("/api/job-calculation", { project_id: projectId, phase, reviewer: "Quick fixes" });
-  const started = Date.now();
-  while (["queued", "running"].includes(job.status)) {
-    if (Date.now() - started > 600000) throw new Error("The update is still running. Come back to the job to see it finish.");
+async function updateLoad(projectId, phase, line, label) {
+  await runCalculation(projectId, phase, "Quick fixes", () => {
     line.textContent = label;
-    await new Promise((resolve) => setTimeout(resolve, 2000));
-    job = await getJson(`/api/job-calculation${query(projectId)}`);
-  }
-  if (job.status !== "done") throw new Error(job.error || "The load didn't update.");
+  });
 }
 
 // After quick fixes are saved: brings the building load, then the final load, up to date, as far as the job has got.
@@ -209,12 +204,17 @@ async function runCalculation(projectId, phase, line, label) {
 export async function updateLoadAfterFixes(projectId, status, line) {
   let updated = "";
   if (status.phase1_complete || status.result_exists) {
-    await runCalculation(projectId, "phase1_base_room", line, "Updating the building load…");
+    await updateLoad(projectId, "phase1_base_room", line, "Updating the building load…");
     updated = "building";
   }
   if (status.phase2_complete || status.results_ready || status.result_exists) {
-    await runCalculation(projectId, "full", line, "Updating the final load…");
+    await updateLoad(projectId, "full", line, "Updating the final load…");
     updated = "final";
+  }
+  if (updated && !(await waitForFreshView(projectId))) {
+    const error = new Error(STILL_SAVING);
+    error.stillSaving = true;
+    throw error;
   }
   return updated;
 }
@@ -291,7 +291,7 @@ export async function renderFix(projectId) {
           navigate(projectId, await updateLoadAfterFixes(projectId, data.status || {}, line) === "final" ? "results" : "rooms");
         } catch (error) {
           // Once the fixes are saved, a failed update must not read as a failed save: saving again only retries it.
-          line.textContent = saved
+          line.textContent = error.stillSaving ? error.message : saved
             ? `Saved, but the load didn't update: ${error.message} Save again to retry the update.`
             : `Not saved: ${error.message}`;
           save.disabled = false;

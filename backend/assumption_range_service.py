@@ -26,7 +26,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from backend import ai_preliminary_service, setpoint_comparison_service
-from backend.job_runner import BackgroundJob
+from backend.job_runner import BackgroundJob, checkpoint
 
 VERSION = 1
 CACHE_NAME = "assumption_range.json"
@@ -37,6 +37,9 @@ _JOB = BackgroundJob("assumption_range_job.json", [("cases", "Working out the ra
                      entry="backend.assumption_range_service:_JOB")
 _RUNNING = _JOB.running
 _RANGE_THREAD_LOCK = threading.Lock()
+# Held (shared) by every user's calculation while it runs, in whichever process it runs (calculation_service.run_job).
+_USER_CALCULATION_LOCK = Path(tempfile.gettempdir()) / "archie-user-calculation.lock"
+_PAUSE_POLL_S = 0.5
 
 
 @contextmanager
@@ -49,6 +52,43 @@ def _one_range_at_a_time():
                 yield
             finally:
                 fcntl.flock(lock_file, fcntl.LOCK_UN)
+
+
+@contextmanager
+def user_calculation(project, *, restart_range):
+    """Held while a user's calculation runs. The load and the range share no lock (Turramurra copy, 17 Dec 2026: the
+    load's worker was busy calculating throughout, never waiting), but each range case is a full calculation competing
+    with the load for the machine, and a range started on the old result ran all its cases before the range for the new
+    result could start. So range work waits meanwhile: no range case starts while any user's calculation runs. A full
+    load (restart_range) also stops the job's own range in flight, as it was worked out for the result this load
+    replaces: its run starts again at once, waits for the load, and works the range out for the new result."""
+    with _USER_CALCULATION_LOCK.open("a+b") as handle:
+        fcntl.flock(handle, fcntl.LOCK_SH)
+        try:
+            if restart_range:
+                # After the lock is held, so the restarted range can't read the old result before the load starts.
+                try:
+                    _JOB.request_restart(project)
+                except Exception:
+                    logging.getLogger(__name__).exception("Could not stop the range for the new load",
+                                                          extra={"project_id": project.get("id")})
+            yield
+        finally:
+            fcntl.flock(handle, fcntl.LOCK_UN)
+
+
+def _wait_for_user_calculations():
+    """Return once no user's calculation runs; until then wait, still stoppable (job_runner.checkpoint)."""
+    with _USER_CALCULATION_LOCK.open("a+b") as handle:
+        while True:
+            try:
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                checkpoint()
+                time.sleep(_PAUSE_POLL_S)
+                continue
+            fcntl.flock(handle, fcntl.LOCK_UN)
+            return
 
 
 def _read(path, default=None):
@@ -253,6 +293,8 @@ def _key(report):
 
 def run(project):
     """Work out the range for the job's saved cooling result now (blocking). Writes assumption_range.json."""
+    # A load being calculated now replaces the saved result: the range is for the result it saves.
+    _wait_for_user_calculations()
     paths = ai_preliminary_service._paths(project)
     root = Path(paths["root"])
     report = _read(paths["report"])
@@ -274,6 +316,7 @@ def run(project):
             _clone(root, base)
             (base / CACHE_NAME).unlink(missing_ok=True)
             for case in cases:
+                _wait_for_user_calculations()
                 copy = work / "case"
                 shutil.rmtree(copy, ignore_errors=True)
                 started = time.time()

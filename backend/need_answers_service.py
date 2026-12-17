@@ -141,7 +141,7 @@ def _room(data, rooms):
 def _internal_gains_override(web, project, room, field, value, reviewer, note):
     from ai.internal_gains_resolution import _room_id
     from backend import internal_gains_resolution_service
-    payload = {"action": "apply_override", "room_id": _room_id(room["label"], room["level"]), "field": field,
+    payload = {"action": "apply_override", "room_id": room.get("room_id") or _room_id(room["label"], room["level"]), "field": field,
                "value": value, "reviewer": reviewer, "note": note}
     try:
         internal_gains_resolution_service.post(web, project, payload)
@@ -187,7 +187,12 @@ def apply(web, project, data):
         return _save_exhaust(project, data, found["rooms"], reviewer)
     if kind == "opening_hours":
         return _save_hours(project, data, found["rooms"], reviewer)
-    room = _room(data, found["rooms"])
+    if data.get("room_id") and kind in {"occupancy", "lighting_load"}:
+        # A caller that knows the room's internal-gains record (a room join) names it by id: a piece with no area or use
+        # yet ("Wir" beside "Wir (1)") isn't in the form's room list, and its label alone would be refused.
+        room = {"room_id": str(data["room_id"]), "label": " ".join(str(data.get("room") or data["room_id"]).split()), "level": ""}
+    else:
+        room = _room(data, found["rooms"])
     where = room["label"]
     if kind == "room_area":
         area = _number(data.get("value"), "area in m²")

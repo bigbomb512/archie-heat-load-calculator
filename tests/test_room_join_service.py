@@ -70,6 +70,240 @@ class JoinTests(unittest.TestCase):
             self.assertIn(("a", "occupancy_count", "clear"), calls)
             self.assertIn(("b", "equipment", "clear"), calls)
 
+    def test_failed_join_changes_nothing(self):
+        """A join that fails part-way (pilot, 16 Dec 2026: Wir, Wir (1), Wir (2)) leaves every saved file as it was."""
+        (self.root / "quick_fixes.json").write_text(json.dumps({"version": 1, "rooms": {"a": {"label": "Ensuite (1)", "name": "Main ensuite"}}, "windows": {}}))
+        names = ("quick_fixes.json", "room_use_resolution.json", "internal_gains_resolution.json")
+        before = {name: (self.root / name).read_bytes() for name in names}
+
+        def use(_web, _project, room_id, use, _reviewer):   # what the real use override does: rewrite the use file
+            path = self.root / "room_use_resolution.json"
+            data = json.loads(path.read_text())
+            data["records"] = [{**row, "override": {"taxonomy_id": use}} if row["room_id"] == room_id else row for row in data["records"]]
+            path.write_text(json.dumps(data))
+
+        def answer(_web, _project, data):
+            if data["room"] == "Ensuite (2)":
+                raise ValueError("Choose the room this answer is for.")
+            path = self.root / "internal_gains_resolution.json"
+            path.write_text(path.read_text().replace('"value": 3', f'"value": {data["value"]}'))
+        with patch.object(quick_fix_service, "get", return_value={"rooms": self.rooms, "uses": {"bathroom": "Bathroom"}}), \
+             patch.object(quick_fix_service, "_apply_use", side_effect=use), \
+             patch.object(need_answers_service, "apply", side_effect=answer):
+            with self.assertRaisesRegex(ValueError, "Choose the room this answer is for."):
+                joins.join(None, self.project, {"room_ids": ["a", "b"], "people": 4}, "Tester")
+        self.assertEqual({name: (self.root / name).read_bytes() for name in names}, before)
+        self.assertFalse((self.root / "room_joins.json").exists())
+        self.assertEqual(joins.read(self.root), [])
+        events = [json.loads(line) for line in (self.root / "audit_log.jsonl").read_text().splitlines()]
+        self.assertEqual((events[-1]["action"], events[-1]["affected_ids"]), ("room_join_rolled_back", ["a", "b"]))
+
+    def _failing_join(self, answer=None, audit=None, put_back=None):
+        """Join a and b with the use and people steps writing their files, as the real services do."""
+        def use(_web, _project, room_id, use, _reviewer):
+            path = self.root / "room_use_resolution.json"
+            data = json.loads(path.read_text())
+            data["records"] = [{**row, "override": {"taxonomy_id": use}} if row["room_id"] == room_id else row for row in data["records"]]
+            path.write_text(json.dumps(data))
+        patches = [patch.object(quick_fix_service, "get", return_value={"rooms": self.rooms, "uses": {"bathroom": "Bathroom"}}),
+                   patch.object(quick_fix_service, "_apply_use", side_effect=use),
+                   patch.object(need_answers_service, "apply", side_effect=answer or (lambda *_args: None)),
+                   patch.object(joins, "_apply_internal")]
+        if audit:
+            patches.append(patch.object(joins.productization, "append_audit_event", side_effect=audit))
+        if put_back:
+            patches.append(patch.object(joins, "_put_back", side_effect=put_back))
+        for item in patches:
+            item.start()
+            self.addCleanup(item.stop)
+        return lambda: joins.join(None, self.project, {"room_ids": ["a", "b"], "people": 4}, "Tester")
+
+    def test_failed_join_keeps_a_concurrent_edit(self):
+        """Another request (the room-use page, an answer) writes the use or people file while the join runs, without the
+        job lock the join holds; the join's rollback must not undo that edit along with its own.
+        Fix wave C ruling (finding E): the rollback puts back the join's own rooms (a, b) to what they were before the
+        join and leaves every other room as it is now. Before, the whole file was kept as the other request left it,
+        including room a's use; now a and b are the join's to undo, and the other request's edit is on room c."""
+        uses = self.root / "room_use_resolution.json"
+        uses.write_text(json.dumps({"records": [{"room_id": "a"}, {"room_id": "b"}, {"room_id": "c"}]}))
+        concurrent = {"room_id": "c", "override": {"taxonomy_id": "study", "reviewer": "Someone else"}}
+
+        def answer(_web, _project, data):
+            if data["room"] == "Ensuite (2)":
+                current = json.loads(uses.read_text())   # lands between the join's save and its failure
+                current["records"] = [concurrent if row["room_id"] == "c" else row for row in current["records"]]
+                uses.write_text(json.dumps(current))
+                raise ValueError("Choose the room this answer is for.")
+        run = self._failing_join(answer=answer)
+        with self.assertRaisesRegex(ValueError, "Choose the room this answer is for."):
+            run()
+        self.assertEqual(json.loads(uses.read_text())["records"], [{"room_id": "a"}, {"room_id": "b"}, concurrent])
+        self.assertFalse((self.root / "quick_fixes.json").exists())
+        self.assertFalse((self.root / "room_joins.json").exists())
+        events = [json.loads(line) for line in (self.root / "audit_log.jsonl").read_text().splitlines()]
+        self.assertEqual(events[-1]["action"], "room_join_rolled_back")
+        self.assertIn("room_use_resolution.json", events[-1]["remediation"])
+
+    def test_an_unrelated_edit_made_during_a_join_step_survives_the_rollback(self):
+        """Codex P1 (fix wave C): another user's save to an unrelated room lands while one of the join's own steps runs;
+        the next step fails. The rollback undoes the join's rooms only, so the other user's save stays."""
+        uses = self.root / "room_use_resolution.json"
+        gains = self.root / "internal_gains_resolution.json"
+        uses.write_text(json.dumps({"records": [{"room_id": "a"}, {"room_id": "b"}, {"room_id": "c"}]}))
+        data = json.loads(gains.read_text())
+        data["records"].append({"room_id": "c"})
+        gains.write_text(json.dumps(data))
+        other_use = {"room_id": "c", "override": {"taxonomy_id": "study", "reviewer": "Someone else"}}
+        other_gains = {"room_id": "c", "override": {"occupancy_count": {"value": 2, "reviewer": "Someone else"}}}
+
+        def answer(_web, _project, data):
+            if data["room"] == "Ensuite (1)":
+                # The join's people answer for a, and meanwhile another user's saves to room c in both files.
+                current = json.loads(gains.read_text())
+                current["records"] = [other_gains if row["room_id"] == "c" else
+                                      {**row, "override": {"occupancy_count": {"value": data["value"], "reviewer": "Tester"}}}
+                                      if row["room_id"] == "a" else row for row in current["records"]]
+                gains.write_text(json.dumps(current))
+                current = json.loads(uses.read_text())
+                current["records"] = [other_use if row["room_id"] == "c" else row for row in current["records"]]
+                uses.write_text(json.dumps(current))
+                return
+            raise ValueError("Choose the room this answer is for.")
+        run = self._failing_join(answer=answer)
+        with self.assertRaisesRegex(ValueError, "Choose the room this answer is for."):
+            run()
+        self.assertEqual(json.loads(uses.read_text())["records"], [{"room_id": "a"}, {"room_id": "b"}, other_use])
+        records = {row["room_id"]: row for row in json.loads(gains.read_text())["records"]}
+        self.assertEqual(records["c"], other_gains)
+        self.assertEqual(records["a"]["override"], {"occupancy_count": {"value": 3, "reviewer": "old"}})
+
+    def _use_artifact(self, dwelling, uses):
+        """A room-use file the real validator accepts: {room id: taxonomy id}."""
+        from ai import room_use_resolution as resolution
+        categories = resolution.load_taxonomy()["categories"]
+        records = [{"room_id": room_id, "taxonomy_id": use, "space_scope": categories[use]["space_scope"],
+                    "preliminary_profile_id": categories[use].get("profile_id", ""),
+                    "status": "excluded" if categories[use]["space_scope"] in resolution.EXCLUDED_SCOPES else "resolved"}
+                   for room_id, use in uses.items()]
+        return resolution.validate({**resolution.empty_room_use_resolution(), "records": records,
+                                    "dwelling_context": {"is_dwelling": dwelling}})
+
+    def _join_whose_use_step_resolves_the_house_as_not_a_dwelling(self, meanwhile=None):
+        """Codex (fix wave C re-review): the house's uses are saved with the dwelling flag. The join's use step finds the
+        file stale and resolves it again, now as not a dwelling (the file's metadata changed during the join), then the
+        people step fails. Merging a's and b's house uses back into that file breaks the validator."""
+        from ai import room_use_resolution as resolution
+        from backend.vision_extraction_service import _atomic_json
+        uses = self.root / "room_use_resolution.json"
+        uses.write_text(json.dumps(self._use_artifact(True, {"a": "house_wet", "b": "house_bedroom", "c": "house_living"})))
+        before = uses.read_bytes()
+
+        def use(_web, _project, room_id, _use, _reviewer):   # the stale recovery's resolve, then the override
+            _atomic_json(uses, self._use_artifact(False, {"a": "storage", "b": "residential", "c": "residential"}))
+
+        def answer(_web, _project, _data):
+            if meanwhile:
+                meanwhile(uses)
+            raise ValueError("Choose the room this answer is for.")
+        run = self._failing_join(answer=answer)
+        with patch.object(quick_fix_service, "_apply_use", side_effect=use):
+            with self.assertRaisesRegex(ValueError, "Choose the room this answer is for."):
+                run()
+        resolution.validate(json.loads(uses.read_text()))      # the job can still read its uses
+        events = [json.loads(line) for line in (self.root / "audit_log.jsonl").read_text().splitlines()]
+        return uses, before, events[-1]
+
+    def test_a_rollback_that_would_break_the_use_file_puts_the_whole_file_back_when_only_the_join_wrote_it(self):
+        uses, before, event = self._join_whose_use_step_resolves_the_house_as_not_a_dwelling()
+        self.assertEqual(uses.read_bytes(), before)
+        self.assertIn("Put back: ", event["remediation"])
+        self.assertIn("room_use_resolution.json", event["remediation"])
+
+    def test_a_rollback_that_would_break_the_use_file_keeps_another_change_and_says_so(self):
+        other = self._use_artifact(False, {"a": "storage", "b": "residential", "c": "office"})
+        uses, _before, event = self._join_whose_use_step_resolves_the_house_as_not_a_dwelling(
+            meanwhile=lambda path: path.write_text(json.dumps(other)))     # another request, after the join's write
+        self.assertEqual(json.loads(uses.read_text()), other)
+        self.assertIn("Not put back", event["remediation"])
+        self.assertIn("room_use_resolution.json", event["remediation"].split("Not put back")[1])
+
+    def test_a_failing_steps_own_partial_write_is_undone(self):
+        """Codex P2 (fix wave C): the use step saves a's use, then fails on b before the step ends. Nobody else wrote;
+        a's change is the join's own and is undone."""
+        uses = self.root / "room_use_resolution.json"
+        before = json.loads(uses.read_text())
+
+        def use(_web, _project, room_id, use, _reviewer):
+            if room_id == "b":
+                raise ValueError("Room-use action references an unknown room.")
+            data = json.loads(uses.read_text())
+            data["records"] = [{**row, "override": {"taxonomy_id": use}} if row["room_id"] == room_id else row for row in data["records"]]
+            uses.write_text(json.dumps(data))
+        with patch.object(quick_fix_service, "get", return_value={"rooms": self.rooms, "uses": {"bathroom": "Bathroom"}}), \
+             patch.object(quick_fix_service, "_apply_use", side_effect=use), \
+             patch.object(need_answers_service, "apply"):
+            with self.assertRaisesRegex(ValueError, "unknown room"):
+                joins.join(None, self.project, {"room_ids": ["a", "b"], "people": 4}, "Tester")
+        self.assertEqual(json.loads(uses.read_text()), before)
+
+    def test_failure_after_the_join_is_written_removes_it(self):
+        def audit(_root, **event):
+            if event["action"] == "room_joined":
+                raise OSError("audit log is read-only")
+            recorded.append(event)
+        recorded = []
+        before = (self.root / "room_use_resolution.json").read_bytes()
+        run = self._failing_join(audit=audit)
+        with self.assertRaisesRegex(OSError, "audit log is read-only"):
+            run()
+        self.assertFalse((self.root / "room_joins.json").exists())
+        self.assertFalse((self.root / "quick_fixes.json").exists())
+        self.assertEqual((self.root / "room_use_resolution.json").read_bytes(), before)
+        self.assertEqual([event["action"] for event in recorded], ["room_join_rolled_back"])
+
+    def test_one_failed_restore_neither_hides_the_error_nor_stops_the_rest(self):
+        real = joins._put_back
+
+        def put_back(path, content):
+            if path.name == "quick_fixes.json":
+                raise OSError("disk full")
+            real(path, content)
+        before = (self.root / "room_use_resolution.json").read_bytes()
+        run = self._failing_join(answer=lambda _web, _project, data: (_ for _ in ()).throw(ValueError("Choose the room this answer is for.")),
+                                 put_back=put_back)
+        with self.assertRaisesRegex(ValueError, "Choose the room this answer is for."):
+            run()
+        self.assertEqual((self.root / "room_use_resolution.json").read_bytes(), before)
+        events = [json.loads(line) for line in (self.root / "audit_log.jsonl").read_text().splitlines()]
+        self.assertEqual(events[-1]["action"], "room_join_rolled_back")
+        self.assertIn("quick_fixes.json", events[-1]["remediation"])
+
+    def test_join_of_three_pieces_succeeds(self):
+        """The demo job's walk-in robe: three pieces, one name. "Wir" has no area or use, so the answer form's room list
+        leaves it out; its people answer must still reach its own internal-gains record, by room id."""
+        rooms = [{"room_id": "room-use:first:wir", "label": "Wir", "name": "Wir", "level": "First",
+                  "area_m2": None, "use_id": "", "cooled": False, "people": None},
+                 {"room_id": "room-use:first:wir-1", "label": "Wir (1)", "name": "Wir (1)", "level": "First",
+                  "area_m2": 4.2, "use_id": "house_service", "cooled": False, "people": None},
+                 {"room_id": "room-use:first:wir-2", "label": "Wir (2)", "name": "Wir (2)", "level": "First",
+                  "area_m2": 2.64, "use_id": "house_service", "cooled": False, "people": None}]
+        ids = [row["room_id"] for row in rooms]
+        (self.root / "internal_gains_resolution.json").write_text(json.dumps({"records": [{"room_id": ident} for ident in ids]}))
+        (self.root / "room_use_resolution.json").write_text(json.dumps({"records": [{"room_id": ident} for ident in ids[1:]]}))
+        answered = []
+        with patch.object(quick_fix_service, "get", return_value={"rooms": rooms, "uses": {"house_service": "Service"}}), \
+             patch.object(quick_fix_service, "_apply_use"), \
+             patch.object(need_answers_service, "options", return_value={"rooms": [{"label": "Wir (1)", "level": "First"},
+                                                                                   {"label": "Wir (2)", "level": "First"}]}), \
+             patch.object(need_answers_service, "_internal_gains_override",
+                          side_effect=lambda _web, _project, room, field, value, *_rest: answered.append((room["room_id"], field, value))):
+            result = joins.join(None, self.project, {"room_ids": ids}, "Tester")
+        record = result["join"]
+        self.assertEqual((record["name"], record["primary_id"], record["member_ids"]), ("Wir", "room-use:first:wir-1", ids))
+        self.assertEqual(joins.read(self.root)[0]["id"], record["id"])
+        self.assertEqual(sorted(answered), sorted((ident, "occupancy_count", 0) for ident in ids))
+        self.assertEqual(set(quick_fix_service.read(self.root)["rooms"]), set(ids))
+
     def test_simultaneous_peak_and_month(self):
         def room(ident, values):
             return {"room_id": ident, "name": ident, "peak": {"design_total_kw": max(values)},

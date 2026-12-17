@@ -274,3 +274,22 @@ test("a slanted room keeps its label at the largest size that fits, not a marker
   assert.ok(label, "Hall keeps a label");
   assert.ok(Number(label[1]) >= 11);
 });
+
+// Demo job, 16 Dec 2026 (Task 3.4): whether a room is cooled is the room's own state from the job plan
+// (job_plan_service._room_state, which reads the person's answer), not the drawings' kind of room: a robe the person
+// switched to "Cool it" is worked out as a cooled room, so no map may grey it.
+test("a room is drawn not cooled from its state, so the person's Cool it wins over the drawings' kind", () => {
+  const box = (x) => [[x, 0], [x + 100, 0], [x + 100, 100], [x, 100]];
+  const outline = (room_id, name, x, kind, state) => ({ room_id, name, page: 1, points: box(x), label_point: [x + 50, 50], kind, state, line_style: "solid" });
+  const planOf = { outlines: [outline("ens", "Ens", 0, "not_cooled", "not_cooled"), outline("robe", "Robe", 100, "not_cooled", "done"), outline("bed", "Bed", 200, "comfort", "done")],
+    rooms: [{ room_id: "ens", name: "Ens", kind: "not_cooled", state: "not_cooled", included: false, area_m2: 4.2 },
+      { room_id: "robe", name: "Robe", kind: "not_cooled", state: "done", included: true, cooled_choice: true, area_m2: 3, final_w_m2: 90 },
+      { room_id: "bed", name: "Bed", kind: "comfort", state: "done", included: true, area_m2: 13, final_w_m2: 100 }] };
+  for (const options of [{ desk: true }, { shadeLoads: true }]) {
+    const html = renderPage(planOf, { page: 1, level_name: "First" }, { scaleWidth: 1000, ...options });
+    const classes = (id) => html.match(new RegExp(`<polygon class="([^"]*)"[^>]*data-room-id="${id}"`))[1].split(" ");
+    assert.ok(classes("ens").includes("not-cooled"), "Ens is not cooled");
+    assert.ok(!classes("robe").includes("not-cooled"), "Robe was switched to Cool it");
+    assert.ok(!classes("bed").includes("not-cooled"));
+  }
+});

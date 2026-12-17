@@ -8,6 +8,7 @@ import time
 import unittest
 from unittest.mock import patch
 
+from tests import user_calculation_lock
 from backend import ai_preliminary_service, calculation_service as service, drawing_tasks_service as drawings, job_service
 
 SCOPE = {"candidate_fingerprint": "fp", "candidates": [
@@ -37,6 +38,7 @@ def finish(project, seconds=5):
 
 class CalculationJobTests(unittest.TestCase):
     def setUp(self):
+        user_calculation_lock.isolate(self)
         self.temp = TemporaryDirectory()
         self.root = Path(self.temp.name)
         (self.root / "hourly_ai_preliminary_load_report.json").write_text(json.dumps({"included_scope_peak": {"final_design_total_kw": 34.4}}))
@@ -312,3 +314,46 @@ class FullLoadPossible(unittest.TestCase):
         from backend import ai_preliminary_service
         with patch.object(ai_preliminary_service, "_paths", side_effect=OSError("gone")):
             self.assertTrue(service.full_load_possible({"id": "p", "review_dir": "/tmp/x"}))
+
+
+class RangeWaitsForTheSavedView(unittest.TestCase):
+    """Fix wave C, finding A(3)/B: range work stays paused until the finished full load's view is saved. The calculation
+    released the user-calculation lock before its worker saved the view, so a range case started beside the save and
+    the page's wait for the new figures could run out."""
+
+    def setUp(self):
+        user_calculation_lock.isolate(self)
+        self.temp = TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.project = {"id": "job", "review_dir": self.temp.name}
+
+    def range_could_start(self):
+        import fcntl
+        from backend import assumption_range_service
+        with assumption_range_service._USER_CALCULATION_LOCK.open("a+b") as handle:
+            try:
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return False
+            fcntl.flock(handle, fcntl.LOCK_UN)
+            return True
+
+    def test_range_work_stays_paused_until_the_view_is_saved(self):
+        import os
+        from backend import setpoint_comparison_service
+        seen = {}
+        fields = {"phase": "full", "include": {}, "reviewer": "Sam"}
+        with patch.dict(os.environ, {"ARCHIE_JOB_WORKER": "1"}), \
+                patch.object(service, "_run_calculation", return_value={}), \
+                patch("backend.fingerprint_cache.warm"), \
+                patch("backend.job_service._saved_result_facts"), \
+                patch.object(service, "maybe_start_phase1"), \
+                patch.object(setpoint_comparison_service, "precompute_in_background",
+                             side_effect=lambda *_: seen.setdefault("precompute", self.range_could_start())), \
+                patch.object(ai_preliminary_service, "save_workspace_view",
+                             side_effect=lambda *_: seen.setdefault("view", self.range_could_start())):
+            record = service._JOB._create(self.project, fields)
+            service._JOB._run(None, self.project, record["job_id"], fields,
+                              lambda web, project_id, step: service.run_job(web, project_id, step, fields, project=self.project))
+        self.assertEqual(seen["view"], False)
+        self.assertTrue(self.range_could_start())

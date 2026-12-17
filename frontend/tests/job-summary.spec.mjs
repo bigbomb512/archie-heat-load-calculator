@@ -95,6 +95,28 @@ test("no result shows Not calculated, never a number", async ({ page }) => {
   await expect(page.locator(".job-answer")).not.toContainText("kW");
 });
 
+const reading = (note, failed = false) => summary({
+  answer: { state: "none", headline: "Cooling load", total_kw: null, rooms_counted: 0, rooms_found: 0, note },
+  completeness: { level: "none", text: "No load has been calculated yet." }, todos: [], counts: { total: 0, by_step: {} },
+  coverage: [{ key: "rooms", label: "Rooms", tone: "todo", text: "No cooled rooms yet" }], reading: true, read_failed: failed,
+});
+
+test("a job still being read says so and never claims the checking is done or shows an error", async ({ page }) => {
+  await open(page, reading("Archie is still reading the drawings."));
+  const card = page.locator(".job-answer");
+  await expect(card.locator("[data-answer-note]")).toHaveText("Archie is still reading the drawings.");
+  await expect(card).not.toContainText("Nothing left to check");
+  await expect(card).not.toContainText("No cooled rooms yet");
+  await expect(page.locator("[data-todo-none]")).toHaveCount(0);
+  await expect(page.locator("[data-job-summary]")).not.toContainText("couldn't load");
+});
+
+test("a first read that stopped says so in one plain sentence", async ({ page }) => {
+  await open(page, reading("Reading the PDF stopped.", true));
+  await expect(page.locator(".job-answer [data-answer-note]")).toHaveText("Reading the PDF stopped.");
+  await expect(page.locator(".job-answer")).not.toContainText("Nothing left to check");
+});
+
 test("an out-of-date load offers to update it from the card", async ({ page }) => {
   const stale = summary({
     answer: { ...summary().answer, state: "stale", note: "Out of date: rooms were changed after it was calculated." },

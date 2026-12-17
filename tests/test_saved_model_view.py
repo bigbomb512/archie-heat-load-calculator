@@ -254,5 +254,153 @@ class SavedModelViewTests(unittest.TestCase):
         self.assertEqual(refreshes, [(1, 1), (1, 1), (2, 2), (2, 2)])
 
 
+class ViewOlderThanTheReportTests(unittest.TestCase):
+    """Fix wave C, finding A: a saved view older than the calculation report is never served as the current figures,
+    whatever is still running in the job folder. Pilot sequence: a range run writes assumption_range.json while the
+    finished calculation's worker saves its view; the save gave up, the worker exited, the range kept the folder busy,
+    and every status poll was served the old view as current for minutes."""
+
+    ALIVE = 424242
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        self.project = {"id": "saved-view", "review_dir": str(self.root), "reasoning_packet": "confirmed"}
+        (self.root / "building_evidence.json").write_text('{"spaces": []}', encoding="utf-8")
+        alive = patch.object(job_runner, "_process_alive", side_effect=lambda pid: pid == self.ALIVE)
+        alive.start()
+        self.addCleanup(alive.stop)
+
+    def job(self, name, status, pid):
+        (self.root / name).write_text(json.dumps({"status": status, "pid": None, "worker_pid": pid}), encoding="utf-8")
+
+    def old_view_then_new_report(self):
+        """The view saved before the run, then the run's new report written after it."""
+        self.assertTrue(service.save_workspace_view(FakeWeb, self.project))
+        view = self.root / service.VIEW_CACHE_NAME
+        os.utime(view, (view.stat().st_atime - 60, view.stat().st_mtime - 60))
+        report = service._paths(self.project)["report"]
+        report.write_text('{"included_scope_peak": {"final_design_total_kw": 15.22}}', encoding="utf-8")
+        os.utime(report, (view.stat().st_mtime + 30, view.stat().st_mtime + 30))
+        return json.loads(view.read_text(encoding="utf-8"))["view"]
+
+    def test_a_range_write_while_the_view_is_saved_still_saves_it(self):
+        """The view never reads the range (nor the Jobs list's and summary's own caches): writing one mustn't throw the
+        finished calculation's view away."""
+        for name in ("assumption_range.json", "job_summary_verdict.json", "job_list_load.json"):
+            with self.subTest(name=name):
+                (self.root / service.VIEW_CACHE_NAME).unlink(missing_ok=True)
+
+                def build(*_args, name=name):
+                    (self.root / name).write_text(json.dumps({"written": name}), encoding="utf-8")
+                    return {"built": True}
+
+                with patch.object(service, "_response", side_effect=build):
+                    self.assertTrue(service.save_workspace_view(FakeWeb, self.project))
+                self.assertTrue((self.root / service.VIEW_CACHE_NAME).is_file())
+
+    def test_the_status_poll_never_serves_a_view_older_than_the_report_once_the_calculation_exited(self):
+        old = self.old_view_then_new_report()
+        self.job("calculation_job.json", "done", pid=2 ** 22 + 1)      # its worker exited without saving the view
+        self.job("assumption_range_job.json", "running", pid=self.ALIVE)  # the range keeps the folder busy
+        self.assertTrue(job_runner.folder_busy(self.root))
+        from backend import calculation_service
+        self.assertTrue(calculation_service.view_updating(self.project))
+        with patch.object(service, "_response", return_value={"fresh": True}) as build:
+            with service.status_poll():
+                view = service.get(FakeWeb, self.project, "workspace", check_freshness=True)
+        self.assertNotEqual(view, {**old, "view_updating": True})
+        self.assertEqual(view, {"fresh": True})
+        build.assert_called_once_with(FakeWeb, self.project, "workspace", True)
+        # The poll saved the view it built: the figures are now current, and the next poll reads them.
+        self.assertFalse(calculation_service.view_updating(self.project))
+        with patch.object(service, "_response", side_effect=AssertionError("view rebuilt")):
+            with service.status_poll():
+                self.assertEqual(service.get(FakeWeb, self.project, "workspace", check_freshness=True),
+                                 {"fresh": True, "view_updating": True})
+
+    def test_view_updating_follows_the_view_and_report_not_any_process(self):
+        from backend import calculation_service
+        self.old_view_then_new_report()
+        self.assertTrue(calculation_service.view_updating(self.project))   # no job record, no process at all
+        self.assertTrue(service.save_workspace_view(FakeWeb, self.project))
+        self.assertFalse(calculation_service.view_updating(self.project))
+
+    def test_while_the_calculation_still_saves_its_view_the_poll_says_updating(self):
+        old = self.old_view_then_new_report()
+        self.job("calculation_job.json", "done", pid=self.ALIVE)
+        from backend import calculation_service
+        with patch.object(service, "_response", side_effect=AssertionError("view rebuilt beside the worker")):
+            with service.status_poll():
+                view = service.get(FakeWeb, self.project, "workspace", check_freshness=True)
+        self.assertEqual(view, {**old, "view_updating": True})
+        self.assertTrue(calculation_service.view_updating(self.project))
+
+    def test_a_view_built_after_the_report_with_nothing_running_is_saved(self):
+        """Nothing running and the view behind the report (the in-process server never saves one): the request that builds
+        it saves it, so the summary can say the figures are current."""
+        self.old_view_then_new_report()
+        from backend import calculation_service
+        self.assertTrue(calculation_service.view_updating(self.project))
+        with patch.object(service, "_response", return_value={"fresh": True}):
+            self.assertEqual(service.get(FakeWeb, self.project, "workspace", check_freshness=True), {"fresh": True})
+        self.assertFalse(calculation_service.view_updating(self.project))
+
+    def test_a_failed_calculation_with_a_live_pid_does_not_stop_the_rebuild(self):
+        """Codex (fix wave C re-review): a calculation that failed never saves the new view, whatever process its record
+        names is still alive (thread mode: the server's own pid; another server process). The poll builds it."""
+        for status, field in (("failed", "pid"), ("failed", "worker_pid"), ("interrupted", "pid"), ("done", "pid")):
+            with self.subTest(status=status, field=field):
+                self.old_view_then_new_report()
+                (self.root / "calculation_job.json").write_text(json.dumps(
+                    {"status": status, "pid": None, "worker_pid": None, field: self.ALIVE}), encoding="utf-8")
+                with patch.object(service, "_response", return_value={"fresh": True}):
+                    with service.status_poll():
+                        view = service.get(FakeWeb, self.project, "workspace", check_freshness=True)
+                self.assertEqual(view, {"fresh": True})
+
+    def test_two_recoveries_at_once_build_the_view_once(self):
+        """Claude M-a / Codex (fix wave C re-review): the second request waits for the first one's rebuild, then finds the
+        saved view current and returns it rather than building it again."""
+        import threading
+        import time
+        self.old_view_then_new_report()
+        builds, results = [], []
+
+        def build(*_args):
+            builds.append(1)
+            time.sleep(0.3)
+            return {"fresh": True}
+
+        def recover():
+            results.append(service.get(FakeWeb, self.project, "workspace", check_freshness=True))
+        with patch.object(service, "_response", side_effect=build):
+            threads = [threading.Thread(target=recover) for _ in range(2)]
+            for thread in threads:
+                thread.start()
+                time.sleep(0.05)
+            for thread in threads:
+                thread.join(10)
+        self.assertEqual(results, [{"fresh": True}, {"fresh": True}])
+        self.assertEqual(len(builds), 1)
+
+    def test_a_failed_rebuild_of_a_view_behind_the_report_is_logged(self):
+        """Claude M-b (fix wave C re-review): a stuck "Saving the new figures…" leaves a trace in the server log."""
+        self.old_view_then_new_report()
+
+        def build(*_args):   # a job file written while the view is built: the save gives up
+            (self.root / "room_use_resolution.json").write_text("{}", encoding="utf-8")
+            return {"fresh": True}
+        with patch.object(service, "_response", side_effect=build), self.assertLogs(service.__name__, "WARNING") as logs:
+            self.assertEqual(service.get(FakeWeb, self.project, "workspace", check_freshness=True), {"fresh": True})
+        self.assertIn("not saved", "\n".join(logs.output))
+        with patch.object(service, "_response", side_effect=RuntimeError("model broke")), \
+                self.assertLogs(service.__name__, "WARNING") as logs:
+            with self.assertRaisesRegex(RuntimeError, "model broke"):
+                service.get(FakeWeb, self.project, "workspace", check_freshness=True)
+        self.assertIn("model broke", "\n".join(logs.output))
+
+
 if __name__ == "__main__":
     unittest.main()

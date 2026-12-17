@@ -12,6 +12,7 @@ from concurrent.futures import ThreadPoolExecutor
 from unittest import mock
 
 from ai import construction_u_values
+from tests import user_calculation_lock
 from backend import ai_preliminary_service, assumption_range_service as service, contractor_report
 
 
@@ -25,6 +26,7 @@ def read(root, name):
 
 class Job(unittest.TestCase):
     def setUp(self):
+        user_calculation_lock.isolate(self)
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name) / "job"
@@ -158,6 +160,72 @@ with _one_range_at_a_time():
             while service._JOB.status(self.project)["status"] != "done" and time.monotonic() < deadline:
                 time.sleep(0.01)
             self.assertEqual(service._JOB.status(self.project)["status"], "done")
+
+    def test_full_load_does_not_wait_for_range_runs(self):
+        """Task 3.6. A range case is a full calculation competing with the user's full load for the machine, and a range
+        started on the old result used to run all its cases before the new result's range could start. The range's case
+        in flight stops when the full load starts, no case runs while it does, and the range is then worked out for the
+        new result, not the one it started on. The case here stands in for a slow one: it only reaches the stopping points a
+        real case reaches at each file it writes (job_runner.checkpoint), and it would run for 4 s if not stopped."""
+        from backend import calculation_service, job_runner
+        events, lock = [], threading.Lock()
+        first_case = threading.Event()
+
+        def note(*event):
+            with lock:
+                events.append(event)
+
+        def slow_case(copy, *_project):
+            report = read(Path(copy), "hourly_ai_preliminary_load_report.json")
+            fingerprint = report["preliminary_input_set_fingerprint"]
+            note("case-start", fingerprint)
+            first_case.set()
+            outcome = "case-stopped"
+            try:
+                deadline = time.monotonic() + (4 if fingerprint == "first" else 0)
+                while time.monotonic() < deadline:
+                    job_runner.checkpoint()
+                    time.sleep(0.01)
+                outcome = "case-done"
+            finally:
+                note(outcome, fingerprint)
+            return report["included_scope_peak"]["final_design_total_kw"]
+
+        def full_load(_web, _project_id, step, fields, project=None):
+            note("calc-start")
+            step("calculate")
+            time.sleep(1)
+            write(self.root, "hourly_ai_preliminary_load_report.json",
+                  {"included_scope_peak": {"final_design_total_kw": 9.5}, "preliminary_input_set_fingerprint": "second"})
+            note("calc-end")
+            return {"phase": fields["phase"], "total_kw": 9.5}
+
+        def wait_for(job, deadline_s=15):
+            deadline = time.monotonic() + deadline_s
+            while job.status(self.project)["status"] in {"queued", "running", "stopping"} and time.monotonic() < deadline:
+                time.sleep(0.02)
+            return job.status(self.project)["status"]
+
+        with mock.patch.dict("os.environ", {"ARCHIE_JOBS_OUT_OF_PROCESS": "0"}), \
+             mock.patch.object(service, "_calculate", side_effect=slow_case), \
+             mock.patch.object(calculation_service, "_run_calculation", side_effect=full_load):
+            self.assertTrue(service._start(self.project))
+            self.assertTrue(first_case.wait(5))
+            calculation_service.start(None, self.project, {"phase": "full", "reviewer": "Sam"})
+            self.assertEqual(wait_for(calculation_service._JOB), "done")
+            self.assertEqual(wait_for(service._JOB), "done")
+
+        order = [event[0] for event in events]
+        calc_start, calc_end = order.index("calc-start"), order.index("calc-end")
+        # The case in flight when the load started stopped before the load finished.
+        self.assertIn(("case-stopped", "first"), events[calc_start:calc_end], events)
+        # No case started while the load ran; every case after it is for the new result.
+        self.assertNotIn("case-start", order[calc_start:calc_end], events)
+        self.assertTrue(all(event[1] == "second" for event in events[calc_end + 1:] if event[0].startswith("case")), events)
+        state = read(self.root, service.CACHE_NAME)
+        self.assertEqual(state["status"], "calculated")
+        self.assertEqual(state["key"], service._key(read(self.root, "hourly_ai_preliminary_load_report.json")))
+        self.assertEqual(state["saved_kw"], 9.5)
 
     def test_every_case_changes_only_its_copy(self):
         originals = {path.name: path.read_bytes() for path in self.root.iterdir() if path.is_file()}

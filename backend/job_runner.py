@@ -16,7 +16,7 @@ import time
 import traceback
 import uuid
 import fcntl
-from contextlib import contextmanager, nullcontext
+from contextlib import ExitStack, contextmanager, nullcontext
 from functools import wraps
 
 
@@ -149,6 +149,8 @@ class BackgroundJob:
         self.running = set()
         self._held_locks = threading.local()
         self._project_locks = {}
+        # Optional: hold(project) -> context manager held from the run's start until its worker has saved the view.
+        self.run_hold = None
 
     def path(self, project):
         return Path(project["review_dir"]) / self.file_name
@@ -284,6 +286,12 @@ class BackgroundJob:
             job_id = replacement
 
     def _run(self, web, project, job_id, fields, work):
+        with ExitStack() as held:
+            if self.run_hold is not None:
+                held.enter_context(self.run_hold(project))
+            return self._run_held(web, project, job_id, fields, work, held)
+
+    def _run_held(self, web, project, job_id, fields, work, held):
         started = time.monotonic()
         path = self.path(project)
 
@@ -376,6 +384,17 @@ class BackgroundJob:
                     ai_preliminary_service.save_workspace_view(web, project)
                 except Exception:
                     traceback.print_exc()
+                # The view the pages wait for is saved: range work (run_hold) may go on, and the Report page's setpoint
+                # comparison (about 15 s) is worked out in a process of its own, after the save so it doesn't slow it
+                # (fix wave C), rather than on the page's first view.
+                held.close()
+                if self.file_name == "calculation_job.json" and fields.get("phase") == "full":
+                    try:
+                        from backend import setpoint_comparison_service
+                        setpoint_comparison_service.precompute_in_background(project)
+                    except Exception:
+                        traceback.print_exc()
+            held.close()
 
             if not replacement and outcome.get("status") == "done" and self.file_name in {
                     "new_job_job.json", "page_preparation_job.json", "page_inventory_job.json",

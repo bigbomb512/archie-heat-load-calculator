@@ -6,9 +6,16 @@ The variants are calculated from the input set the cooling result was calculated
 never from a newer input set: comparing a newer set against an older baseline would show a change the setpoint did
 not cause."""
 
+import argparse
+import fcntl
 import hashlib
 import json
+import os
+import signal
+import subprocess
+import sys
 import threading
+from contextlib import contextmanager
 from pathlib import Path
 
 from backend import ai_preliminary_service, setpoint_comparison
@@ -16,13 +23,46 @@ from backend import ai_preliminary_service, setpoint_comparison
 # Bump when the comparison method or the compact shape changes: a saved comparison of another version is redone.
 VERSION = 1
 CACHE_NAME = "setpoint_comparison.json"
+# Held while the comparison is worked out, by the server or by the precompute process a saved full load starts, so a
+# view during the precompute waits for it instead of working it out a second time.
+LOCK_NAME = "setpoint_comparison.lock"
+LOG_NAME = "setpoint_comparison.log"
+LOCK_WAIT_S = 60
+PRECOMPUTE_TIMEOUT_S = 300
 _LOCKS = {}
 _LOCKS_GUARD = threading.Lock()
 
 
+class LockBusy(Exception):
+    """Another holder (the precompute process, or another request) kept the comparison's lock past LOCK_WAIT_S."""
+
+
+@contextmanager
 def _lock(root):
+    """Both locks, tried without blocking until LOCK_WAIT_S has passed (fix wave C: a hung precompute held the file lock
+    and every request waiting on it hung with it)."""
+    import time
+    deadline = time.monotonic() + LOCK_WAIT_S
     with _LOCKS_GUARD:
-        return _LOCKS.setdefault(str(root), threading.Lock())
+        thread_lock = _LOCKS.setdefault(str(root), threading.Lock())
+    if not thread_lock.acquire(timeout=max(0.0, deadline - time.monotonic())):
+        raise LockBusy()
+    try:
+        with (Path(root) / LOCK_NAME).open("a+b") as handle:
+            while True:
+                try:
+                    fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    if time.monotonic() >= deadline:
+                        raise LockBusy() from None
+                    time.sleep(0.2)
+            try:
+                yield
+            finally:
+                fcntl.flock(handle, fcntl.LOCK_UN)
+    finally:
+        thread_lock.release()
 
 
 def _report_key(report):
@@ -154,15 +194,52 @@ def get(project, *, full=False):
     cached = _read(cache_path)
     if not full and cached.get("version") == VERSION and cached.get("key") == key["fingerprint"]:
         return cached.get("result") or {}
-    with _lock(paths["root"]):
-        cached = _read(cache_path)
-        if not full and cached.get("version") == VERSION and cached.get("key") == key["fingerprint"]:
-            return cached.get("result") or {}
-        report, input_set, reason = _inputs(paths, key)
-        if reason:
-            raw = {"status": "not_calculated", "reason": reason}
-        else:
-            raw = setpoint_comparison.compare(input_set, report)
-        result = compact(raw, report or {})
-        ai_preliminary_service._write(cache_path, {"version": VERSION, "key": key["fingerprint"], "result": result})
+    try:
+        with _lock(paths["root"]):
+            cached = _read(cache_path)
+            if not full and cached.get("version") == VERSION and cached.get("key") == key["fingerprint"]:
+                return cached.get("result") or {}
+            raw, result = _work_out(paths, key)
+            ai_preliminary_service._write(cache_path, {"version": VERSION, "key": key["fingerprint"], "result": result})
+    except LockBusy:
+        if not full:
+            return {"status": "not_calculated",
+                    "reason": "The comparison is still being worked out. Open the report again in a minute."}
+        # The contractor's report can't go without it: worked out here, not saved (the holder saves its own).
+        raw, result = _work_out(paths, key)
     return raw if full else result
+
+
+def _work_out(paths, key):
+    report, input_set, reason = _inputs(paths, key)
+    if reason:
+        raw = {"status": "not_calculated", "reason": reason}
+    else:
+        raw = setpoint_comparison.compare(input_set, report)
+    return raw, compact(raw, report or {})
+
+
+def precompute_in_background(project):
+    """Work the comparison out for the job's newly saved full load in a process of its own (it takes about 15 s on the
+    sample house), so the Report page finds it saved. Not a *_job.json run: a live job process marks the folder busy
+    and the pages would be served the old view meanwhile (job_runner.folder_busy)."""
+    root = Path(project["review_dir"])
+    with (root / LOG_NAME).open("w", encoding="utf-8") as log:      # this run's output only, never growing
+        subprocess.Popen([sys.executable, "-m", "backend.setpoint_comparison_service", "--review-dir", str(root)],
+                         cwd=Path(__file__).resolve().parent.parent, start_new_session=True,
+                         stdin=subprocess.DEVNULL, stdout=log, stderr=log)
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description="Work out and save a job's setpoint comparison.")
+    parser.add_argument("--review-dir", required=True)
+    args = parser.parse_args(argv)
+    if argv is None:
+        os.nice(10)  # the finished calculation's view save, which the pages wait for, goes first
+        # A hung run is ended by the system (SIGALRM's default action), which also lets go of the comparison's lock.
+        signal.alarm(PRECOMPUTE_TIMEOUT_S)
+    get({"id": "", "review_dir": args.review_dir})
+
+
+if __name__ == "__main__":
+    main()

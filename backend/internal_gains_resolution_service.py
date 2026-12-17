@@ -19,8 +19,11 @@ def _read(path, default):
 def _write(path, value):
     path.parent.mkdir(parents=True, exist_ok=True)
     staged = path.with_name(path.name + ".stage")
-    staged.write_text(json.dumps(value, indent=2, allow_nan=False), encoding="utf-8")
+    text = json.dumps(value, indent=2, allow_nan=False)
+    staged.write_text(text, encoding="utf-8")
     os.replace(staged, path)
+    from backend import job_files
+    job_files.note_write(path, text.encode("utf-8"))
 
 
 def _paths(project):

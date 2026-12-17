@@ -33,6 +33,82 @@ class SummaryTests(unittest.TestCase):
              patch.object(service.contractor_report, "ducted", return_value={"suggested": "1 × 10 kW"}):
             return service.get(None, {"id": "job", **({"review_dir": review_dir} if review_dir else {})})
 
+    def test_summary_during_first_read_is_not_an_error(self):
+        """A job whose PDF is still being read has no packet: that is a normal state, not an error."""
+        project = {"id": "job", "name": "House.pdf"}
+        summary = service.get(None, project)
+        self.assertIs(summary["reading"], True)
+        self.assertEqual(summary["sources_failed"], [])
+        self.assertEqual(summary["answer"]["state"], "none")
+        self.assertEqual(summary["answer"]["note"], "Archie is still reading the drawings.")
+        self.assertEqual(summary["todos"], [])
+        self.assertIsNot(self.summary(review_dir="/tmp/review").get("reading"), True)
+        # The route that serves it must not refuse the job either (it raised "Analyse the PDF before saving...").
+        from backend import web_app
+        request = type("Request", (), {"path": "/api/job-summary?project_id=job", "_identity": lambda self: None})()
+        with patch.object(web_app, "project_by_id", return_value=project), \
+             patch.object(web_app.security, "require_project_role", return_value="viewer"):
+            body = web_app.api_job_summary(request)
+        self.assertIs(body["reading"], True)
+        self.assertEqual(body["project_id"], "job")
+
+    def test_a_first_read_that_stopped_says_so_instead_of_reading_for_ever(self):
+        with tempfile.TemporaryDirectory() as root:
+            web = type("Web", (), {"WEB_REVIEW": Path(root)})()
+            project = {"id": "job", "name": "House.pdf"}
+            self.assertIs(service.get(web, project)["read_failed"], False)   # no folder yet: still starting
+            folder = Path(root) / "job"
+            folder.mkdir()
+            self.assertIs(service.get(web, project)["read_failed"], False)   # a folder but no run record
+            (folder / "new_job_job.json").write_text(json.dumps({"status": "failed", "error": "x"}))
+            self.assertEqual(sorted(p.name for p in folder.iterdir()), ["new_job_job.json"])
+            summary = service.get(web, project)
+            self.assertIs(summary["reading"], True)
+            self.assertIs(summary["read_failed"], True)
+            self.assertEqual(summary["answer"]["note"], "Reading the PDF stopped.")
+            self.assertEqual(summary["sources_failed"], [])
+
+    def test_summary_carries_the_calculations_view_updating_flag(self):
+        with patch.object(service.calculation_service, "view_updating", return_value=True) as asked:
+            self.assertIs(self.summary([room("bed", "Bedroom 1")])["view_updating"], True)
+            asked.assert_called_once()
+            self.assertIs(self.summary([room("bed", "Bedroom 1")], review_dir=None)["view_updating"], False)
+        with patch.object(service.calculation_service, "view_updating", return_value=False):
+            self.assertIs(self.summary([room("bed", "Bedroom 1")])["view_updating"], False)
+
+    def test_a_view_saved_while_the_summary_is_read_still_counts_as_updating(self):
+        """Fix wave C (scratch clone, Turramurra): the summary read the old saved view, the worker saved the new one
+        before the summary asked view_updating, and the page got the old 14.48 kW with view_updating false. Whether the
+        figures may be old is asked before they are read."""
+        saved = {"now": False}
+        with patch.object(service.calculation_service, "view_updating", side_effect=lambda _project: not saved["now"]):
+            # The worker saves the new view while this request reads the plan.
+            summary = self.summary_with_plan_hook([room("bed", "Bedroom 1")], lambda: saved.update(now=True))
+        self.assertIs(summary["view_updating"], True)
+
+    def test_a_report_written_while_the_summary_is_read_counts_as_updating(self):
+        """Codex (fix wave C re-review), the other ordering: the summary starts with the view matching the report; the
+        worker writes the new report; the plan still gets the old saved view (the worker is saving the new one) and the
+        calculation is done by the time its status is read. The old total mustn't come back as current."""
+        written = {"now": False}
+        with patch.object(service.calculation_service, "view_updating", side_effect=lambda _project: written["now"]):
+            # The new report lands while this request reads the plan; the new view isn't saved yet.
+            summary = self.summary_with_plan_hook([room("bed", "Bedroom 1")], lambda: written.update(now=True))
+        self.assertIs(summary["view_updating"], True)
+
+    def summary_with_plan_hook(self, rooms, hook):
+        sources = ((service.result_status_service, "gather", {}), (service.drawing_tasks_service, "status", {}),
+                   (service.phase1_supervisor_service, "status", {}), (service.calculation_service._JOB, "status", {}))
+        plan = {"status": {"phase2_complete": True}, "rooms": list(rooms), "room_use_options": {},
+                "final_report": {"included_scope_peak": {"final_design_total_kw": 2.4}}, "phase1_report": {}}
+        patches = [patch.object(obj, method, return_value=value) for obj, method, value in sources]
+        patches.append(patch.object(service.job_plan_service, "get", side_effect=lambda *_: (hook(), plan)[1]))
+        patches.append(patch.object(service.contractor_report, "ducted", return_value={"suggested": "1 × 10 kW"}))
+        for item in patches:
+            item.start()
+            self.addCleanup(item.stop)
+        return service.get(None, {"id": "job", "review_dir": "/tmp/review"})
+
     def test_normal_rooms_have_no_room_todos(self):
         rooms = [room("bed", "Bedroom 1"), room("wir", "WIR", 2.9, "not_cooled", "not_cooled", None, use_id="robe"),
                  room("ens", "Ensuite", 5, "not_cooled", "not_cooled", None, use_id="bathroom"),
@@ -400,6 +476,89 @@ class ReadinessInSummaryTests(unittest.TestCase):
             self.assertEqual(service._window_state(folder), (True, None))
             house = self.summary([room("bed", "Bedroom 1")], review_dir=folder)
             self.assertEqual(house["answer"]["not_ready_reason"], NO_WINDOWS)
+
+
+class ViewUpdatingTests(unittest.TestCase):
+    """calculation_service.view_updating compares the saved view with the newest calculation report: true while the view
+    is older, whatever process is or isn't alive (fix wave C). The report here is written when the run finished."""
+
+    def setUp(self):
+        import subprocess, sys, time, os
+        self.dir = tempfile.TemporaryDirectory()
+        self.root = Path(self.dir.name)
+        self.project = {"id": "job", "review_dir": str(self.root)}
+        self.sleeper = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+        self.addCleanup(self.sleeper.wait)
+        self.addCleanup(self.sleeper.kill)
+        self.addCleanup(self.dir.cleanup)
+        self.finished = time.time() - 5
+        self.os = os
+
+    def write_job(self, name, status="done", pid=None, finished=True):
+        pid = self.sleeper.pid if pid is None else pid
+        if name == "calculation_job.json" and status == "done":
+            self.write_report()
+        from datetime import datetime, timezone
+        record = {"status": status, "pid": pid, "worker_pid": pid}
+        if finished:
+            record["finished_at"] = datetime.fromtimestamp(self.finished).astimezone().isoformat(timespec="seconds")
+        (self.root / name).write_text(json.dumps(record), encoding="utf-8")
+
+    def write_report(self, name="hourly_ai_preliminary_load_report.json"):
+        path = self.root / name
+        path.write_text("{}", encoding="utf-8")
+        self.os.utime(path, (self.finished, self.finished))
+
+    def write_view(self, age):
+        path = self.root / ".workspace_view.cache"
+        path.write_text("{}", encoding="utf-8")
+        stamp = self.finished + age
+        self.os.utime(path, (stamp, stamp))
+
+    def test_calculation_done_with_its_worker_alive_and_view_older_than_the_run(self):
+        self.write_job("calculation_job.json")
+        self.write_view(-60)
+        self.assertTrue(service.calculation_service.view_updating(self.project))
+
+    def test_no_saved_view_yet_counts_as_updating(self):
+        self.write_job("calculation_job.json")
+        self.assertTrue(service.calculation_service.view_updating(self.project))
+
+    def test_view_written_after_the_run_is_not_updating(self):
+        self.write_job("calculation_job.json")
+        self.write_view(+3)
+        self.assertFalse(service.calculation_service.view_updating(self.project))
+
+    def test_a_view_older_than_the_report_is_updating_whoever_is_alive(self):
+        """Fix wave C ruling: the pilot's old figures were taken as current because the calculation's worker had exited
+        while a range run lived on. Before: False here."""
+        self.write_job("assumption_range_job.json", status="running")
+        self.write_job("drawing_tasks_job.json", status="running")
+        self.write_job("calculation_job.json", pid=2 ** 22 + 12345)
+        self.write_view(-60)
+        self.assertTrue(service.calculation_service.view_updating(self.project))
+
+    def test_range_run_alive_and_calculation_never_run(self):
+        self.write_job("assumption_range_job.json", status="running")
+        self.assertFalse(service.calculation_service.view_updating(self.project))
+
+    def test_dead_worker_with_an_old_view_is_still_updating(self):
+        """Fix wave C ruling: a worker that exited without saving its view leaves the old figures, not current ones.
+        Before: False here."""
+        self.sleeper.kill()
+        self.sleeper.wait()
+        self.write_job("calculation_job.json")
+        self.write_view(-60)
+        self.assertTrue(service.calculation_service.view_updating(self.project))
+
+    def test_a_phase_one_report_newer_than_the_view_is_updating(self):
+        self.write_view(-60)
+        self.write_report("phase1_base_room_load_report.json")
+        self.assertTrue(service.calculation_service.view_updating(self.project))
+
+    def test_a_calculation_still_running_is_the_working_state_not_updating(self):
+        self.write_job("calculation_job.json", status="running", finished=False)
+        self.assertFalse(service.calculation_service.view_updating(self.project))
 
 
 if __name__ == "__main__":

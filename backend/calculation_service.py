@@ -26,6 +26,16 @@ _JOB = BackgroundJob(JOB_FILE, STEPS, "archie-calculation",
                      "The calculation stopped before it finished (the server was restarted). Press Calculate again.",
                      entry="backend.calculation_service:_JOB")
 _RUNNING = _JOB.running
+
+
+def _hold_range_work(project):
+    """Range work stays paused from the run's start until its worker has saved the view the pages wait for (fix wave C:
+    run_job's own hold ended before that save, and a range case started beside it)."""
+    from backend import assumption_range_service
+    return assumption_range_service.user_calculation(project, restart_range=False)
+
+
+_JOB.run_hold = _hold_range_work
 NEEDS_INPUTS = re.compile(r"missing required|out of date|resolve model inputs|stale", re.IGNORECASE)
 WORKFLOW_TIMEOUT_S = 600
 
@@ -132,6 +142,16 @@ def status(web, project):
         report = model.get("phase1_base_room_load_report") or {}
         offer = not report or report.get("status") in {"not_calculated", "blocked"} or model.get("phase1_base_room_load_report_stale", False)
     return {**job, "readiness": readiness, "offer_start": bool(offer), "automatic_start_problem": auto.get("error", "") if offer else ""}
+
+
+def view_updating(project):
+    """True while the saved view is older than the newest calculation report: the figures a page reads may be the old
+    ones. Keyed on the files, never on which processes are alive (fix wave C: the calculation's worker exited without
+    saving its view while a range run kept the job busy, and the old figures were taken as current). A status poll that
+    finds no calculation process left saving the view builds and saves it (ai_preliminary_service._checked_workspace_view),
+    so this turns false once that is done."""
+    from backend import ai_preliminary_service
+    return ai_preliminary_service.view_behind_report(Path(project["review_dir"]))
 
 
 # The files whose "finished" write is followed by the Phase 1 hand-off (job_runner and the envelope review). A hand-off
@@ -314,6 +334,15 @@ def _resolve_inputs(web, project_id):
 
 
 def run_job(web, project_id: str, step, fields: dict, project: dict | None = None) -> dict | None:
+    """The user's calculation. Range work (assumption_range_service) waits while it runs, and a full load stops the
+    job's range in flight and has it worked out again for the result this load saves."""
+    from backend import assumption_range_service
+    project = project if project is not None else web.project_by_id(project_id)
+    with assumption_range_service.user_calculation(project, restart_range=fields["phase"] == "full"):
+        return _run_calculation(web, project_id, step, fields, project)
+
+
+def _run_calculation(web, project_id: str, step, fields: dict, project: dict | None = None) -> dict | None:
     phase = fields["phase"]
     include = fields["include"]
     reviewer = fields["reviewer"]

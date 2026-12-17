@@ -3,6 +3,7 @@
 // hasn't been calculated stays "Not calculated" with the reason.
 import { labelBadge, getJson, sendJson, escapeHtml, fmt, navigate } from "./api.js";
 import { updateFrameSummary } from "./frame.js";
+import { runCalculationAndWait, STILL_SAVING } from "./calculation.js";
 
 const query = (projectId) => `?project_id=${encodeURIComponent(projectId)}`;
 const SHOWN = 4;
@@ -64,7 +65,9 @@ export function getLastSummary(projectId) {
 function onReview() {
   return document.querySelector(".job-main")?.dataset.stage === "review";
 }
-function answerCard(summary, projectId, review = onReview()) {
+// updating: the summary says the saved view is still being updated after a calculation (view_updating): its figures may
+// be the old ones for a few seconds more.
+function answerCard(summary, projectId, review = onReview(), updating = Boolean(summary?.view_updating)) {
   const answer = summary.answer || {};
   const state = answer.state || "none";
   const hasTotal = answer.total_kw != null && answer.total_kw !== "" && Number.isFinite(Number(answer.total_kw)) && state !== "none";
@@ -78,7 +81,8 @@ function answerCard(summary, projectId, review = onReview()) {
     ? `<strong class="job-answer-total${hollow ? " hollow" : ""}" data-answer-total>${fmt(answer.total_kw)} <span class="job-answer-unit">kW</span></strong>`
     : `<strong class="job-answer-total none" data-answer-total>Not calculated</strong>`;
   const completeness = summary.completeness || {};
-  const note = answer.not_ready_reason || answer.note || completeness.text || "";
+  const reading = summary.reading === true;
+  const note = reading ? answer.note || "" : answer.not_ready_reason || answer.note || completeness.text || "";
   const todos = listedTodos(summary);
   const recalc = (summary.todos || []).find(todo => todo.kind === "update_load" && todo.actions?.some(action => action.type === "recalculate"));
   const recalcAction = recalc?.actions.find(action => action.type === "recalculate");
@@ -93,9 +97,10 @@ function answerCard(summary, projectId, review = onReview()) {
     </div>
     <div class="job-answer-status"><p><span class="job-answer-badge ${tone}" data-answer-badge>${escapeHtml(badge)}</span>${!sizing && completeness.level === "partial" ? ' <span class="job-answer-badge warn" data-completeness>Partial</span>' : !sizing && completeness.level === "complete" ? ' <span class="job-answer-badge ok" data-completeness>Complete</span>' : ""}</p>
       <p class="job-answer-note" data-answer-note>${escapeHtml(note)}</p>
+      ${updating ? '<p class="job-answer-note" data-view-updating role="status">Saving the new figures…</p>' : ""}
     </div>
-    <div class="job-coverage" data-coverage aria-label="What the load includes">${(summary.coverage || []).map(cell => `<button type="button" class="job-coverage-cell ${escapeHtml(cell.tone)}" title="${escapeHtml(cell.text)}" data-filter="${escapeHtml(cell.key)}" aria-pressed="${cell.key === filter}"><span class="job-coverage-label">${escapeHtml(cell.label)}</span><span class="job-coverage-text"${cell.key === "rooms" ? " data-rooms-counted" : ""}>${escapeHtml(cell.text)}</span></button>`).join("")}</div>
-    ${!review ? `<div class="job-answer-actions">${todos.length ? `<button type="button" class="job-button secondary" data-todo-toggle aria-controls="job-todo-list" aria-expanded="false">${todos.length} thing${todos.length === 1 ? "" : "s"} to check</button>` : '<span class="job-answer-done" data-todo-none>Nothing left to check</span>'}</div>` : !todos.length ? '<span class="job-sr-only" data-todo-none>Nothing left to check</span>' : ""}
+    <div class="job-coverage" data-coverage aria-label="What the load includes">${(reading ? [] : summary.coverage || []).map(cell => `<button type="button" class="job-coverage-cell ${escapeHtml(cell.tone)}" title="${escapeHtml(cell.text)}" data-filter="${escapeHtml(cell.key)}" aria-pressed="${cell.key === filter}"><span class="job-coverage-label">${escapeHtml(cell.label)}</span><span class="job-coverage-text"${cell.key === "rooms" ? " data-rooms-counted" : ""}>${escapeHtml(cell.text)}</span></button>`).join("")}</div>
+    ${reading ? "" : !review ? `<div class="job-answer-actions">${todos.length ? `<button type="button" class="job-button secondary" data-todo-toggle aria-controls="job-todo-list" aria-expanded="false">${todos.length} thing${todos.length === 1 ? "" : "s"} to check</button>` : '<span class="job-answer-done" data-todo-none>Nothing left to check</span>'}</div>` : !todos.length ? '<span class="job-sr-only" data-todo-none>Nothing left to check</span>' : ""}
     ${recalcAction ? `<div class="job-save-bar" data-save-bar><p><strong>${escapeHtml(recalc.title)}</strong> Saved changes are kept; the load hasn't been updated yet.</p><div>${actionButton(recalcAction, recalc, "primary")}<p data-todo-message role="status"></p></div></div>` : ""}
   </div>`;
 }
@@ -160,16 +165,10 @@ export function summaryHtml(summary, projectId) {
   return `${answerCard(summary, projectId)}${onReview() ? "" : todoList(summary, projectId)}`;
 }
 
-async function runCalculation(projectId, phase, message) {
-  let job = await sendJson("/api/job-calculation", { project_id: projectId, phase, reviewer: "To-do list" });
-  const started = Date.now();
-  while (["queued", "running"].includes(job.status)) {
-    if (Date.now() - started > 600000) throw new Error("The update is still running. Come back to the job to see it finish.");
+async function runCalculationWithNote(projectId, phase, message) {
+  return runCalculationAndWait(projectId, phase, "To-do list", () => {
     message.textContent = "Updating the load… this takes about half a minute.";
-    await new Promise((resolve) => setTimeout(resolve, 2000));
-    job = await getJson(`/api/job-calculation${query(projectId)}`);
-  }
-  if (job.status !== "done") throw new Error(job.error || "The load didn't update.");
+  });
 }
 
 function refreshPage() {
@@ -224,8 +223,8 @@ export async function act(button, summary, projectId, host) {
       flash = { projectId, text: message.textContent };
     } else if (type === "recalculate") {
       message.textContent = "Updating the load…";
-      await runCalculation(projectId, action.phase || "full", message);
-      message.textContent = "The load is up to date.";
+      const fresh = await runCalculationWithNote(projectId, action.phase || "full", message);
+      message.textContent = fresh ? "The load is up to date." : STILL_SAVING;
       flash = { projectId, text: message.textContent };
     }
     refreshPage();
@@ -363,7 +362,9 @@ export async function loadJobSummary(projectId, isCurrent = () => true) {
   try {
     const summary = await getJson(`/api/job-summary${query(projectId)}`);
     if (!isCurrent() || !host.isConnected) return;
-    const html = answerCard(summary, projectId);
+    // Said once: not again beside the flash line that already says the figures are still being saved.
+    const savingSaid = flash.projectId === projectId && /saving the new figures/i.test(flash.text);
+    const html = answerCard(summary, projectId, onReview(), Boolean(summary.view_updating) && !savingSaid);
     const todos = onReview() ? "" : todoList(summary, projectId);
     const saved = flash.projectId === projectId && flash.text
       ? `<p class="job-summary-flash" data-summary-flash role="status">${escapeHtml(flash.text)}</p>` : "";

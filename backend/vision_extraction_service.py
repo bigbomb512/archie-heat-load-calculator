@@ -50,16 +50,19 @@ def _atomic_json(path, value):
     # sibling temporary file and atomically replace the destination only after
     # the complete JSON payload has been flushed.
     stage = None
+    text = json.dumps(value, indent=2, allow_nan=False)
     try:
         with tempfile.NamedTemporaryFile(
             mode="w", encoding="utf-8", dir=path.parent,
             prefix=f".{path.name}.", suffix=".stage", delete=False,
         ) as handle:
             stage = Path(handle.name)
-            json.dump(value, handle, indent=2, allow_nan=False)
+            handle.write(text)
             handle.flush()
             os.fsync(handle.fileno())
         os.replace(stage, path)
+        from backend import job_files
+        job_files.note_write(path, text.encode("utf-8"))
     finally:
         if stage is not None:
             try:
