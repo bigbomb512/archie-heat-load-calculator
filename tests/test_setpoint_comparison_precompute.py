@@ -142,3 +142,62 @@ class AViewDuringThePrecomputeWaitsForIt(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class AHungPrecomputeHoldsNothingUp(unittest.TestCase):
+    """Fix wave C, finding C: the comparison's file lock had no deadline, so a hung precompute process would hang the
+    Report's comparison request and the report package (get(full=True)) with it."""
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.folder = temporary.name
+        self.project = {"id": "house", "review_dir": self.folder}
+        paths = ai_preliminary_service._paths(self.project)
+        self.base = report()
+        paths["report"].write_text(json.dumps(self.base))
+        paths["current_set"].write_text(json.dumps({"input_fingerprint": "set-a"}))
+        # The hung precompute: another holder of the comparison's file lock that never lets go.
+        handle = (Path(self.folder) / service.LOCK_NAME).open("a+b")
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        self.addCleanup(handle.close)
+        wait = mock.patch.object(service, "LOCK_WAIT_S", 0.3)
+        wait.start()
+        self.addCleanup(wait.stop)
+
+    def run_with_limit(self, call):
+        result = {}
+        thread = threading.Thread(target=lambda: result.setdefault("value", call()), daemon=True)
+        thread.start()
+        thread.join(5)
+        self.assertFalse(thread.is_alive(), "still waiting for the lock")
+        return result["value"]
+
+    def test_the_page_gets_a_plain_not_ready_reason(self):
+        with mock.patch.object(service.setpoint_comparison, "compare", side_effect=AssertionError("worked out twice")):
+            answer = self.run_with_limit(lambda: service.get(self.project))
+        self.assertEqual(answer["status"], "not_calculated")
+        self.assertIn("still being worked out", answer["reason"])
+
+    def test_the_report_package_works_it_out_itself(self):
+        with mock.patch.object(service.setpoint_comparison, "compare", return_value=comparison(self.base)) as compare:
+            answer = self.run_with_limit(lambda: service.get(self.project, full=True))
+        self.assertEqual(answer, comparison(self.base))
+        compare.assert_called_once()
+
+
+class ThePrecomputeProcessEnds(unittest.TestCase):
+    def test_the_process_has_a_time_limit(self):
+        """A hung precompute is ended by the system (SIGALRM's default action), which also lets go of its file lock."""
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(service.signal, "alarm") as alarm, \
+                mock.patch.object(service.os, "nice"), mock.patch.object(service, "get"):
+            with mock.patch.object(sys, "argv", ["setpoint_comparison_service", "--review-dir", folder]):
+                service.main()
+        alarm.assert_called_once_with(service.PRECOMPUTE_TIMEOUT_S)
+
+    def test_each_run_starts_a_new_log(self):
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(service.subprocess, "Popen"):
+            log = Path(folder) / service.LOG_NAME
+            log.write_text("an earlier run's output\n" * 1000)
+            service.precompute_in_background({"id": "house", "review_dir": folder})
+            self.assertEqual(log.read_text(), "")
