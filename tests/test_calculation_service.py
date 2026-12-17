@@ -8,6 +8,7 @@ import time
 import unittest
 from unittest.mock import patch
 
+from tests import user_calculation_lock
 from backend import ai_preliminary_service, calculation_service as service, drawing_tasks_service as drawings, job_service
 
 SCOPE = {"candidate_fingerprint": "fp", "candidates": [
@@ -37,6 +38,7 @@ def finish(project, seconds=5):
 
 class CalculationJobTests(unittest.TestCase):
     def setUp(self):
+        user_calculation_lock.isolate(self)
         self.temp = TemporaryDirectory()
         self.root = Path(self.temp.name)
         (self.root / "hourly_ai_preliminary_load_report.json").write_text(json.dumps({"included_scope_peak": {"final_design_total_kw": 34.4}}))

@@ -12,6 +12,7 @@ from concurrent.futures import ThreadPoolExecutor
 from unittest import mock
 
 from ai import construction_u_values
+from tests import user_calculation_lock
 from backend import ai_preliminary_service, assumption_range_service as service, contractor_report
 
 
@@ -25,6 +26,7 @@ def read(root, name):
 
 class Job(unittest.TestCase):
     def setUp(self):
+        user_calculation_lock.isolate(self)
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name) / "job"
