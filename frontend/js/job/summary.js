@@ -3,7 +3,7 @@
 // hasn't been calculated stays "Not calculated" with the reason.
 import { labelBadge, getJson, sendJson, escapeHtml, fmt, navigate } from "./api.js";
 import { updateFrameSummary } from "./frame.js";
-import { runCalculationAndWait, STILL_SAVING } from "./calculation.js";
+import { runCalculation, runCalculationAndWait, waitForFreshView, STILL_SAVING } from "./calculation.js";
 
 const query = (projectId) => `?project_id=${encodeURIComponent(projectId)}`;
 const SHOWN = 4;
@@ -252,13 +252,13 @@ export async function act(button, summary, projectId, host) {
       await sendJson("/api/job-setup", setup);
       // Saving the site changes the weather input, so the load is out of date: update it now (job_summary_service).
       message.textContent = "Saved. Updating the load…";
-      const fresh = await runCalculationWithNote(projectId, action.phase || "full", message);
-      // A run already going when the site was saved is handed back instead of a new one (job_runner: deduplicated):
-      // it read the old site, so ask the summary rather than claim the load is up to date.
-      const after = fresh ? await getJson(`/api/job-summary?project_id=${encodeURIComponent(projectId)}`).catch(() => null) : null;
-      message.textContent = !fresh ? STILL_SAVING
-        : after?.answer?.state === "stale" ? "Saved. The load still needs updating to include it: press Update the load."
-        : "Saved, and the load is up to date.";
+      const note = () => { message.textContent = "Updating the load… this takes about half a minute."; };
+      const run = await runCalculation(projectId, action.phase || "full", "To-do list", note);
+      // A run already going when the site was saved is handed back instead of a new one (job_runner: deduplicated): it
+      // read the old site, so update once more now it is done. Any run started after the save includes the new site.
+      if (run.deduplicated) await runCalculation(projectId, action.phase || "full", "To-do list", note);
+      const fresh = await waitForFreshView(projectId);
+      message.textContent = fresh ? "Saved, and the load is up to date." : STILL_SAVING;
       flash = { projectId, text: message.textContent };
     } else if (join) {
       const saved = await sendJson("/api/room-join", { project_id: projectId, ...join, reviewer: "To-do list" });

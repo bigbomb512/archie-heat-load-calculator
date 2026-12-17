@@ -7,6 +7,8 @@ import { getJson, sendJson } from "./api.js";
 const MAX_FAILED_CHECKS = 3;
 export async function runCalculation(projectId, phase, reviewer, onWait = () => {}) {
   let job = await sendJson("/api/job-calculation", { project_id: projectId, phase, reviewer });
+  // The server hands back a run already going instead of starting one (job_runner): it read the inputs as they were.
+  const deduplicated = Boolean(job.deduplicated);
   const started = Date.now();
   let failedChecks = 0;
   while (["queued", "running"].includes(job.status)) {
@@ -21,7 +23,7 @@ export async function runCalculation(projectId, phase, reviewer, onWait = () => 
     }
   }
   if (job.status !== "done") throw new Error(job.error || "The load didn't update.");
-  return job;
+  return { ...job, deduplicated };
 }
 
 // A finished calculation's worker is still saving the view the pages read for a few seconds, and until it has, the
