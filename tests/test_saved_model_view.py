@@ -347,6 +347,60 @@ class ViewOlderThanTheReportTests(unittest.TestCase):
             self.assertEqual(service.get(FakeWeb, self.project, "workspace", check_freshness=True), {"fresh": True})
         self.assertFalse(calculation_service.view_updating(self.project))
 
+    def test_a_failed_calculation_with_a_live_pid_does_not_stop_the_rebuild(self):
+        """Codex (fix wave C re-review): a calculation that failed never saves the new view, whatever process its record
+        names is still alive (thread mode: the server's own pid; another server process). The poll builds it."""
+        for status, field in (("failed", "pid"), ("failed", "worker_pid"), ("interrupted", "pid"), ("done", "pid")):
+            with self.subTest(status=status, field=field):
+                self.old_view_then_new_report()
+                (self.root / "calculation_job.json").write_text(json.dumps(
+                    {"status": status, "pid": None, "worker_pid": None, field: self.ALIVE}), encoding="utf-8")
+                with patch.object(service, "_response", return_value={"fresh": True}):
+                    with service.status_poll():
+                        view = service.get(FakeWeb, self.project, "workspace", check_freshness=True)
+                self.assertEqual(view, {"fresh": True})
+
+    def test_two_recoveries_at_once_build_the_view_once(self):
+        """Claude M-a / Codex (fix wave C re-review): the second request waits for the first one's rebuild, then finds the
+        saved view current and returns it rather than building it again."""
+        import threading
+        import time
+        self.old_view_then_new_report()
+        builds, results = [], []
+
+        def build(*_args):
+            builds.append(1)
+            time.sleep(0.3)
+            return {"fresh": True}
+
+        def recover():
+            results.append(service.get(FakeWeb, self.project, "workspace", check_freshness=True))
+        with patch.object(service, "_response", side_effect=build):
+            threads = [threading.Thread(target=recover) for _ in range(2)]
+            for thread in threads:
+                thread.start()
+                time.sleep(0.05)
+            for thread in threads:
+                thread.join(10)
+        self.assertEqual(results, [{"fresh": True}, {"fresh": True}])
+        self.assertEqual(len(builds), 1)
+
+    def test_a_failed_rebuild_of_a_view_behind_the_report_is_logged(self):
+        """Claude M-b (fix wave C re-review): a stuck "Saving the new figures…" leaves a trace in the server log."""
+        self.old_view_then_new_report()
+
+        def build(*_args):   # a job file written while the view is built: the save gives up
+            (self.root / "room_use_resolution.json").write_text("{}", encoding="utf-8")
+            return {"fresh": True}
+        with patch.object(service, "_response", side_effect=build), self.assertLogs(service.__name__, "WARNING") as logs:
+            self.assertEqual(service.get(FakeWeb, self.project, "workspace", check_freshness=True), {"fresh": True})
+        self.assertIn("not saved", "\n".join(logs.output))
+        with patch.object(service, "_response", side_effect=RuntimeError("model broke")), \
+                self.assertLogs(service.__name__, "WARNING") as logs:
+            with self.assertRaisesRegex(RuntimeError, "model broke"):
+                service.get(FakeWeb, self.project, "workspace", check_freshness=True)
+        self.assertIn("model broke", "\n".join(logs.output))
+
 
 if __name__ == "__main__":
     unittest.main()

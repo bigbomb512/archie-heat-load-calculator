@@ -1,6 +1,34 @@
 """A cheap signature of a job's saved files, for caching values worked out from them."""
 
+import contextvars
+from contextlib import contextmanager
 from pathlib import Path
+
+# Set by a caller that needs to know what its own writes left in some job files (room_join_service: a failed join puts
+# a file back whole only if nobody wrote it after the join did). Each writer of those files calls note_write after its
+# atomic replace; a write made in another thread or request isn't seen, so it counts as someone else's.
+_TRACKED = contextvars.ContextVar("job_files_tracked_writes", default=None)
+
+
+@contextmanager
+def tracking_writes(names):
+    """{file name: bytes this context last wrote to it}, for the named files."""
+    writes = {}
+    token = _TRACKED.set((frozenset(names), writes))
+    try:
+        yield writes
+    finally:
+        _TRACKED.reset(token)
+
+
+def note_write(path):
+    tracked = _TRACKED.get()
+    if tracked is None or Path(path).name not in tracked[0]:
+        return
+    try:
+        tracked[1][Path(path).name] = Path(path).read_bytes()
+    except OSError:
+        tracked[1].pop(Path(path).name, None)
 
 
 def signature(root, extra_files=()):

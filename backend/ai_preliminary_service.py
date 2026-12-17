@@ -4,6 +4,7 @@ import contextvars
 from collections import OrderedDict
 import hashlib
 import json
+import logging
 import threading
 import math
 import os
@@ -2928,26 +2929,62 @@ def view_behind_report(root) -> bool:
 
 
 def _calculation_saving_view(root) -> bool:
-    """The calculation's own process (its worker, not this one) is still alive: it saves the view when it finishes."""
+    """The calculation's own process (its worker, not this one) is still alive and will save the view: it is still
+    running, or it is done and its worker is saving the view (job_runner saves it only in a worker, after "done"). A
+    failed or interrupted calculation saves nothing, whatever process its record names is alive (Codex, fix wave C
+    re-review: thread mode records the server's pid; another server process may be alive)."""
     from backend import job_runner
     job = job_runner.read_json(Path(root) / "calculation_job.json")
-    return any(pid and pid != os.getpid() and job_runner._process_alive(pid)
-               for pid in (job.get("pid"), job.get("worker_pid")))
+    status = job.get("status")
+    if status in {"queued", "running"}:
+        pids = (job.get("pid"), job.get("worker_pid"))
+    elif status == "done":
+        pids = (job.get("worker_pid"),)
+    else:
+        return False
+    return any(pid and pid != os.getpid() and job_runner._process_alive(pid) for pid in pids)
 
 
+_LOG = logging.getLogger(__name__)
 _VIEW_REBUILDS = {}
 _VIEW_REBUILDS_GUARD = threading.Lock()
 
 
+def _saved_view_if_current(web, project, root):
+    """The saved view when it is valid, its signature matches the files and it isn't behind the report; else None."""
+    try:
+        saved = json.loads((Path(root) / VIEW_CACHE_NAME).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if (isinstance(saved, dict) and saved.get("version") == 1 and saved.get("rules") == MODEL_RULES_VERSION
+            and saved.get("inputs") == _view_inputs_key(web, project) and isinstance(saved.get("view"), dict)
+            and saved.get("signature") == [list(row) for row in _view_signature(root)] and not view_behind_report(root)):
+        return saved["view"]
+    return None
+
+
 def _rebuilt_view(web, project, root, saved_view=None):
     """Build the view and save it (a view behind the report, with no calculation left to save it). One rebuild per job
-    folder at a time: a poll arriving meanwhile is told the figures are still being saved."""
+    folder at a time: a poll arriving meanwhile is told the figures are still being saved, and a request that waited
+    for the lock returns the view the other one saved if it is current (fix wave C re-review: N requests, N rebuilds)."""
     with _VIEW_REBUILDS_GUARD:
         lock = _VIEW_REBUILDS.setdefault(str(root), threading.Lock())
     if not lock.acquire(blocking=saved_view is None):
         return {**saved_view, "view_updating": True}
     try:
-        return _build_and_save(web, project)[0]
+        current = _saved_view_if_current(web, project, root)
+        if current is not None:
+            return current
+        try:
+            view, saved = _build_and_save(web, project)
+        except Exception as error:
+            _LOG.warning("Saved view of %s is behind the report and rebuilding it failed: %r", root, error)
+            raise
+        if not saved:
+            # The page keeps saying "Saving the new figures…" until a later rebuild is saved: leave a trace of why.
+            _LOG.warning("Saved view of %s is behind the report; the rebuilt view was not saved (a job file changed "
+                         "while it was built)", root)
+        return view
     finally:
         lock.release()
 

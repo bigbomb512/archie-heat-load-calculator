@@ -21,6 +21,8 @@ def _write(path, value):
     staged = path.with_name(path.name + ".stage")
     staged.write_text(json.dumps(value, indent=2, allow_nan=False), encoding="utf-8")
     os.replace(staged, path)
+    from backend import job_files
+    job_files.note_write(path)
 
 
 def _paths(project):

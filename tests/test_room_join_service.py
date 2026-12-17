@@ -177,6 +177,56 @@ class JoinTests(unittest.TestCase):
         self.assertEqual(records["c"], other_gains)
         self.assertEqual(records["a"]["override"], {"occupancy_count": {"value": 3, "reviewer": "old"}})
 
+    def _use_artifact(self, dwelling, uses):
+        """A room-use file the real validator accepts: {room id: taxonomy id}."""
+        from ai import room_use_resolution as resolution
+        categories = resolution.load_taxonomy()["categories"]
+        records = [{"room_id": room_id, "taxonomy_id": use, "space_scope": categories[use]["space_scope"],
+                    "preliminary_profile_id": categories[use].get("profile_id", ""),
+                    "status": "excluded" if categories[use]["space_scope"] in resolution.EXCLUDED_SCOPES else "resolved"}
+                   for room_id, use in uses.items()]
+        return resolution.validate({**resolution.empty_room_use_resolution(), "records": records,
+                                    "dwelling_context": {"is_dwelling": dwelling}})
+
+    def _join_whose_use_step_resolves_the_house_as_not_a_dwelling(self, meanwhile=None):
+        """Codex (fix wave C re-review): the house's uses are saved with the dwelling flag. The join's use step finds the
+        file stale and resolves it again, now as not a dwelling (the file's metadata changed during the join), then the
+        people step fails. Merging a's and b's house uses back into that file breaks the validator."""
+        from ai import room_use_resolution as resolution
+        from backend.vision_extraction_service import _atomic_json
+        uses = self.root / "room_use_resolution.json"
+        uses.write_text(json.dumps(self._use_artifact(True, {"a": "house_wet", "b": "house_bedroom", "c": "house_living"})))
+        before = uses.read_bytes()
+
+        def use(_web, _project, room_id, _use, _reviewer):   # the stale recovery's resolve, then the override
+            _atomic_json(uses, self._use_artifact(False, {"a": "storage", "b": "residential", "c": "residential"}))
+
+        def answer(_web, _project, _data):
+            if meanwhile:
+                meanwhile(uses)
+            raise ValueError("Choose the room this answer is for.")
+        run = self._failing_join(answer=answer)
+        with patch.object(quick_fix_service, "_apply_use", side_effect=use):
+            with self.assertRaisesRegex(ValueError, "Choose the room this answer is for."):
+                run()
+        resolution.validate(json.loads(uses.read_text()))      # the job can still read its uses
+        events = [json.loads(line) for line in (self.root / "audit_log.jsonl").read_text().splitlines()]
+        return uses, before, events[-1]
+
+    def test_a_rollback_that_would_break_the_use_file_puts_the_whole_file_back_when_only_the_join_wrote_it(self):
+        uses, before, event = self._join_whose_use_step_resolves_the_house_as_not_a_dwelling()
+        self.assertEqual(uses.read_bytes(), before)
+        self.assertIn("Put back: ", event["remediation"])
+        self.assertIn("room_use_resolution.json", event["remediation"])
+
+    def test_a_rollback_that_would_break_the_use_file_keeps_another_change_and_says_so(self):
+        other = self._use_artifact(False, {"a": "storage", "b": "residential", "c": "office"})
+        uses, _before, event = self._join_whose_use_step_resolves_the_house_as_not_a_dwelling(
+            meanwhile=lambda path: path.write_text(json.dumps(other)))     # another request, after the join's write
+        self.assertEqual(json.loads(uses.read_text()), other)
+        self.assertIn("Not put back", event["remediation"])
+        self.assertIn("room_use_resolution.json", event["remediation"].split("Not put back")[1])
+
     def test_a_failing_steps_own_partial_write_is_undone(self):
         """Codex P2 (fix wave C): the use step saves a's use, then fails on b before the step ends. Nobody else wrote;
         a's change is the join's own and is undone."""

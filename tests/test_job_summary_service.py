@@ -86,6 +86,16 @@ class SummaryTests(unittest.TestCase):
             summary = self.summary_with_plan_hook([room("bed", "Bedroom 1")], lambda: saved.update(now=True))
         self.assertIs(summary["view_updating"], True)
 
+    def test_a_report_written_while_the_summary_is_read_counts_as_updating(self):
+        """Codex (fix wave C re-review), the other ordering: the summary starts with the view matching the report; the
+        worker writes the new report; the plan still gets the old saved view (the worker is saving the new one) and the
+        calculation is done by the time its status is read. The old total mustn't come back as current."""
+        written = {"now": False}
+        with patch.object(service.calculation_service, "view_updating", side_effect=lambda _project: written["now"]):
+            # The new report lands while this request reads the plan; the new view isn't saved yet.
+            summary = self.summary_with_plan_hook([room("bed", "Bedroom 1")], lambda: written.update(now=True))
+        self.assertIs(summary["view_updating"], True)
+
     def summary_with_plan_hook(self, rooms, hook):
         sources = ((service.result_status_service, "gather", {}), (service.drawing_tasks_service, "status", {}),
                    (service.phase1_supervisor_service, "status", {}), (service.calculation_service._JOB, "status", {}))

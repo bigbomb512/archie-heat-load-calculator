@@ -8,7 +8,7 @@ from pathlib import Path
 import time
 
 from ai.room_use_resolution import base_label
-from backend import productization, quick_fix_service
+from backend import job_files, productization, quick_fix_service
 
 FILE = "room_joins.json"
 # The files a join writes, put back if it fails part-way. Every writer of the first two holds the job lock the join holds
@@ -146,7 +146,9 @@ def join(web, project, data, reviewer):
                 **({"use": use} if use and previous[room_id]["has_use_record"] else {})} for room_id in ids]
     rollback = _Rollback(root, web, project)
     try:
-        applied = _save_join(web, project, root, ids, rooms, previous, primary_id, primary, people, changes, existing, record, join_id, reviewer)
+        # What the join's own writes left in the shared files: a file nobody wrote after it can go back whole.
+        with job_files.tracking_writes(SHARED_FILES) as rollback.left:
+            applied = _save_join(web, project, root, ids, rooms, previous, primary_id, primary, people, changes, existing, record, join_id, reviewer)
     except BaseException:
         # All or nothing: a join that failed part-way (pilot, 16 Dec 2026) left the quick fixes and uses it had saved.
         rollback.undo(ids, reviewer)
@@ -182,6 +184,23 @@ def _same_content(one, other):
     return content(one) == content(other)
 
 
+def _valid(name, data):
+    """The service's own validator accepts it (the file the join's rooms are merged into must stay one it can read)."""
+    if name == "room_use_resolution.json":
+        from ai.room_use_resolution import validate
+    else:
+        from ai.internal_gains_resolution import validate
+    try:
+        validate(data)
+    except Exception:
+        return False
+    return True
+
+
+# _undo_shared's answer when the join's rooms can't be merged into the file as another change left it.
+LEFT_AS_IS = "left as is"
+
+
 def _write_shared(path, data):
     """The way each service writes its own file: the use file through vision_extraction_service._atomic_json
     (room_use_resolution_service._save), the people file through internal_gains_resolution_service._write."""
@@ -204,6 +223,7 @@ class _Rollback:
         self.root = Path(root)
         self.web, self.project = web, project
         self.before = {name: _bytes(self.root / name) for name in JOIN_FILES}
+        self.left = {}    # {shared file: bytes the join's own last write left in it}
 
     def _undo_shared(self, name, ids):
         """Put the join's rooms back to their records from before it, on the file as it is now. True when written."""
@@ -235,7 +255,17 @@ class _Rollback:
             return True
         if merged == now["records"]:
             return False
-        _write_shared(path, {**now, "records": merged})
+        result = {**now, "records": merged}
+        if _valid(name, now) and not _valid(name, result):
+            # The join's rooms from before it don't fit the file as it is now (Codex, fix wave C re-review: the use
+            # step's stale recovery resolved the house as not a dwelling, and the old house uses need the dwelling
+            # flag). If nobody wrote the file after the join, all of it is the join's: the whole file goes back.
+            # Otherwise another change is in it, and it is kept as it is rather than broken.
+            if self.left.get(name) is not None and current == self.left[name]:
+                _put_back(path, self.before[name])
+                return True
+            return LEFT_AS_IS
+        _write_shared(path, result)
         if (name == "internal_gains_resolution.json" and then is not None and self.web is not None
                 and now.get("source_fingerprints") != then.get("source_fingerprints")):
             # The join's steps resolved the people file against the join's own room uses, which moved the house's
@@ -248,12 +278,15 @@ class _Rollback:
     def undo(self, ids, reviewer):
         """Put the files back, each on its own so one failure skips none of the rest; never raises, so the join's own
         error is the one returned. The audit log gets one event saying the earlier override events were undone."""
-        restored, kept = [], []
+        restored, kept, left_as_is = [], [], []
         for name in JOIN_FILES:
             path = self.root / name
             try:
                 if name in SHARED_FILES:
-                    if self._undo_shared(name, set(ids)):
+                    outcome = self._undo_shared(name, set(ids))
+                    if outcome == LEFT_AS_IS:
+                        left_as_is.append(name)
+                    elif outcome:
                         restored.append(name)
                     continue
                 if _bytes(path) == self.before[name]:
@@ -267,7 +300,9 @@ class _Rollback:
                 self.root, action="room_join_rolled_back", target=FILE, actor=reviewer, result="rolled_back",
                 affected_ids=ids, error_code="room_join_failed",
                 remediation=("Put back: " + ", ".join(restored) + "." if restored else "Nothing to put back.")
-                + (" Not put back (the put-back failed): " + ", ".join(kept) + "." if kept else ""))
+                + (" Not put back (the put-back failed): " + ", ".join(kept) + "." if kept else "")
+                + (" Not put back (the joined rooms' earlier uses don't fit the file as another change left it; it "
+                   "is kept as it is): " + ", ".join(left_as_is) + "." if left_as_is else ""))
         except Exception:
             pass
 

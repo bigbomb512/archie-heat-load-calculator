@@ -598,8 +598,9 @@ def get(web, project):
     """Gather each source independently; one failed source does not hide the rest."""
     failed = []
     stamps = folder_stamp(project) if project.get("review_dir") else None
-    # Asked before the figures are read: a view saved while this request runs leaves them the old ones (fix wave C,
-    # Turramurra copy: the old 14.48 kW came back with view_updating false).
+    # Asked before the figures are read and again after: a view saved while this request runs leaves them the old ones
+    # (fix wave C, Turramurra copy: the old 14.48 kW came back with view_updating false), and a report written while it
+    # runs leaves the old view read as well (Codex, fix wave C re-review). Either answer saying so marks them updating.
     updating = bool(project.get("review_dir")) and calculation_service.view_updating(project)
 
     def gather(name, call):
@@ -616,6 +617,7 @@ def get(web, project):
         supervisor = gather("phase1_supervisor_service", lambda: phase1_supervisor_service.status(web, project))
         calculation = gather("calculation_service", lambda: calculation_service._JOB.status(project))
         overlaps = _outline_overlaps(project["review_dir"])
+        updating = updating or calculation_service.view_updating(project)
     else:
         result = drawing = supervisor = calculation = {}
         overlaps = []

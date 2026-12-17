@@ -60,6 +60,8 @@ def _atomic_json(path, value):
             handle.flush()
             os.fsync(handle.fileno())
         os.replace(stage, path)
+        from backend import job_files
+        job_files.note_write(path)
     finally:
         if stage is not None:
             try:
