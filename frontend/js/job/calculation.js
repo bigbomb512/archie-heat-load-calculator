@@ -31,13 +31,13 @@ export const STILL_SAVING = "Archie is still saving the new figures. Refresh the
 export const FRESH_WAIT = { tries: 20, ms: 2000 };
 export async function waitForFreshView(projectId) {
   for (let attempt = 0; attempt <= FRESH_WAIT.tries; attempt++) {
-    let summary;
+    let summary = null;
     try {
       summary = await getJson(`/api/job-summary?project_id=${encodeURIComponent(projectId)}`);
     } catch {
-      return true; // can't tell: the page's own refresh will report a failing summary
+      // A failed check says nothing about the figures: not known yet, so ask again (it counts toward the limit).
     }
-    if (!summary.view_updating) return true;
+    if (summary && !summary.view_updating) return true;
     if (attempt < FRESH_WAIT.tries) await new Promise((resolve) => setTimeout(resolve, FRESH_WAIT.ms));
   }
   return false;

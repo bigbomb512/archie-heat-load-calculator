@@ -125,3 +125,36 @@ test("fix: when the new figures are still not saved it says so and stays on the 
   await expect(page.locator("#job-fix-status")).toHaveText(STILL_SAVING, { timeout: 10000 });
   await expect(page).toHaveURL(new RegExp(`#/job/${projectId}/fix$`));
 });
+
+// Fix wave C, finding F: a summary check that fails (HTTP 400 while the files are rewritten) says nothing about whether
+// the new figures are saved. It is "not known yet": the wait goes on (it counts toward the limit), never "fresh".
+test("results: a failed summary check after the load is not taken as the new figures", async ({ page }) => {
+  const state = await setup(page, { updatingReads: 2 });
+  let failures = 0;
+  await page.route("**/api/job-summary?**", (route) => {
+    state.summaryReads += 1;
+    if (!state.finished) return route.fulfill({ json: old() });
+    if (failures < 1) { failures += 1; return route.fulfill({ status: 400, json: { error: "The file changed while it was read." } }); }
+    if (state.updating > 0) { state.updating -= 1; return route.fulfill({ json: { ...old(), view_updating: true } }); }
+    return route.fulfill({ json: fresh() });
+  });
+  await page.goto(`/?preview=1#/job/${projectId}/results`);
+  await expect(page.locator("#job-update-final")).toBeVisible();
+  await page.locator("#job-update-final").click();
+  await expect(page.locator("[data-answer-total]").first()).toHaveText("17.5 kW", { timeout: 20000 });
+  expect(failures).toBe(1);
+  expect(state.updating).toBe(0);
+});
+
+test("results: summary checks that keep failing end in the still-saving line, not the old figures as new", async ({ page }) => {
+  const state = await setup(page);
+  await page.route("**/api/job-summary?**", (route) => {
+    if (!state.finished) return route.fulfill({ json: old() });
+    return route.fulfill({ status: 400, json: { error: "The file changed while it was read." } });
+  });
+  await page.goto(`/?preview=1#/job/${projectId}/results`);
+  await expect(page.locator("#job-update-final")).toBeVisible();
+  await shortWait(page);
+  await page.locator("#job-update-final").click();
+  await expect(page.locator("#job-update-status")).toHaveText(STILL_SAVING, { timeout: 10000 });
+});
