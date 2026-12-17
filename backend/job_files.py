@@ -21,14 +21,12 @@ def tracking_writes(names):
         _TRACKED.reset(token)
 
 
-def note_write(path):
+def note_write(path, data: bytes):
+    """Record the exact bytes the caller wrote (never a re-read: another request may have replaced the file since)."""
     tracked = _TRACKED.get()
     if tracked is None or Path(path).name not in tracked[0]:
         return
-    try:
-        tracked[1][Path(path).name] = Path(path).read_bytes()
-    except OSError:
-        tracked[1].pop(Path(path).name, None)
+    tracked[1][Path(path).name] = bytes(data)
 
 
 def signature(root, extra_files=()):
