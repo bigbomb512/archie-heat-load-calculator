@@ -62,3 +62,45 @@ test("the architect list shows while the range is still being worked out", async
   await expect(page.locator('[data-range-state="running"]')).toBeVisible();
   await expect(page.locator("[data-architect-panel] [data-architect-item]")).toHaveCount(1);
 });
+
+// Fix wave C, finding G. When the range finishes, the architect list is read again and shown with the swings. Typing
+// started while that read was out was wiped by the new list; and a focused list button (not a text field) stopped
+// the swings from ever showing.
+async function rangeThatFinishes(page, { secondListDelayMs = 0 } = {}) {
+  const state = { rangeReads: 0, listReads: 0 };
+  await routes(page);
+  await page.route("**/api/assumption-range?**", (route) => {
+    state.rangeReads += 1;
+    return route.fulfill({ json: state.rangeReads === 1 ? { status: "running", done: 1, total: 7 }
+      : { status: "calculated", saved_kw: 9.5, low_kw: 8.9, high_kw: 10.7, unit: "10 kW", unknowns: [], basis: "One at a time." } });
+  });
+  await page.route("**/api/architect-questions**", async (route) => {
+    state.listReads += 1;
+    if (state.listReads === 1) return route.fulfill({ json: list });
+    await new Promise((resolve) => setTimeout(resolve, secondListDelayMs));
+    await route.fulfill({ json: { ...list, items: [{ ...list.items[0], swing_kw: 1.2 }] } }).catch(() => {});
+  });
+  return state;
+}
+
+test("an answer typed while the finished range's list is read is not wiped", async ({ page }) => {
+  const state = await rangeThatFinishes(page, { secondListDelayMs: 2500 });
+  await page.goto(`/?preview=1#/job/${projectId}/results`);
+  const item = page.locator('[data-architect-item="windows"]');
+  await expect(item).toHaveCount(1);
+  await expect.poll(() => state.listReads, { timeout: 10000 }).toBe(2);   // the range finished: the list is being read
+  await item.locator("summary").click();
+  await item.locator('input[name="value"]').fill("Double glazed, low-e");
+  await page.locator("body").click({ position: { x: 1, y: 1 } });   // focus leaves the field; the form stays open
+  await page.waitForTimeout(3500);
+  await expect(item.locator('input[name="value"]')).toHaveValue("Double glazed, low-e");
+});
+
+test("the swings show when the range finishes though a list button has focus", async ({ page }) => {
+  await rangeThatFinishes(page);
+  await page.goto(`/?preview=1#/job/${projectId}/results`);
+  const item = page.locator('[data-architect-item="windows"]');
+  await expect(item).toHaveCount(1);
+  await item.locator("[data-architect-toggle]").focus();
+  await expect(page.locator("[data-architect-body]")).toContainText("up to 1.2 kW", { timeout: 10000 });
+});

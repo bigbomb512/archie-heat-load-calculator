@@ -697,8 +697,20 @@ function sayWhileSlow(body, text) {
   }, SLOW_AFTER_MS);
 }
 
+// An answer is being typed into the architect list: an answer form is open, a text field or choice has focus, or a
+// field holds something not saved yet. A list button with focus is not typing.
+function architectTyping(body) {
+  if (!body) return false;
+  if (body.querySelector("details[open]")) return true;
+  const active = document.activeElement;
+  if (active && body.contains(active) && active.matches("input, select, textarea")) return true;
+  return [...body.querySelectorAll("[data-architect-form] input, [data-architect-form] select, [data-architect-form] textarea")]
+    .some((field) => (field.type === "radio" || field.type === "checkbox" ? field.checked : field.value !== ""));
+}
+
 // The architect list is shown straight away, not after the range run (a few minutes the first time): it is shown
-// again with the range's swings when the range finishes, unless an answer is being typed into it.
+// again with the range's swings when the range finishes, unless an answer is being typed into it, checked again when
+// the new list has arrived, right before it would replace the one on screen.
 async function loadRangeAndArchitect(projectId) {
   const line = document.querySelector("[data-range-line]");
   const rangeBody = document.querySelector("[data-range-body]");
@@ -718,17 +730,20 @@ async function loadRangeAndArchitect(projectId) {
   }
   if (architectShown) {
     await architectShown;
-    const typing = architectBody?.querySelector("details[open]") || architectBody?.contains(document.activeElement);
-    if (typing || !document.body.contains(architectBody)) return;
+    if (architectTyping(architectBody) || !document.body.contains(architectBody)) return;
+    await renderArchitect(projectId, "", null, { unlessTyping: true });
+    return;
   }
   await renderArchitect(projectId);
 }
 
 // The list after a save is the one the save returned: it already holds the change.
-async function renderArchitect(projectId, message = "", saved = null) {
+async function renderArchitect(projectId, message = "", saved = null, { unlessTyping = false } = {}) {
   const body = document.querySelector("[data-architect-body]");
   if (!body) return;
   const list = saved || await getJson(`/api/architect-questions${query(projectId)}`).catch((error) => ({ items: [], error: error.message }));
+  // A refresh nobody asked for (the range finishing) never replaces an answer started while the list was read.
+  if (unlessTyping && (architectTyping(body) || !document.body.contains(body))) return;
   body.innerHTML = list.error ? `<p>The list couldn't be read: ${escapeHtml(list.error)}</p>` : architectContent(list);
   const status = body.querySelector("[data-architect-status-line]");
   if (status && message) status.innerHTML = message;
