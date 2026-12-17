@@ -115,7 +115,7 @@ function siteControls(action, todo) {
     ? `<label class="job-todo-site-field"><span>Address</span><input type="text" maxlength="300" autocomplete="street-address" data-input="address" value="${escapeHtml(action.address || "")}"></label>`
     : "";
   const weather = action.weather !== undefined
-    ? `<label class="job-todo-site-field"><span>Weather</span><select data-input="weather">${(action.weather_locations || [])
+    ? `<label class="job-todo-site-field"><span>Weather</span><select data-input="weather">${(action.weather_locations || []).includes(action.weather) ? "" : '<option value="" selected>Choose a location</option>'}${(action.weather_locations || [])
         .map((name) => `<option value="${escapeHtml(name)}"${name === action.weather ? " selected" : ""}>${escapeHtml(name)}${name === action.weather ? " · picked by Archie" : ""}</option>`)
         .join("")}</select></label>`
     : "";
@@ -232,6 +232,11 @@ export async function act(button, summary, projectId, host) {
       Object.assign(setup, { address: typed, address_confirmed: true });
     }
     const weather = item.querySelector('[data-input="weather"]');
+    if (weather && !weather.value) {
+      // A pick that isn't on the list starts on "Choose a location": never save another location by default.
+      message.textContent = "Choose the weather location first.";
+      return;
+    }
     if (weather) setup.weather_location = weather.value;
     setup.edited_by = "To-do list";
   }

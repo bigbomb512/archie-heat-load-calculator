@@ -68,3 +68,13 @@ test("a failed save starts no calculation and keeps the typed address", async ({
   await expect(page.locator('[data-input="address"]')).toHaveValue("29 Kurrajong Close");
   expect(calculations).toEqual([]);
 });
+
+test("a pick that isn't on the list is never saved as another location", async ({ page }) => {
+  const { setups, calculations } = await mockSetup(page, siteTodo({ type: "site", label: "Confirm the weather", phase: "full", weather: "Syd", weather_locations: ["Adelaide", "Sydney"] }));
+  await openDesk(page);
+  await expect(page.locator('[data-input="weather"]')).toHaveValue("");
+  await page.getByRole("button", { name: "Confirm the weather", exact: true }).click();
+  await expect(page.locator("article [data-todo-message]")).toHaveText("Choose the weather location first.");
+  expect(setups).toEqual([]);
+  expect(calculations).toEqual([]);
+});
