@@ -95,6 +95,10 @@ def _coverage(answer, todos, windows, dwelling, typical, weather):
         people = cell("people", "People, equipment", "stop", "Not included yet")
     elif state in {"none", "working"}:
         people = cell("people", "People, equipment", "todo", "Not worked out yet")
+    elif typical and dwelling:
+        # A house uses typical people and equipment values by design; nothing on the page could close a "not checked"
+        # (PR D decision, 18 Dec 2026). Other buildings still check theirs.
+        people = cell("people", "People, equipment", "ok", "Typical values")
     elif typical:
         people = cell("people", "People, equipment", "todo", "Typical values, not checked")
     else:
