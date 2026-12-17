@@ -4,7 +4,7 @@ Each item says what it is, what kind of gap it is, and which tab fixes it:
 - placeholder  a generic value waiting for the licensed source (AIRAH DA09 weather and appliance data);
 - typical      a typical value used because the drawings and answers don't give one (room densities, ratings);
 - assumed      a method chosen by default (e.g. kitchen exhaust replaced through the conditioned space);
-- to_find      an item on the What-we-need-to-find list without an answer, or a finding still to review;
+- to_find      an item on the What-we-need-to-find list without an answer, or an open finding that would set an input;
 - not_set      an input the calculation needs that nobody has set (site address, what is above the tenancy).
 Read-only: it gathers from the result and the answer files and changes nothing.
 """
@@ -189,10 +189,14 @@ def gather(web, project):
     for row in open_needs:
         items.append(_item("to_find", row["value"].get("target", ""), f"{str(row['value'].get('field', '')).replace('_', ' ')}: "
                                                                       f"{row['value'].get('why', '')}", "drawings", row["value"].get("where_to_look", "")))
-    open_findings = [row for row in review.get("findings", []) if row.get("subskill_id") != "information_needs"
+    # Only a finding that would set an input (people, lights, equipment) is still to find: sheet identities, revision
+    # records, naming notes and site clues change no load (user, 16 Dec 2026), so they stay in the Read page's detail.
+    from backend import finding_inputs_service
+    open_findings = [row for row in review.get("findings", []) if finding_inputs_service.applies(row)
                      and row.get("status") not in {"accepted", "rejected"}]
     if open_findings:
-        items.append(_item("to_find", "PDF review", f"{len(open_findings)} finding(s) from the drawings are still to review; they aren't in the number.", "drawings"))
+        items.append(_item("to_find", "PDF review", f"{len(open_findings)} finding(s) from the drawings could set people, lights or "
+                                                    "equipment; they aren't in the number until accepted.", "drawings"))
 
     # What is above the tenancy.
     try:

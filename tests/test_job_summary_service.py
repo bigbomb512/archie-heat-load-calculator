@@ -155,8 +155,21 @@ class SummaryTests(unittest.TestCase):
         self.assertTrue({"drawing_task", "model_gap", "equipment", "drawing_findings", "site", "weather"} <= kinds)
         self.assertEqual(next(row for row in summary["todos"] if row["kind"] == "drawing_task")["actions"][0]["body"], {"action": "retry"})
         self.assertEqual(next(row for row in summary["todos"] if row["kind"] == "drawing_findings")["title"],
-                         "3 drawing findings haven't been reviewed")
+                         "3 findings from the drawings could change the load")
         self.assertIn("typical values", summary["completeness"]["text"])
+
+    def test_one_finding_that_sets_an_input_is_a_plain_question(self):
+        summary = self.summary([room("office", "Office")], result={"items": [
+            {"kind": "to_find", "topic": "PDF review", "text": "1 finding(s) from the drawings could set people, lights or equipment"}]})
+        item = next(row for row in summary["todos"] if row["kind"] == "drawing_findings")
+        self.assertEqual(item["title"], "1 finding from the drawings could change the load")
+        self.assertEqual(item["detail"], "It would set people, lights or equipment. Accept or reject it under "
+                                         "“What the AI is doing” on the Read page.")
+        self.assertEqual(item["actions"][0]["label"], "See the finding")
+
+    def test_no_findings_item_without_an_open_input_finding(self):
+        summary = self.summary([room("office", "Office")], result={"items": []})
+        self.assertFalse([row for row in summary["todos"] if row["kind"] == "drawing_findings"])
 
     def test_stale_is_first_and_phase_depends_on_status(self):
         for phase2, expected in ((True, "full"), (False, "phase1_base_room")):

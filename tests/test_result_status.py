@@ -64,6 +64,31 @@ class GatherTests(unittest.TestCase):
         self.assertIn(("typical", "Windows"), texts)
         self.assertEqual({row["topic"] for row in items if row["kind"] == "placeholder"} - {"Equipment"}, {"Weather", "Sun"})
 
+    def test_findings_that_set_no_input_are_not_to_find(self):
+        # The sample house (16 Dec 2026): sheet identities, revision records, naming notes and site clues. None of
+        # them changes the load, so none is on the to-find list; they stay in the AI detail on the Read page.
+        def rows(subskill, field, count):
+            return [{"id": f"{subskill}:{field}:{index}", "subskill_id": subskill, "field": field, "status": "proposed"}
+                    for index in range(count)]
+        findings = (rows("page_inventory", "sheet_identity", 9) + rows("revision_history", "revision", 10)
+                    + rows("room_identity_use", "naming_note", 7) + rows("site_clue_extraction", "site", 3))
+        result = self._gather_with_findings(findings)
+        self.assertFalse([row for row in result["items"] if row["topic"] == "PDF review"])
+
+    def test_an_open_finding_that_sets_an_input_is_still_to_find(self):
+        findings = [{"id": "occupancy_seating:occupancy:0", "subskill_id": "occupancy_seating", "field": "occupancy", "status": "proposed"},
+                    {"id": "occupancy_seating:occupancy:1", "subskill_id": "occupancy_seating", "field": "occupancy", "status": "accepted"},
+                    {"id": "page_inventory:sheet_identity:0", "subskill_id": "page_inventory", "field": "sheet_identity", "status": "proposed"}]
+        items = [row for row in self._gather_with_findings(findings)["items"] if row["topic"] == "PDF review"]
+        self.assertEqual(len(items), 1)
+        self.assertIn("1 finding(s)", items[0]["text"])
+
+    def _gather_with_findings(self, findings):
+        with tempfile.TemporaryDirectory() as folder, \
+                patch.object(skill_workflow_service, "get", return_value={"answers": {}, "findings": findings}), \
+                patch.object(job_service, "job_setup", return_value={"above": "roof"}):
+            return status.gather(None, {"id": "j", "review_dir": folder})
+
     def test_a_room_topped_up_to_its_equipment_allowance_is_listed_as_typical(self):
         with tempfile.TemporaryDirectory() as folder, patch.object(skill_workflow_service, "get", return_value={}), \
                 patch.object(job_service, "job_setup", return_value={"above": "roof"}):

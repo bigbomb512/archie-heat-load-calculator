@@ -575,9 +575,14 @@ def _other_items(drawing, supervisor, result, rooms, status, overlaps=()):
                                f"Confirm the weather location ({pick}, picked automatically)",
                                "Check that this location suits the site.", "details", actions=(_link("details", "Check the weather"),)))
     if findings:
+        # Only findings that would set people, lights or equipment reach here (result_status_service); the rest stay
+        # in the Read page's detail.
+        one = findings == 1
         items.append(_item("drawing-findings", "drawing_findings", "check",
-                           f"{findings} drawing findings haven't been reviewed", "Review the findings from the drawings.",
-                           "drawings", actions=(_link("drawings", "Review findings"),)))
+                           f"{findings} {'finding' if one else 'findings'} from the drawings could change the load",
+                           f"{'It' if one else 'They'} would set people, lights or equipment. Accept or reject "
+                           f"{'it' if one else 'them'} under “What the AI is doing” on the Read page.",
+                           "drawings", actions=(_link("drawings", "See the finding" if one else "See the findings"),)))
     return items
 
 
