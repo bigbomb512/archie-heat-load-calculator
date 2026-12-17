@@ -79,7 +79,8 @@ function answerCard(summary, projectId, review = onReview()) {
     ? `<strong class="job-answer-total${hollow ? " hollow" : ""}" data-answer-total>${fmt(answer.total_kw)} <span class="job-answer-unit">kW</span></strong>`
     : `<strong class="job-answer-total none" data-answer-total>Not calculated</strong>`;
   const completeness = summary.completeness || {};
-  const note = answer.not_ready_reason || answer.note || completeness.text || "";
+  const reading = summary.reading === true;
+  const note = reading ? answer.note || "" : answer.not_ready_reason || answer.note || completeness.text || "";
   const todos = listedTodos(summary);
   const recalc = (summary.todos || []).find(todo => todo.kind === "update_load" && todo.actions?.some(action => action.type === "recalculate"));
   const recalcAction = recalc?.actions.find(action => action.type === "recalculate");
@@ -95,8 +96,8 @@ function answerCard(summary, projectId, review = onReview()) {
     <div class="job-answer-status"><p><span class="job-answer-badge ${tone}" data-answer-badge>${escapeHtml(badge)}</span>${!sizing && completeness.level === "partial" ? ' <span class="job-answer-badge warn" data-completeness>Partial</span>' : !sizing && completeness.level === "complete" ? ' <span class="job-answer-badge ok" data-completeness>Complete</span>' : ""}</p>
       <p class="job-answer-note" data-answer-note>${escapeHtml(note)}</p>
     </div>
-    <div class="job-coverage" data-coverage aria-label="What the load includes">${(summary.coverage || []).map(cell => `<button type="button" class="job-coverage-cell ${escapeHtml(cell.tone)}" title="${escapeHtml(cell.text)}" data-filter="${escapeHtml(cell.key)}" aria-pressed="${cell.key === filter}"><span class="job-coverage-label">${escapeHtml(cell.label)}</span><span class="job-coverage-text"${cell.key === "rooms" ? " data-rooms-counted" : ""}>${escapeHtml(cell.text)}</span></button>`).join("")}</div>
-    ${!review ? `<div class="job-answer-actions">${todos.length ? `<button type="button" class="job-button secondary" data-todo-toggle aria-controls="job-todo-list" aria-expanded="false">${todos.length} thing${todos.length === 1 ? "" : "s"} to check</button>` : '<span class="job-answer-done" data-todo-none>Nothing left to check</span>'}</div>` : !todos.length ? '<span class="job-sr-only" data-todo-none>Nothing left to check</span>' : ""}
+    <div class="job-coverage" data-coverage aria-label="What the load includes">${(reading ? [] : summary.coverage || []).map(cell => `<button type="button" class="job-coverage-cell ${escapeHtml(cell.tone)}" title="${escapeHtml(cell.text)}" data-filter="${escapeHtml(cell.key)}" aria-pressed="${cell.key === filter}"><span class="job-coverage-label">${escapeHtml(cell.label)}</span><span class="job-coverage-text"${cell.key === "rooms" ? " data-rooms-counted" : ""}>${escapeHtml(cell.text)}</span></button>`).join("")}</div>
+    ${reading ? "" : !review ? `<div class="job-answer-actions">${todos.length ? `<button type="button" class="job-button secondary" data-todo-toggle aria-controls="job-todo-list" aria-expanded="false">${todos.length} thing${todos.length === 1 ? "" : "s"} to check</button>` : '<span class="job-answer-done" data-todo-none>Nothing left to check</span>'}</div>` : !todos.length ? '<span class="job-sr-only" data-todo-none>Nothing left to check</span>' : ""}
     ${recalcAction ? `<div class="job-save-bar" data-save-bar><p><strong>${escapeHtml(recalc.title)}</strong> Saved changes are kept; the load hasn't been updated yet.</p><div>${actionButton(recalcAction, recalc, "primary")}<p data-todo-message role="status"></p></div></div>` : ""}
   </div>`;
 }

@@ -52,6 +52,22 @@ class SummaryTests(unittest.TestCase):
         self.assertIs(body["reading"], True)
         self.assertEqual(body["project_id"], "job")
 
+    def test_a_first_read_that_stopped_says_so_instead_of_reading_for_ever(self):
+        with tempfile.TemporaryDirectory() as root:
+            web = type("Web", (), {"WEB_REVIEW": Path(root)})()
+            project = {"id": "job", "name": "House.pdf"}
+            self.assertIs(service.get(web, project)["read_failed"], False)   # no folder yet: still starting
+            folder = Path(root) / "job"
+            folder.mkdir()
+            self.assertIs(service.get(web, project)["read_failed"], False)   # a folder but no run record
+            (folder / "new_job_job.json").write_text(json.dumps({"status": "failed", "error": "x"}))
+            self.assertEqual(sorted(p.name for p in folder.iterdir()), ["new_job_job.json"])
+            summary = service.get(web, project)
+            self.assertIs(summary["reading"], True)
+            self.assertIs(summary["read_failed"], True)
+            self.assertEqual(summary["answer"]["note"], "Reading the PDF stopped.")
+            self.assertEqual(summary["sources_failed"], [])
+
     def test_summary_carries_the_calculations_view_updating_flag(self):
         with patch.object(service.calculation_service, "view_updating", return_value=True) as asked:
             self.assertIs(self.summary([room("bed", "Bedroom 1")])["view_updating"], True)

@@ -581,6 +581,19 @@ def _other_items(drawing, supervisor, result, rooms, status, overlaps=()):
     return items
 
 
+def _first_read_failed(web, project):
+    """True when the run that reads a new upload's PDF has stopped (failed or interrupted). Read-only: no folder is made."""
+    try:
+        from backend import new_job_service
+        folder = Path(web.WEB_REVIEW) / str(project["id"])
+        if not folder.is_dir():
+            return False
+        job = new_job_service._JOB.status({**project, "review_dir": str(folder)})
+        return job.get("status") in {"failed", "interrupted"}
+    except Exception:
+        return False
+
+
 def get(web, project):
     """Gather each source independently; one failed source does not hide the rest."""
     failed = []
@@ -640,9 +653,10 @@ def get(web, project):
     uncounted = max(0, cooled - answer["rooms_counted"])
     dwelling, windows = _window_state(project["review_dir"]) if project.get("review_dir") else (False, None)
     reading = not project.get("review_dir")
+    read_failed = reading and _first_read_failed(web, project)
     if reading:
         # A new upload whose PDF isn't read yet has no packet: a normal state, not an error.
-        answer["note"] = "Archie is still reading the drawings."
+        answer["note"] = "Reading the PDF stopped." if read_failed else "Archie is still reading the drawings."
     answer["ready_for_sizing"], answer["not_ready_reason"] = _readiness(answer["state"], windows, uncounted, dwelling)
     if stamps and not failed and answer["state"] not in {"none", "working"}:
         save_verdict(project, stamps, uncounted)
@@ -669,6 +683,6 @@ def get(web, project):
             "result_label": result_label,
             "completeness": {"level": level, "text": text}, "todos": todos, "counts": counts, "coverage": coverage,
             "uses": plan.get("room_use_options") or {}, "sources_failed": failed,
-            "reading": reading,
+            "reading": reading, "read_failed": read_failed,
             # The calculation's own view is still being written: the numbers above may be the old ones.
             "view_updating": bool(project.get("review_dir")) and calculation_service.view_updating(project)}
