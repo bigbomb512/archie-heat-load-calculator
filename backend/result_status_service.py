@@ -13,6 +13,8 @@ import json
 from pathlib import Path
 
 
+# Findings whose acceptance applies room areas or outlines to the calculation (skill_workflow_service.decide).
+AREA_FINDINGS = {"scanned_printed_areas", "room_boundaries_areas"}
 ORDER = {"to_find": 0, "not_set": 1, "assumed": 2, "typical": 3, "placeholder": 4}
 # The calculation uses a room's own value only from these origins; anything else falls back to the room type's typical
 # value (ai.ai_preliminary._resolved_internal_value), so it is listed as typical.
@@ -193,14 +195,17 @@ def gather(web, project):
     for row in open_needs:
         items.append(_item("to_find", row["value"].get("target", ""), f"{str(row['value'].get('field', '')).replace('_', ' ')}: "
                                                                       f"{row['value'].get('why', '')}", "drawings", row["value"].get("where_to_look", "")))
-    # Only a finding that would set an input (people, lights, equipment) is still to find: sheet identities, revision
-    # records, naming notes and site clues change no load (user, 16 Dec 2026), so they stay in the Read page's detail.
+    # Only a finding whose acceptance sets an input is still to find: people, lights, equipment
+    # (finding_inputs_service), or room areas and outlines (skill_workflow_service.decide applies these on accepting).
+    # Sheet identities, revision records, naming notes and site clues change no load (user, 16 Dec 2026), so they stay
+    # in the Read page's detail.
     from backend import finding_inputs_service
-    open_findings = [row for row in review.get("findings", []) if finding_inputs_service.applies(row)
+    open_findings = [row for row in review.get("findings", [])
+                     if (finding_inputs_service.applies(row) or row.get("subskill_id") in AREA_FINDINGS)
                      and row.get("status") not in {"accepted", "rejected"}]
     if open_findings:
-        items.append(_item("to_find", "PDF review", f"{len(open_findings)} finding(s) from the drawings could set people, lights or "
-                                                    "equipment; they aren't in the number until accepted.", "drawings"))
+        items.append(_item("to_find", "PDF review", f"{len(open_findings)} finding(s) from the drawings could set people, lights, "
+                                                    "equipment or room areas; they aren't in the number until accepted.", "drawings"))
 
     # What is above the tenancy.
     try:

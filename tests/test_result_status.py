@@ -83,6 +83,15 @@ class GatherTests(unittest.TestCase):
         self.assertEqual(len(items), 1)
         self.assertIn("1 finding(s)", items[0]["text"])
 
+    def test_open_area_and_outline_findings_are_still_to_find(self):
+        # Accepting these applies room areas or outlines (skill_workflow_service.decide), so they change the load.
+        findings = [{"id": "scanned_printed_areas:pages:0", "subskill_id": "scanned_printed_areas", "field": "pages", "status": "proposed"},
+                    {"id": "room_boundaries_areas:rooms:0", "subskill_id": "room_boundaries_areas", "field": "rooms", "status": "proposed"},
+                    {"id": "room_boundaries_areas:rooms:1", "subskill_id": "room_boundaries_areas", "field": "rooms", "status": "accepted"}]
+        items = [row for row in self._gather_with_findings(findings)["items"] if row["topic"] == "PDF review"]
+        self.assertEqual(len(items), 1)
+        self.assertIn("2 finding(s)", items[0]["text"])
+
     def _gather_with_findings(self, findings):
         with tempfile.TemporaryDirectory() as folder, \
                 patch.object(skill_workflow_service, "get", return_value={"answers": {}, "findings": findings}), \

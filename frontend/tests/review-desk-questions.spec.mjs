@@ -78,3 +78,19 @@ test("a pick that isn't on the list is never saved as another location", async (
   expect(setups).toEqual([]);
   expect(calculations).toEqual([]);
 });
+
+test("a confirm that joined a run already going says the load still needs updating", async ({ page }) => {
+  // The server hands back a calculation that started before the save (job_runner: deduplicated), so the load it
+  // finishes is out of date again: no "up to date" claim.
+  let saved = false;
+  await mockDesk(page, { data: () => saved
+    ? summary({ answer: { ...summary().answer, state: "stale" }, todos: [{ id: "stale", kind: "update_load", severity: "blocks", title: "The load is out of date", detail: "", room: null, actions: [{ type: "recalculate", phase: "full", label: "Update the load" }] }] })
+    : summary({ todos: [weatherOnly] }) });
+  await page.route("**/api/job-setup", route => { saved = true; return route.fulfill({ json: {} }); });
+  await page.route("**/api/job-calculation", route => route.fulfill({ json: { status: "done", deduplicated: true } }));
+  await openDesk(page);
+  await page.locator('[data-input="weather"]').selectOption("Melbourne");
+  await page.getByRole("button", { name: "Confirm the weather", exact: true }).click();
+  await expect(page.getByText("Saved. The load still needs updating to include it: press Update the load.")).toBeVisible();
+  await expect(page.getByText("Saved, and the load is up to date.")).toHaveCount(0);
+});

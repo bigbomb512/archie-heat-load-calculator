@@ -253,7 +253,12 @@ export async function act(button, summary, projectId, host) {
       // Saving the site changes the weather input, so the load is out of date: update it now (job_summary_service).
       message.textContent = "Saved. Updating the load…";
       const fresh = await runCalculationWithNote(projectId, action.phase || "full", message);
-      message.textContent = fresh ? "Saved, and the load is up to date." : STILL_SAVING;
+      // A run already going when the site was saved is handed back instead of a new one (job_runner: deduplicated):
+      // it read the old site, so ask the summary rather than claim the load is up to date.
+      const after = fresh ? await getJson(`/api/job-summary?project_id=${encodeURIComponent(projectId)}`).catch(() => null) : null;
+      message.textContent = !fresh ? STILL_SAVING
+        : after?.answer?.state === "stale" ? "Saved. The load still needs updating to include it: press Update the load."
+        : "Saved, and the load is up to date.";
       flash = { projectId, text: message.textContent };
     } else if (join) {
       const saved = await sendJson("/api/room-join", { project_id: projectId, ...join, reviewer: "To-do list" });

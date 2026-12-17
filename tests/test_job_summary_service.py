@@ -163,7 +163,7 @@ class SummaryTests(unittest.TestCase):
             {"kind": "to_find", "topic": "PDF review", "text": "1 finding(s) from the drawings could set people, lights or equipment"}]})
         item = next(row for row in summary["todos"] if row["kind"] == "drawing_findings")
         self.assertEqual(item["title"], "1 finding from the drawings could change the load")
-        self.assertEqual(item["detail"], "It would set people, lights or equipment. Accept or reject it under "
+        self.assertEqual(item["detail"], "It would set people, lights, equipment or room areas. Accept or reject it under "
                                          "“What the AI is doing” on the Read page.")
         self.assertEqual(item["actions"][0]["label"], "See the finding")
 

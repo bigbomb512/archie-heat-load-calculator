@@ -612,12 +612,12 @@ def _other_items(drawing, supervisor, result, rooms, status, overlaps=()):
             weather_row = row
     items.extend(_site_items(site_row, weather_row, status))
     if findings:
-        # Only findings that would set people, lights or equipment reach here (result_status_service); the rest stay
+        # Only findings that would set people, lights, equipment or room areas reach here (result_status_service); the rest stay
         # in the Read page's detail.
         one = findings == 1
         items.append(_item("drawing-findings", "drawing_findings", "check",
                            f"{findings} {'finding' if one else 'findings'} from the drawings could change the load",
-                           f"{'It' if one else 'They'} would set people, lights or equipment. Accept or reject "
+                           f"{'It' if one else 'They'} would set people, lights, equipment or room areas. Accept or reject "
                            f"{'it' if one else 'them'} under “What the AI is doing” on the Read page.",
                            "drawings", actions=(_link("drawings", "See the finding" if one else "See the findings"),)))
     return items
