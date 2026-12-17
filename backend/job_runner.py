@@ -361,6 +361,14 @@ class BackgroundJob:
 
             elif outcome.get("status") == "done" and os.environ.get("ARCHIE_JOB_WORKER") == "1":
                 root = Path(project["review_dir"])
+                if self.file_name == "calculation_job.json" and fields.get("phase") == "full":
+                    # The Report page's setpoint comparison (about 15 s) is worked out in a process of its own now,
+                    # alongside the view save below, rather than on the page's first view.
+                    try:
+                        from backend import setpoint_comparison_service
+                        setpoint_comparison_service.precompute_in_background(project)
+                    except Exception:
+                        traceback.print_exc()
                 try:
                     from backend import job_service
                     job_service._saved_result_facts(root)

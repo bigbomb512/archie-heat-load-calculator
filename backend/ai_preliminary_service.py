@@ -2892,13 +2892,18 @@ def _view_inputs_key(web, project) -> str:
     return hashlib.sha256(json.dumps(payload, sort_keys=True).encode("utf-8")).hexdigest()
 
 
+# Saved beside the result but never read by the workspace view: the setpoint comparison is worked out while a finished
+# calculation saves its view (job_runner), and writing it mustn't discard that view.
+_NOT_READ_BY_THE_VIEW = frozenset({"skill_workflow_control.json", "setpoint_comparison.json"})
+
+
 def _view_signature(root):
     """Files that can change the checked workspace view."""
     from backend import job_files
     return tuple(row for row in job_files.signature(root)
                  if Path(row[0]).name == "phase1_supervisor_job.json"
                  or (not Path(row[0]).name.endswith("_job.json")
-                     and Path(row[0]).name != "skill_workflow_control.json"))
+                     and Path(row[0]).name not in _NOT_READ_BY_THE_VIEW))
 
 
 def _checked_workspace_view(web, project, response_view, check_freshness, while_running="build"):

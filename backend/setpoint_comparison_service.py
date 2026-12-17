@@ -6,9 +6,15 @@ The variants are calculated from the input set the cooling result was calculated
 never from a newer input set: comparing a newer set against an older baseline would show a change the setpoint did
 not cause."""
 
+import argparse
+import fcntl
 import hashlib
 import json
+import os
+import subprocess
+import sys
 import threading
+from contextlib import contextmanager
 from pathlib import Path
 
 from backend import ai_preliminary_service, setpoint_comparison
@@ -16,13 +22,24 @@ from backend import ai_preliminary_service, setpoint_comparison
 # Bump when the comparison method or the compact shape changes: a saved comparison of another version is redone.
 VERSION = 1
 CACHE_NAME = "setpoint_comparison.json"
+# Held while the comparison is worked out, by the server or by the precompute process a saved full load starts, so a
+# view during the precompute waits for it instead of working it out a second time.
+LOCK_NAME = "setpoint_comparison.lock"
+LOG_NAME = "setpoint_comparison.log"
 _LOCKS = {}
 _LOCKS_GUARD = threading.Lock()
 
 
+@contextmanager
 def _lock(root):
     with _LOCKS_GUARD:
-        return _LOCKS.setdefault(str(root), threading.Lock())
+        thread_lock = _LOCKS.setdefault(str(root), threading.Lock())
+    with thread_lock, (Path(root) / LOCK_NAME).open("a+b") as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(handle, fcntl.LOCK_UN)
 
 
 def _report_key(report):
@@ -166,3 +183,27 @@ def get(project, *, full=False):
         result = compact(raw, report or {})
         ai_preliminary_service._write(cache_path, {"version": VERSION, "key": key["fingerprint"], "result": result})
     return raw if full else result
+
+
+def precompute_in_background(project):
+    """Work the comparison out for the job's newly saved full load in a process of its own (it takes about 15 s on the
+    sample house), so the Report page finds it saved. Not a *_job.json run: a live job process marks the folder busy
+    and the pages would be served the old view meanwhile (job_runner.folder_busy)."""
+    root = Path(project["review_dir"])
+    with (root / LOG_NAME).open("a", encoding="utf-8") as log:
+        subprocess.Popen([sys.executable, "-m", "backend.setpoint_comparison_service", "--review-dir", str(root)],
+                         cwd=Path(__file__).resolve().parent.parent, start_new_session=True,
+                         stdin=subprocess.DEVNULL, stdout=log, stderr=log)
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description="Work out and save a job's setpoint comparison.")
+    parser.add_argument("--review-dir", required=True)
+    args = parser.parse_args(argv)
+    if argv is None:
+        os.nice(10)  # the finished calculation's view save, which the pages wait for, goes first
+    get({"id": "", "review_dir": args.review_dir})
+
+
+if __name__ == "__main__":
+    main()

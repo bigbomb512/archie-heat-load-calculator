@@ -546,25 +546,25 @@ function resultsContent({ plan, report, gaps, resultLabel, projectId, stale, can
     </div>
     ${stale ? "" : `<section class="job-panel" aria-labelledby="unit-sizes-title" data-unit-sizes-panel>
       <h2 id="unit-sizes-title">Unit sizes to consider</h2>
-      <div data-unit-sizes-body><p class="job-muted" role="status">Loading…</p></div>
+      <div data-unit-sizes-body><p class="job-muted" role="status" data-loading>Loading…</p></div>
     </section>`}
     ${stale ? "" : `<section class="job-panel" aria-labelledby="range-title" data-range-panel>
       <h2 id="range-title">What could change the number</h2>
-      <div data-range-body><p class="job-muted" role="status">Loading…</p></div>
+      <div data-range-body><p class="job-muted" role="status" data-loading>Loading…</p></div>
     </section>
     <section class="job-panel" aria-labelledby="architect-title" data-architect-panel>
       <h2 id="architect-title">Ask the architect</h2>
-      <div data-architect-body><p class="job-muted" role="status">Loading…</p></div>
+      <div data-architect-body><p class="job-muted" role="status" data-loading>Loading…</p></div>
     </section>`}
     <section class="job-panel ${stale ? "stale" : ""}" aria-labelledby="setpoint-title" data-setpoint-panel>
       <h2 id="setpoint-title">Indoor setpoint comparison</h2>
-      <div data-setpoint-body><p class="job-muted" role="status">Loading the comparison… The first view after a new result calculates it, which can take a few seconds.</p></div>
+      <div data-setpoint-body><p class="job-muted" role="status" data-loading>Loading…</p></div>
     </section>
     ${designDaySection(report.design_day_profile, stale)}
     ${yearSection(report.seasonal, stale)}
     <section class="job-panel" aria-labelledby="heating-title" data-heating-panel>
       <h2 id="heating-title">Design heating load</h2>
-      <div data-heating-body><p class="job-muted" role="status">Loading the heating result…</p></div>
+      <div data-heating-body><p class="job-muted" role="status" data-loading>Loading…</p></div>
     </section>
     <section class="job-panel ${stale ? "stale" : ""}"><h2>Still assumed</h2>${assumptionsList(assumptions, projectId)}</section>`;
 }
@@ -687,18 +687,39 @@ function architectContent(list) {
     <p class="job-note" role="status" data-architect-status-line></p>`;
 }
 
+// A section whose read is still out after 2 s says what it is waiting for instead of a bare "Loading…" (the
+// placeholder carries data-loading; the section's own content replaces it).
+const SLOW_AFTER_MS = 2000;
+function sayWhileSlow(body, text) {
+  if (!body) return;
+  setTimeout(() => {
+    if (body.querySelector("[data-loading]")) body.innerHTML = `<p class="job-muted" role="status" data-loading>${text}</p>`;
+  }, SLOW_AFTER_MS);
+}
+
+// The architect list is shown straight away, not after the range run (a few minutes the first time): it is shown
+// again with the range's swings when the range finishes, unless an answer is being typed into it.
 async function loadRangeAndArchitect(projectId) {
   const line = document.querySelector("[data-range-line]");
   const rangeBody = document.querySelector("[data-range-body]");
   const architectBody = document.querySelector("[data-architect-body]");
   if (!rangeBody && !architectBody) return;
+  sayWhileSlow(rangeBody, "Reading the range for this result…");
+  sayWhileSlow(architectBody, "Reading the questions for the architect…");
   let range;
+  let architectShown = null;
   for (let attempt = 0; attempt < 240; attempt += 1) {
     range = await getJson(`/api/assumption-range${query(projectId)}`).catch((error) => ({ status: "not_calculated", reason: `The range couldn't be read: ${error.message}` }));
     if (line) line.innerHTML = rangeLine(range);
     if (rangeBody) rangeBody.innerHTML = rangeContent(range);
     if (range.status !== "running" || !document.body.contains(rangeBody)) break;
+    architectShown ??= renderArchitect(projectId);
     await new Promise((resolve) => setTimeout(resolve, 5000));
+  }
+  if (architectShown) {
+    await architectShown;
+    const typing = architectBody?.querySelector("details[open]") || architectBody?.contains(document.activeElement);
+    if (typing || !document.body.contains(architectBody)) return;
   }
   await renderArchitect(projectId);
 }
@@ -762,10 +783,11 @@ function bindHeatingReport(projectId) {
   });
 }
 
-// The comparison and the heating result are read after the page shows: the comparison's first read after a new
-// result is calculated on the server, and the rest of the results shouldn't wait for it.
+// The unit sizes, the comparison and the heating result are read after the page shows, each on its own, so none
+// waits for another.
 async function loadExtraPanels(projectId, planRooms, dwelling) {
   const unitBody = document.querySelector("[data-unit-sizes-body]");
+  sayWhileSlow(unitBody, "Working out the unit sizes from the final load…");
   if (unitBody) {
     getJson(`/api/unit-sizes${query(projectId)}`)
       .catch((error) => ({ status: "not_calculated", reason: `The unit sizes couldn't be read: ${error.message}` }))
@@ -775,11 +797,14 @@ async function loadExtraPanels(projectId, planRooms, dwelling) {
   const heatingBody = document.querySelector("[data-heating-body]");
   const heatingButton = document.querySelector("[data-create-heating-report]");
   const heatingNote = document.querySelector("[data-heating-report-note]");
-  const [comparison, heating] = await Promise.all([
-    getJson(`/api/setpoint-comparison${query(projectId)}`).catch((error) => ({ status: "not_calculated", reason: `The comparison couldn't be read: ${error.message}` })),
-    getJson(`/api/heating-summary${query(projectId)}`).catch((error) => ({ status: "not_calculated", reason: `The heating result couldn't be read: ${error.message}`, next_step: "Reload the page; if it persists, check the server log." })),
-  ]);
-  if (setpointBody) setpointBody.innerHTML = comparisonContent(comparison, planRooms);
+  // The comparison is worked out when a full load is saved; a view straight after the save waits for it (measured on
+  // the sample house: about 15 s). The heating result doesn't wait for it.
+  sayWhileSlow(setpointBody, "Working out the comparison for this result: about 15 seconds after a new load.");
+  sayWhileSlow(heatingBody, "Reading the heating result…");
+  getJson(`/api/setpoint-comparison${query(projectId)}`)
+    .catch((error) => ({ status: "not_calculated", reason: `The comparison couldn't be read: ${error.message}` }))
+    .then((comparison) => { if (setpointBody) setpointBody.innerHTML = comparisonContent(comparison, planRooms); });
+  const heating = await getJson(`/api/heating-summary${query(projectId)}`).catch((error) => ({ status: "not_calculated", reason: `The heating result couldn't be read: ${error.message}`, next_step: "Reload the page; if it persists, check the server log." }));
   if (heatingBody) heatingBody.innerHTML = heatingContent(heating);
   if (heatingButton) {
     const ready = heating?.status === "current";
