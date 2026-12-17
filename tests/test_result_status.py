@@ -144,5 +144,30 @@ class GlassAndRoofTests(unittest.TestCase):
         self.assertNotIn("Roof", self.gather("x", False, roof=True))     # roofs are already in the model
 
 
+class TypedSiteAddressTests(unittest.TestCase):
+    """An address typed on the check screen is the user's own confirmation: no "isn't confirmed" line for it. The
+    calculation's own site basis (design_conditions_basis) is left as it is."""
+
+    def site_lines(self, project, confirmed_address):
+        with tempfile.TemporaryDirectory() as folder:
+            write(folder, "hourly_ai_preliminary_load_report.json", {"design_conditions_basis": {
+                "site": {"confirmed": False, "address": confirmed_address, "basis": "", "label": "Site location not confirmed"}}})
+            if confirmed_address:
+                write(folder, "site_location_resolution.json", {"schema_version": 1, "confirmed_address": confirmed_address})
+            with patch.object(skill_workflow_service, "get", return_value={}):
+                items = status.gather(None, {"id": "j", "review_dir": folder, **project})["items"]
+        return [row["text"] for row in items if row["topic"] == "Site"]
+
+    def test_typed_address_has_no_unconfirmed_line(self):
+        self.assertEqual(self.site_lines({"start_status": "started"}, "12 Smith St, Pennant Hills NSW 2120"), [])
+
+    def test_address_left_to_archie_still_needs_confirming(self):
+        self.assertEqual(self.site_lines({"start_status": "started"}, ""), ["The site address isn't confirmed."])
+
+    def test_older_job_is_unchanged(self):
+        # A job from before the check screen keeps the line until its site is located, as it always did.
+        self.assertEqual(self.site_lines({}, "12 Smith St, Pennant Hills NSW 2120"), ["The site address isn't confirmed."])
+
+
 if __name__ == "__main__":
     unittest.main()

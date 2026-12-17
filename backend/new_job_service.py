@@ -29,15 +29,19 @@ def _with_folder(web, project):
     return {**project, "review_dir": str(folder)}
 
 
+def page_decision(sheet):
+    """One page's decision row, as the workspace sends it, from the analysis's sheet for that page."""
+    return {"page": sheet["page"], "detected_type": sheet.get("type", ""),
+            "decision": ("Confirm as floor plan" if sheet.get("plan_role") == "main_floor_plan"
+                         else "Confirm as RCP" if sheet.get("type") == "reflected_ceiling_plan"
+                         else "Confirm as detected" if sheet.get("relevant") else "Keep as reference"),
+            "scale_confirmed": False, "note": ""}
+
+
 def default_pages(web, project):
     """Page decisions for the pages the analysis selects by default, as the workspace sends them."""
     sheets = web.analysis_response(project).get("sheets", [])
-    picked = [sheet for sheet in sheets if sheet.get("selected_by_default") or sheet.get("relevant")]
-    return [{"page": sheet["page"], "detected_type": sheet.get("type", ""),
-             "decision": ("Confirm as floor plan" if sheet.get("plan_role") == "main_floor_plan"
-                          else "Confirm as RCP" if sheet.get("type") == "reflected_ceiling_plan"
-                          else "Confirm as detected" if sheet.get("relevant") else "Keep as reference"),
-             "scale_confirmed": False, "note": ""} for sheet in picked]
+    return [page_decision(sheet) for sheet in sheets if sheet.get("selected_by_default") or sheet.get("relevant")]
 
 
 def status(web, project):
@@ -60,7 +64,7 @@ def status(web, project):
     running = preparation if preparation.get("status") in {"queued", "running", "stopping"} else job
     error = next((row.get("error") for row in (preparation, job)
                   if row.get("status") in {"failed", "interrupted"} and row.get("error")), "")
-    return {"id": project["id"], "state": state, "step_state": step_state(state), "analysed": analysed, "drawings_ready": ready,
+    return {"id": project["id"], "awaiting_start": web.awaiting_start(project), "state": state, "step_state": step_state(state), "analysed": analysed, "drawings_ready": ready,
             "pages": project.get("pages"), "step_label": running.get("step_label", "") if state == "running" else "",
             "error": error if state == "failed" else "", "job": job, "preparation": preparation,
             "recovery_run_id": running.get("job_id"),
@@ -71,10 +75,16 @@ def status(web, project):
 def run_job(web, project_id: str, step, fields: dict, project: dict | None = None) -> dict | None:
     project = project if project is not None else web.project_by_id(project_id)
     current = _with_folder(web, project)
+    held = web.awaiting_start(current)
     if not (current.get("analysed") and current.get("packet")):
         step("analyse")
-        web.analyse_project(current)
+        if held:
+            web.analyse_project(current, start_ai=False)
+        else:
+            web.analyse_project(current)
         current = web.project_by_id(project_id)
+    if held:
+        return {"awaiting_start": True}
     if current.get("reasoning_packet"):
         return {}
     step("pages")
@@ -100,6 +110,10 @@ def start(web, project, data=None):
     preparation = page_preparation_service.status(web, folder_project)
     if preparation.get("status") in {"failed", "interrupted"}:
         saved_pages = read_json(Path(folder_project["review_dir"]) / "reviewed_decisions.json").get("pages")
+        # Stopped before the page choice was saved: the interrupted run's own rows (the user's skips from Start). Only
+        # for a job that went through Start; an older job resumes with the default pages, as it always did.
+        if "start_status" in project:
+            saved_pages = saved_pages or preparation.get("page_rows")
         page_preparation_service.start(web, folder_project, {"pages": saved_pages or default_pages(web, project),
                                                             "action": data.get("action", "resume")})
         return status(web, project)

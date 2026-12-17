@@ -136,3 +136,21 @@ test("a load not ready for sizing is hollow and says Not ready; a ready one is p
   await expect(page.locator('[data-job-id="updating"] .job-load-value')).toHaveText("7.3 kW");
   await expect(page.locator('[data-job-id="updating"] .hollow')).toHaveCount(0);
 });
+
+test("a job waiting for Start says Not started and its link opens the check screen", async ({ page }) => {
+  await page.route("**/api/projects", (route) => route.fulfill({ json: [
+    job("waiting", "", null, { start_status: "awaiting_start", needs_you: {} }),
+    job("started", "", null, { start_status: "started", needs_you: {} }),
+    job("old", "", null, { needs_you: {} }),
+  ] }));
+  await page.goto("/?preview=1#/jobs");
+  const waiting = page.locator('[data-job-id="waiting"]');
+  await expect(waiting.locator("td").first()).toHaveText("Not started");
+  await expect(waiting.locator("th a")).toHaveAttribute("href", "#/job/waiting/check");
+  // A started job and one uploaded before the check screen (no start_status) read exactly as before.
+  for (const id of ["started", "old"]) {
+    const row = page.locator(`[data-job-id="${id}"]`);
+    await expect(row.locator("td").first()).toHaveText("Drawings");
+    await expect(row.locator("th a")).toHaveAttribute("href", `#/job/${id}/drawings`);
+  }
+});

@@ -234,6 +234,14 @@ async function preview(page, overrides = {}) {
   );
 }
 
+// Task 2.2 (Read page layout A): the full stage list and its controls sit behind "What the AI is doing". Tests that use
+// a stage's own controls open it first; it stays open through redraws, not through a reload.
+async function openReadDetail(page) {
+  const detail = page.locator("[data-read-detail]");
+  await detail.locator(":scope > summary").click();
+  await expect(detail).toHaveJSProperty("open", true);
+}
+
 function copy(value) {
   return structuredClone(value);
 }
@@ -307,9 +315,10 @@ test("preview renders the Drawings frame and current room outline", async ({
 }) => {
   await preview(page, { status: { stage: "rooms" } });
   await page.goto("/?preview=1#/job/job-1/drawings");
-  await expect(
-    page.getByRole("heading", { name: "What the AI is doing" }),
-  ).toBeVisible();
+  // Task 2.2: "What the AI is doing" is the disclosure under the four steps, no longer a heading.
+  await expect(page.locator("[data-read-detail] > summary")).toHaveText("What the AI is doing");
+  await expect(page.locator("[data-read-detail] > summary")).toBeVisible();
+  await openReadDetail(page);
   await expect(
     page.getByRole("heading", { name: "Found so far" }),
   ).toBeVisible();
@@ -334,6 +343,7 @@ test("questions refused twice show as not answered without holding the stage", a
       reason: "The listed corners leave no floor for Bar inside the tenancy and outside the other rooms." }],
   } }));
   await page.goto("/?preview=1#/job/job-1/drawings");
+  await openReadDetail(page);
   const stage = page.locator('[data-stage="rooms"]');
   await expect(stage).toHaveClass(/done/);
   await expect(stage.locator("[data-task-not-answered]")).toContainText("Not answered.");
@@ -355,6 +365,7 @@ test("withdrawn tenancy questions show as not needed without a retry", async ({ 
       reason: "Every room on this plan already has an outline from the walls the drawing encloses (or the operators), so the tenancy outline isn't needed to trim AI-drawn rooms." }],
   } }));
   await page.goto("/?preview=1#/job/job-1/drawings");
+  await openReadDetail(page);
   const stage = page.locator('[data-stage="rooms"]');
   await expect(stage).toHaveClass(/done/);
   await expect(stage.locator("[data-task-not-needed]")).toContainText("Outlining the tenancy: Not needed.");
@@ -486,6 +497,7 @@ test("drawing tasks left unanswered by a failed connection are listed, not ticke
     });
   });
   await page.goto("/?preview=1#/job/job-1/drawings");
+  await openReadDetail(page);
   const tracing = page.locator('[data-stage="rooms"]');
   await expect(tracing).not.toHaveClass(/done/);
   await expect(tracing).toContainText(
@@ -509,6 +521,7 @@ test("a stale walls-and-roof review says why and offers Try again instead of loo
   await page.route("**/api/drawing-tasks**", (route) => route.fulfill({ json: { status: "done", step_state: "done", answered: 13 } }));
   await page.route("**/api/skill-workflow**", (route) => route.fulfill({ json: { status: "stale", step_state: "waiting", recovery: { action: "resume", label: "Try again" } } }));
   await page.goto("/?preview=1#/job/job-1/drawings");
+  await openReadDetail(page);
   const envelope = page.locator('[data-stage="envelope"]');
   await expect(envelope).not.toHaveClass(/active/);
   await expect(envelope).toContainText("Finished, but the drawings or inputs changed afterwards.");
@@ -567,6 +580,7 @@ test("supervisor recovery keeps confirmed status through a failed poll and shows
   });
   await page.clock.install();
   await page.goto("/?preview=1#/job/job-1/drawings");
+  await openReadDetail(page);
   const check = page.locator('[data-stage="supervisor"]');
   // Wait for the first confirmed status before failing the polls; under load the first request could otherwise be
   // the one that fails, leaving nothing confirmed to keep.
@@ -751,6 +765,7 @@ test("a failed envelope step is named with its reason, and Try again resumes it"
     });
   });
   await page.goto("/?preview=1#/job/job-1/drawings");
+  await openReadDetail(page);
   const envelope = page.locator('[data-stage="envelope"]');
   await expect(envelope).toContainText(
     "Ceiling heights: the AI's answer didn't pass the checks (Each inference must be an object with a field name.). The other steps finished and are kept. Try again redoes ceiling heights, and wall, roof and floor areas if its answer changes.",
@@ -802,6 +817,7 @@ test("after the review finishes the page waits for the server's Phase 1 start an
 
 test("Calculate now requires server readiness and an automatic startup failure", async ({ page }) => {
   const seen = await reviewFinished(page, [{ status: "none", step_state: "waiting", readiness: { ready: true }, offer_start: true }]);
+  await openReadDetail(page);
   const calculation = page.locator('[data-stage="calculation"]');
   await expect(calculation.getByRole("button", { name: "Calculate now" })).toBeVisible();
   expect(seen.posts).toEqual([]);
@@ -824,6 +840,7 @@ test("a blocked review never unlocks calculation after a minute while pages are 
     recovery: { action: "resume", label: "Check and resume", reason: "Waiting for reading the pages to finish." } } }));
   await page.clock.install();
   await page.goto("/?preview=1#/job/job-1/drawings");
+  await openReadDetail(page);
   await expect(page.locator('[data-stage="reading"], [data-stage="pages"]').getByRole("button", { name: "Restart this step" })).toBeVisible();
   await expect(page.locator('[data-stage="envelope"]').getByRole("button", { name: "Check and resume" })).toBeVisible();
   for (let tick = 0; tick < 15; tick++) await page.clock.runFor(5000);
@@ -853,12 +870,14 @@ test("restart stays disabled until the old worker exits and resumes with one req
     readiness: { ready: false, reasons: ["Waiting for reading the pages to finish."] } } }));
   await page.clock.install();
   await page.goto("/?preview=1#/job/job-1/drawings");
+  await openReadDetail(page);
   const reading = page.locator('[data-stage="pages"]');
   await reading.getByRole("button", { name: "Restart this step" }).click();
   await expect(reading.getByRole("button", { name: "Restarting…", exact: true })).toBeDisabled();
   await page.clock.runFor(10000);
   expect(posts).toEqual([{ project_id: "job-1", action: "restart", expected_run_id: "read-1" }]);
   await page.reload();
+  await openReadDetail(page);
   await expect(reading.getByRole("button", { name: "Restarting…", exact: true })).toBeDisabled();
   await page.screenshot({ path: "test-results/recovery-restarting.png", fullPage: true });
   state = "running";
@@ -875,6 +894,7 @@ test("a failed status refresh keeps confirmed controls and retries polling", asy
       recovery: { action: "restart", label: "Restart this step" } } }));
   await page.clock.install();
   await page.goto("/?preview=1#/job/job-1/drawings");
+  await openReadDetail(page);
   const reading = page.locator('[data-stage="pages"]');
   await expect(reading).toContainText("3 of 38 pages read");
   fail = true;
@@ -915,6 +935,7 @@ test("a refused AI key stops page reading with a plain reason and Try again", as
     });
   });
   await page.goto("/?preview=1#/job/job-1/drawings");
+  await openReadDetail(page);
   const reading = page.locator(".job-stage", { hasText: "Read every page" });
   await expect(reading).toContainText(
     "The AI key on this computer was refused (it may have expired).",
@@ -1401,7 +1422,7 @@ test("Export waits for readiness and the preview fits 375 pixels", async ({
     .toBe("none");
 });
 
-test("New job is one large drop tile; a chosen PDF uploads, starts the server job and opens Drawings", async ({
+test("New job is one large drop tile; a chosen PDF uploads, starts the server job and opens the check screen", async ({
   page,
 }) => {
   await preview(page);
@@ -1431,6 +1452,8 @@ test("New job is one large drop tile; a chosen PDF uploads, starts the server jo
     buffer: Buffer.from("%PDF-1.4"),
   });
   await expect.poll(() => started?.project_id).toBe("new-job");
+  await expect(page).toHaveURL(/#\/job\/new-job\/check/);
+  await page.evaluate(() => { location.hash = "#/job/new-job/drawings"; });
   await expect(page).toHaveURL(/#\/job\/new-job\/drawings/);
   const preparation = page.locator("[data-preparation-stage]");
   await expect(preparation).toContainText("Prepare the drawing set");
@@ -1469,6 +1492,7 @@ test("a stopped PDF reading offers Try again, which restarts the server job", as
     });
   });
   await page.goto("/?preview=1#/job/job-1/drawings");
+  await openReadDetail(page);
   const preparation = page.locator("[data-preparation-stage]");
   await expect(preparation).toContainText("stopped before it finished");
   await preparation.getByRole("button", { name: "Try again" }).click();
@@ -1481,6 +1505,7 @@ test("failed preparation remains recoverable even when a drawing packet already 
   await page.route("**/api/new-job**", route => route.fulfill({ json: { state: "failed", step_state: "failed", drawings_ready: true,
     recovery: { action: "resume", label: "Try again" }, error: "Preparing the checks stopped." } }));
   await page.goto("/?preview=1#/job/job-1/drawings");
+  await openReadDetail(page);
   const preparation = page.locator("[data-preparation-stage]");
   await expect(preparation).not.toHaveClass(/done/);
   await expect(preparation.getByRole("button", { name: "Try again" })).toBeVisible();
@@ -1617,6 +1642,7 @@ test("Phase 1 completion controls the Drawings calculation check and failure cop
   fixture.status.phase1_complete = false;
   await realContractPreview(page, fixture);
   await page.goto(`/?preview=1#/job/${fixture.status.id}/drawings`);
+  await openReadDetail(page);
   const calc = page
     .locator(".job-stage")
     .filter({ hasText: "Calculate each room’s building load" });
@@ -1630,6 +1656,7 @@ test("Phase 1 completion controls the Drawings calculation check and failure cop
     }),
   );
   await page.reload();
+  await openReadDetail(page);
   const envelope = page
     .locator(".job-stage")
     .filter({ hasText: "Review room names and site" });
@@ -1833,6 +1860,7 @@ test("live activity shows parallel specialists, skill results and retains disclo
   } }));
   await page.clock.install();
   await page.goto("/?preview=1#/job/job-1/drawings");
+  await openReadDetail(page);
   // AI activity sits in "How this was worked out" since the text cuts (2026-12-08); opened, it stays open through updates.
   await page.locator("[data-how-worked-out] > summary").click();
   const activity = page.locator("[data-ai-activity]");
@@ -1939,6 +1967,7 @@ test("a model check stopped at its cycle limit is not ticked, groups its gaps an
     ],
   } }));
   await page.goto("/?preview=1#/job/job-1/drawings");
+  await openReadDetail(page);
   const stage = page.locator('[data-stage="supervisor"]');
   await expect(stage).toHaveClass(/attention/);
   await expect(stage).not.toHaveClass(/done/);
@@ -1971,6 +2000,7 @@ test("traced rooms with a question waiting to be sent need action, and a scale f
   } }));
   await page.route("**/api/skill-workflow**", (route) => route.fulfill({ json: { status: "needs_review", step_state: "done" } }));
   await page.goto("/?preview=1#/job/job-1/drawings");
+  await openReadDetail(page);
   const stage = page.locator('[data-stage="rooms"]');
   await expect(stage).toHaveClass(/attention/);
   await expect(stage.locator(".job-stage-icon")).not.toHaveText("✓");

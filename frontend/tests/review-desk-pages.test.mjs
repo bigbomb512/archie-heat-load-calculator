@@ -88,16 +88,21 @@ test("Read exposes running, stopped and done headers without removing tested sta
   const source = { ...plan, status: { ...plan.status, phase1_complete: false } };
   mock({ "/api/job-plan": source, "/api/page-reading": { step_state: "active", pages_read: 1, page_count: 2 } });
   let result = await renderDrawings({}, projectId);
-  assert.match(result.content, /Archie is reading the drawings\. About 10 to 20 minutes; you can close this page\./);
-  assert.match(result.content, /data-read-progress>1 of 2 pages read/);
+  // Layout A (Task 2.2): the header is a title and one line; the page count moved to the stage list in the detail.
+  assert.match(result.content, /<h1>Archie is reading the drawings<\/h1>/);
+  assert.match(result.content, /You can close this page; it keeps going\./);
+  assert.match(result.content, /1 of 2 pages read/);
   const failed = { step_state: "failed", recovery: { label: "Try again", action: "resume" } };
   mock({ "/api/job-plan": source, "/api/page-reading": failed });
   result = await renderDrawings({}, projectId);
-  assert.match(result.content, /Stopped\. Nothing is running\./);
-  assert.equal((result.content.match(/data-recover="\/api\/page-reading"/g) || []).length, 2);
+  assert.match(result.content, /<h1>Archie stopped<\/h1>/);
+  assert.match(result.content, /Nothing is running now\./);
+  // Still two controls: the step's Try again and the stage list's own.
+  assert.equal((result.content.match(/data-recover="\/api\/page-reading"/g) || []).length, 1);
+  assert.equal((result.content.match(/data-step-retry="\/api\/page-reading"/g) || []).length, 1);
   assert.ok(result.content.indexOf("data-stopped") < result.content.indexOf("job-stage-list"));
   mock({ "/api/job-plan": plan });
   result = await renderDrawings({}, projectId);
-  assert.match(result.content, /The drawings are read\./);
+  assert.match(result.content, /The drawings are read/);
   assert.match(result.content, /Go to Review/);
 });

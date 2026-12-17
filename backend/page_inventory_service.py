@@ -1,4 +1,7 @@
-"""Pass 1 of the PDF review on the server: read every page of the job's PDF with the AI, a few pages per call.
+"""Pass 1 of the PDF review on the server: read the job's chosen pages with the AI, a few pages per call.
+
+The chosen pages are the ones picked on the check screen, else the saved page choice of a job that went through
+Start; a job from before the Start button, or with no choice saved yet, has every page read.
 
 The AI is the provider chosen in backend.ai_provider (OpenRouter with the team's key by default).
 Each page is rendered to an image, sent on its own, and the checked reply is saved. Replies are
@@ -272,6 +275,13 @@ def run_job(web, project_id: str, step, fields: dict, project: dict | None = Non
     provider = ai_provider.recorded(_provider(), root, "pass1")
     step("render")
     images = render_pages(pdf, root / WORK_DIR / "pages")
+    page_count = len(images)
+    # Only the pages the user chose on the check screen are sent to the AI (backend/page_choice.py). A job from before
+    # the Start button (no start_status) reads every page, whatever the request names, as it always did.
+    from backend import page_choice
+    chosen = page_choice.chosen_pages(project)
+    if chosen is not None:
+        images = {page: image for page, image in images.items() if page in chosen}
     job_path = _JOB.path(project)
 
     def progress(done, total):
@@ -283,10 +293,10 @@ def run_job(web, project_id: str, step, fields: dict, project: dict | None = Non
     readings, failures, calls = read_pages(images, root / WORK_DIR / "replies", provider, on_page=progress)
     write_json(root / RESULT_FILE, {
         "schema_version": 1, "prompt_version": PROMPT_VERSION, "model": getattr(provider, "model", "") or "default",
-        "pdf_signature": pdf_signature(pdf), "read_at": now(), "page_count": len(images),
+        "pdf_signature": pdf_signature(pdf), "read_at": now(), "page_count": page_count,
         "pages": {str(page): row for page, row in sorted(readings.items())},
         "failures": {str(page): reason for page, reason in sorted(failures.items())},
-        "packet": packet_from_readings(readings, len(images)),
+        "packet": packet_from_readings(readings, page_count),
     })
     if readings:
         # Pass 2 and drawing review can use successful pages; one unreadable sheet must not
@@ -316,17 +326,19 @@ def start(web, project, data=None):
         if _JOB.status(project).get("status") not in {"queued", "running"}:
             write_json(_JOB.path(project), {"schema_version": 1, "status": "blocked", "error": str(error), "finished_at": now()})
         return status(web, project)
-    fields = {"requested_by": " ".join(str(data.get("requested_by") or "").split())[:80], "pages_done": 0, "page_count": 0}
+    fields = {"requested_by": " ".join(str(data.get("requested_by") or "").split())[:80], "pages_done": 0, "page_count": 0,
+              **({"pages": sorted(set(data["pages"]))} if data.get("pages") else {})}
 
     started = _JOB.start(web, project, fields, lambda web, project_id, step: run_job(web, project_id, step, fields, project=project), action=data.get("action", "start"), expected_run_id=data.get("expected_run_id"))
     return {**status(web, project), "deduplicated": bool(started.get("deduplicated"))}
 
 
-def start_after_analysis(web, project):
-    """Start page reading after PDF analysis, unless it's switched off for this job or for this server."""
+def start_after_analysis(web, project, pages=None):
+    """Start page reading after PDF analysis, unless it's switched off for this job or for this server.
+    pages: the pages chosen on the check screen (read before the page choice is saved); None reads the saved choice."""
     if os.environ.get("ARCHIE_PAGE_READING", "").strip().lower() == "off" or not enabled(project):
         return None
     try:
-        return start(web, project, {"requested_by": "after analysis"})
+        return start(web, project, {"requested_by": "after analysis", **({"pages": pages} if pages else {})})
     except ValueError:
         return None

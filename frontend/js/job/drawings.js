@@ -1,13 +1,12 @@
 import { getJson, sendJson, escapeHtml } from "./api.js";
 import { planSvg, lineLegend } from "./plan.js";
+import { stepOf, working, stopped, stateOf, pageReadingProblem, readSteps, readHeader as readHeaderOf, stageAction, groupedGaps, gapsLeft } from "./read-steps.js";
+import { getLastSummary, listedTodos } from "./summary.js";
+
+export { groupedGaps };
 import { activityMarkup, updateActivity, bindActivity } from "./activity.js";
 
 const query = (projectId) => `?project_id=${encodeURIComponent(projectId)}`;
-// Where each step is comes from the server (job_runner.step_state): waiting, active, stopping, done or failed,
-// whatever word the step's own file uses.
-const stepOf = (data) => String(data?.step_state || "waiting");
-const working = (data) => ["active", "stopping"].includes(stepOf(data));
-const stopped = (data) => stepOf(data) === "failed";
 // Finished, but something is left for the person: drawing questions nobody has sent, or a model check that stopped
 // at its limit with gaps remaining. Such a step never shows the done tick.
 const queuedQuestions = (data) => Number(data?.waiting_tasks) || 0;
@@ -16,25 +15,6 @@ const needsAction = (data, kind) =>
   kind === "rooms" ? stateOf(data) === "done" && queuedQuestions(data) > 0 && !data?.follow_up_sender
     : kind === "supervisor" ? stoppedAtLimit(data) : false;
 const plural = (count, one, many = `${one}s`) => `${count} ${count === 1 ? one : many}`;
-
-function stateOf(data) {
-  if (data?.status === "not_needed") return "done";
-  if (stepOf(data) === "done") return "done";
-  if (data?.enabled === false) return "waiting";
-  return working(data) ? "active" : "waiting";
-}
-
-// A refused or expired AI key stops every page; say so in plain words instead of the provider's raw error.
-function pageReadingProblem(data) {
-  const problem = String(data?.problem || data?.error || "");
-  if (/\b401\b|api key|invalid_token|unauthori[sz]ed/i.test(problem)) {
-    return "The AI key on this computer was refused (it may have expired). Replace the key, restart Archie, then try again.";
-  }
-  if (/\b402\b|credit|insufficient/i.test(problem)) {
-    return "The AI account is out of credit. Add credit, then try again.";
-  }
-  return "Reading the pages stopped before it finished. Try again to continue.";
-}
 
 const pageOf = (target) => {
   const match = String(target || "").match(/page-(\d+)/);
@@ -209,9 +189,9 @@ const LIMIT_WHY = {
 };
 
 function supervisorLimitLine(data) {
-  // Counted as listed below (the same check for two rooms of one name is one line), so the two numbers agree.
-  const listed = groupedGaps(data.exceptions).reduce((sum, row) => sum + row.count, 0);
-  const left = listed || Number(data.gaps_remaining) || 0;
+  // Counted as listed below (the same check for two rooms of one name is one line), so the numbers agree; the step
+  // panel counts with the same function.
+  const left = gapsLeft(data);
   const why = (LIMIT_WHY[data.stop_reason] || LIMIT_WHY.attempt_limit)(data);
   const counts = `${Number(data.gaps_found) || 0} gaps found · ${Number(data.gaps_fixed) || 0} fixed`;
   return `${why} with ${plural(left, "gap")} still open (${counts}). The building load uses labelled estimates for these until you fix them.`;
@@ -223,36 +203,6 @@ function investigationLine(data) {
   const parts = cycle ? [`Investigation cycle ${cycle} of ${data.max_cycles || 3}`] : [];
   if (data?.spend) parts.push(`US$${Number(data.spend.cost_usd || 0).toFixed(4)} spent${data.spend.unpriced_calls ? " (some calls have no reported price)" : ""}`);
   return parts.join(" · ");
-}
-
-// What each kind of gap asks the person to check, worded as something to look at (never as a finding).
-const GAP_KINDS = {
-  room_area: "outline and area", room_use: "how it is used", roof: "what is above",
-  unknown_walls: "what its unknown walls face", unanswered: "a drawing check that wasn't answered",
-  storefront_glass: "the shopfront glass", ceiling_height: "ceiling height",
-  internal_perimeter: "which walls face outside", zero_load: "whether it has an outside wall, roof or glass",
-  zero_tenancy: "whether the tenancy has an outside wall, roof or glass",
-  omitted_room: "why it is missing from the result", missing_room: "floor that no traced room covers",
-};
-
-// The remaining gaps, one line per room with what to check there; exact repeats are dropped.
-export function groupedGaps(rows) {
-  const rooms = new Map();
-  const seen = new Set();
-  for (const row of rows || []) {
-    const room = String(row.room || "Other");
-    const what = GAP_KINDS[row.kind] || String(row.message || "").trim();
-    const key = `${room}|${what}`;
-    if (!what) continue;
-    const entry = rooms.get(room) || { room, checks: [], pages: new Set(), count: 0 };
-    for (const page of row.pages || []) entry.pages.add(page);
-    rooms.set(room, entry);
-    if (seen.has(key)) continue;      // the same check for the same room: listed once, its pages kept
-    seen.add(key);
-    entry.checks.push(what);
-    entry.count += 1;
-  }
-  return [...rooms.values()].sort((a, b) => b.count - a.count || a.room.localeCompare(b.room));
 }
 
 // Disclosures inside the stage list stay open across the five-second redraws.
@@ -305,9 +255,7 @@ function stage(title, data, kind, status, plan, retryEndpoint = "") {
         ? "unfinished"
         : stateOf(data);
   const copy = stageLine(data, kind, status, plan);
-  const startNow = kind === "calculation" && data?.offerStart
-    ? `<button class="job-button secondary" data-calculate-now>Calculate now</button><p class="job-note" role="status"></p>` : "";
-  const retry = stageRecovery(data, retryEndpoint, kind);
+  const retry = retryEndpoint ? stageControl(data, kind) : "";
   const exceptions = kind === "supervisor" ? gapsMarkup(data) : "";
   const areaLine = kind === "supervisor" ? areaChangeLine(data?.area_changes) : "";
   const areaNote = areaLine ? `<p class="job-caption" data-area-changes>${escapeHtml(areaLine)}</p>` : "";
@@ -326,26 +274,43 @@ function stage(title, data, kind, status, plan, retryEndpoint = "") {
   const icon = state === "done" ? "✓" : state === "attention" || state === "unfinished" ? "!" : "";
   const flag = state === "attention" ? `<span class="job-stage-flag">Needs your action</span>`
     : state === "unfinished" ? `<span class="job-stage-flag">Finished with gaps</span>` : "";
-  return `<li class="job-stage ${state}" data-stage="${kind}"><span class="job-stage-icon" aria-hidden="true">${icon}</span><span><strong>${title}</strong>${flag}<p>${escapeHtml(copy)}</p>${areaNote}${problem}${notNeeded}${exceptions}${retry}${nextStep}${startNow}</span></li>`;
+  return `<li class="job-stage ${state}" data-stage="${kind}"><span class="job-stage-icon" aria-hidden="true">${icon}</span><span><strong>${title}</strong>${flag}<p>${escapeHtml(copy)}</p>${areaNote}${problem}${notNeeded}${exceptions}${retry}${nextStep}</span></li>`;
 }
 
 const recoveryNotes = new Map();
 const pendingRequests = new Set();
 
-function stageRecovery(data, endpoint, kind) {
-  return kind === "calculation"
-    ? stopped(data) && data?.readiness?.ready && endpoint
-      ? `<button class="job-button secondary" data-retry="${endpoint}">Try again</button><p class="job-note" role="status"></p>` : ""
-    : recoveryButton(data, endpoint, kind);
+// Stage kinds in the list are named by their screen ("pages"); the actions by their payload ("reading").
+const PART = { pages: "reading", preparation: "preparation", equipment: "equipment", rooms: "rooms", envelope: "envelope",
+  supervisor: "supervisor", calculation: "calculation" };
+const STAGE_NAME = { preparation: "newJob", reading: "reading", equipment: "equipment", rooms: "rooms", envelope: "envelope", supervisor: "supervisor" };
+const lockKey = (projectId, endpoint) => `${projectId}:${endpoint}`;
+
+// One control markup for every action (stage list and step panel): the same stageAction, the same request, the same
+// lock. A control whose request is out renders disabled, through any redraw, until it settles.
+function controlMarkup(projectId, action, part, attributes, className = "job-button secondary") {
+  if (!action) return "";
+  const key = lockKey(projectId, action.endpoint);
+  const busy = pendingRequests.has(key);
+  const recoverStyle = action.body?.action !== undefined;
+  const label = busy && recoverStyle ? "Requesting recovery…" : action.label;
+  return `<button class="${className}" ${attributes} data-endpoint="${escapeHtml(action.endpoint)}" data-part="${escapeHtml(part)}" data-body="${escapeHtml(JSON.stringify(action.body))}" ${busy || action.disabled ? "disabled" : ""}>${escapeHtml(label)}</button><p class="job-note" role="status">${escapeHtml(recoveryNotes.get(key) || "")}</p>`;
+}
+
+function stageControl(data, kind) {
+  const part = PART[kind];
+  const action = stageAction(data, part);
+  if (!action) return "";
+  const projectId = data.recovery_project_id || "";
+  if (part === "calculation") {
+    return controlMarkup(projectId, action, part, action.label === "Calculate now" ? "data-calculate-now" : `data-retry="${escapeHtml(action.endpoint)}"`);
+  }
+  return controlMarkup(projectId, action, part,
+    `data-recover="${escapeHtml(action.endpoint)}" data-action="${escapeHtml(action.body.action || "")}" data-kind="${escapeHtml(kind)}"`);
 }
 
 function recoveryButton(data, endpoint, kind) {
-  const control = data?.recovery;
-  if (!endpoint || !control?.label) return "";
-  const key = `${data.recovery_project_id}:${endpoint}`;
-  const busy = pendingRequests.has(key);
-  const disabled = busy || !control.action;
-  return `<button class="job-button secondary" data-recover="${endpoint}" data-action="${control.action || ""}" data-kind="${kind}" data-run-id="${escapeHtml(data.job_id || data.run_id || data.recovery_run_id || "")}" ${disabled ? "disabled" : ""}>${escapeHtml(busy ? "Requesting recovery…" : control.label)}</button><p class="job-note" role="status">${escapeHtml(recoveryNotes.get(key) || "")}</p>`;
+  return endpoint ? stageControl(data, kind) : "";
 }
 
 // Preparation may be owned by the initial analysis job or by its page-preparation child.
@@ -464,7 +429,11 @@ async function fetchStages(projectId) {
       if (stepOf(previous) === "stopping" && stepOf(next) === "active" && previousRun && previousRun === nextRun) return;
       const key = `${projectId}:${entries[index][1].split("?")[0]}`;
       if (stepOf(previous) === "stopping" && stepOf(next) === "active") recoveryNotes.set(key, "Resumed unfinished work.");
-      if (next.recovery?.label === "") recoveryNotes.delete(key);
+      if (name === "calculation") {
+        // The calculation has no recovery of its own: its note (a refused Calculate now) stays until a new run starts.
+        const started = (nextRun && nextRun !== previousRun) || (working(next) && !working(previous));
+        if (previous && started) recoveryNotes.delete(key);
+      } else if (next.recovery?.label === "") recoveryNotes.delete(key);
       data[name] = next;
     }
   });
@@ -480,60 +449,6 @@ function stagesMarkup(data, status, plan) {
         ${stage("Review room names and site", data.envelope, "envelope", status, plan, "/api/skill-workflow")}
         ${stage("Check the building model", data.supervisor, "supervisor", status, plan, "/api/phase1-supervisor")}
         ${stage("Calculate each room’s building load", data.calculation, "calculation", status, plan, "/api/job-calculation")}`;
-}
-
-function readHeader(data, status, plan, projectId) {
-  const notice = stoppedMarkup(data, status, plan);
-  const running = anyWorking(data);
-  const done = !running && !notice && (status.phase1_complete ||
-    ["reading", "equipment", "rooms", "envelope", "supervisor", "calculation"].every(kind => stateOf(data[kind]) === "done"));
-  const title = running
-    ? "Archie is reading the drawings. About 10 to 20 minutes; you can close this page."
-    : notice ? "Stopped. Nothing is running."
-    : done ? "The drawings are read." : "Waiting to read the drawings.";
-  const current = [["preparation", data.newJob], ["pages", data.reading], ["equipment", data.equipment],
-    ["rooms", data.rooms], ["envelope", data.envelope], ["supervisor", data.supervisor], ["calculation", data.calculation]]
-    .find(([, value]) => working(value));
-  const step = current?.[0] === "preparation" ? current[1].step_label || "Reading the PDF."
-    : current && current[0] !== "pages" ? stageLine(current[1], current[0], status, plan) : "";
-  const progress = [stageLine(data.reading, "pages", status, plan), step].filter(Boolean).join(" · ");
-  return `<header class="job-read-status" data-read-status><h1>${title}</h1>
-    ${notice || (done ? `<a class="job-button" href="#/job/${encodeURIComponent(projectId)}/rooms">Go to Review</a>`
-      : `<p data-read-progress>${escapeHtml(progress)}</p>`)}</header>`;
-}
-
-function sentenceFor(data, status, plan) {
-  if (data.refreshProblem) return "Unable to refresh status. Showing the last confirmed progress; checking again shortly.";
-  const newJob = data.newJob;
-  if (preparing(newJob)) {
-    return stepOf(newJob) === "stopping" ? "Restarting preparation; waiting for in-flight work to stop."
-      : stopped(newJob)
-      ? "Preparing the drawing set stopped. Try again to continue."
-      : stepOf(newJob) === "active"
-        ? "Archie is reading the PDF. You can close this page; it keeps going."
-        : "Read the PDF to start this job.";
-  }
-  return statusSentence(data, status, plan);
-}
-
-function stoppedMarkup(data, status, plan) {
-  if (anyWorking(data)) return "";
-  const entries = [
-    ["preparation", data.newJob, "/api/new-job", "Preparing the drawing set"],
-    ["pages", data.reading, "/api/page-reading", "Reading the pages"],
-    ["equipment", data.equipment, "/api/page-extraction", "Finding equipment"],
-    ["rooms", data.rooms, "/api/drawing-tasks", "Tracing the rooms"],
-    ["envelope", data.envelope, "/api/skill-workflow", "The room and site review"],
-    ["supervisor", data.supervisor, "/api/phase1-supervisor", "Checking the building model"],
-    ["calculation", data.calculation, "/api/job-calculation", "The building load calculation"],
-  ].filter(([, value]) => stopped(value));
-  if (!entries.length) return "";
-  return `<div class="job-stopped" data-stopped role="alert">${entries.map(([kind, value, endpoint, title]) => {
-    const line = kind === "preparation" ? value.recovery?.reason || "Preparing the drawing set stopped. Try again to continue."
-      : stageLine(value, kind, status, plan);
-    const copy = /\bstopped\b/i.test(line) ? line : `${title} stopped. ${line}`;
-    return `<p>${escapeHtml(copy)}</p>${stageRecovery(value, endpoint, kind)}`;
-  }).join("")}</div>`;
 }
 
 // Which stages are finished and which one is working; when this changes, the plan and facts are re-read too.
@@ -552,82 +467,217 @@ function anyWorking(data) {
   );
 }
 
-function bindStageButtons(projectId, container) {
-  container.querySelector("[data-calculate-now]")?.addEventListener("click", async (event) => {
-    const button = event.currentTarget;
-    button.disabled = true;
-    try {
-      await sendJson("/api/job-calculation", { project_id: projectId, phase: "phase1_base_room", reviewer: "Job workspace" });
-      window.dispatchEvent(new HashChangeEvent("hashchange"));
-    } catch (error) {
-      button.disabled = false;
-      const note = button.parentElement?.querySelector(".job-note");
-      if (note) note.textContent = error.message;
+
+function sentenceFor(data, status, plan) {
+  if (data.refreshProblem) return "Unable to refresh status. Showing the last confirmed progress; checking again shortly.";
+  const newJob = data.newJob;
+  if (preparing(newJob)) {
+    return stepOf(newJob) === "stopping" ? "Restarting preparation; waiting for in-flight work to stop."
+      : stopped(newJob)
+      ? "Preparing the drawing set stopped. Try again to continue."
+      : stepOf(newJob) === "active"
+        ? "Archie is reading the PDF. You can close this page; it keeps going."
+        : "Read the PDF to start this job.";
+  }
+  return statusSentence(data, status, plan);
+}
+
+// --- Read page layout A (mockup read-page-plan.png): four plain steps, the plan, the AI detail behind one link. ---
+
+const ICONS = { done: "✓", stopped: "!", now: "", wait: "" };
+const tracedRooms = (plan) => (plan.rooms || []).filter((room) => room.has_outline);
+
+// read-steps works from the stage payloads plus the plan (rooms per floor, the site's weather). A job whose saved
+// Phase 1 load exists but whose stage files say nothing (older jobs) reads as finished, as it did before the four steps.
+function readState(data, plan, status) {
+  const input = { ...data, plan };
+  let steps = readSteps(input);
+  let header = readHeaderOf(input);
+  if (status.phase1_complete && header.state === "waiting" && !steps.some((step) => step.retry || step.next)) {
+    steps = steps.map((step) => step.state === "done" ? step : { ...step, state: "done", line: "", retry: null });
+    header = { state: "done", title: "The drawings are read", line: "Next, check the rooms Archie wasn't sure about." };
+  }
+  return { steps, header };
+}
+
+const ICON_OF = { ...ICONS, action: "!" };
+function stepsMarkup(steps, projectId) {
+  return steps.map((step, index) => {
+    // A waiting step says what it waits for only when it is next; later ones are just their title.
+    const showLine = step.state !== "wait" || step.retry || ["now", "done"].includes(steps[index - 1]?.state);
+    const asks = step.state === "stopped" || step.state === "action";
+    // The done trace and check lines end with the summary's windows and names counts (filled from the same summary).
+    const tail = step.state === "done" && step.key === "trace" ? "<span data-read-windows-line></span>"
+      : step.state === "done" && step.key === "check" ? "<span data-read-names-line></span>" : "";
+    const line = asks ? `<p class="job-read-note" role="status">${escapeHtml(step.line)}</p>`
+      : showLine && step.line ? `<p class="job-read-line">${escapeHtml(step.line)}${tail}</p>` : "";
+    // A part stopped beside one still working: its reason under the working step's line.
+    const note = step.note ? `<p class="job-read-note" role="status">${escapeHtml(step.note)}</p>` : "";
+    let button = "";
+    if (step.next === "fix") {
+      button = `<a class="job-button job-read-retry" data-next-step href="#/job/${encodeURIComponent(projectId)}/fix">${escapeHtml(step.label)}</a>`;
+    } else if (step.retry) {
+      const { endpoint, ...body } = step.retry;
+      const part = Object.keys(PART_ENDPOINTS).find((name) => PART_ENDPOINTS[name] === endpoint) || "";
+      button = controlMarkup(projectId, { label: step.label || "Try again", endpoint, body, disabled: step.disabled }, part,
+        `data-step-retry="${escapeHtml(endpoint)}"`, "job-button job-read-retry");
     }
-  });
-  container.querySelectorAll("[data-recover]").forEach((button) => {
-    button.addEventListener("click", async () => {
-      const endpoint = button.dataset.recover;
-      const key = `${projectId}:${endpoint}`;
-      if (pendingRequests.has(key)) return;
-      pendingRequests.add(key);
-      button.disabled = true;
-      button.textContent = button.dataset.action === "restart" ? "Requesting restart…" : "Checking…";
-      try {
-        const reply = await sendJson(endpoint, { project_id: projectId, action: button.dataset.action,
-          ...(button.dataset.action === "restart" && button.dataset.runId ? { expected_run_id: button.dataset.runId } : {}),
-          ...(button.dataset.kind === "envelope" ? { scope: "phase1_envelope" } : {}),
-          ...(button.dataset.kind === "equipment" ? { kinds: ["equipment_appliances"] } : {}) });
-        const name = { preparation: "newJob", pages: "reading", equipment: "equipment", rooms: "rooms", envelope: "envelope", supervisor: "supervisor" }[button.dataset.kind];
-        const saved = confirmedStages.get(projectId) || {};
-        confirmedStages.set(projectId, { ...saved, [name]: { ...reply, recovery_project_id: projectId } });
-        recoveryNotes.set(key, reply.recovery?.reason || (stepOf(reply) === "stopping"
-          ? "Restart requested. Waiting for in-flight work to finish or time out."
-          : reply.deduplicated ? "This step is already running." : "Resumed unfinished work; checking progress."));
-      } catch (error) {
-        recoveryNotes.set(key, error.message);
-      } finally {
-        pendingRequests.delete(key);
-        window.dispatchEvent(new HashChangeEvent("hashchange"));
-      }
-    });
-  });
-  container.querySelectorAll("[data-retry]").forEach((button) => {
-    button.addEventListener("click", async () => {
-      // The stopped notice repeats its stage's Try again: one click disables both, so only one request goes out.
-      const same = [...document.querySelectorAll("[data-retry]")].filter((other) => other.dataset.retry === button.dataset.retry);
-      if (button.disabled) return;
-      same.forEach((other) => (other.disabled = true));
-      try {
-        const endpoint = button.dataset.retry;
-        const body =
-          endpoint === "/api/job-calculation"
-            ? { project_id: projectId, phase: "phase1_base_room", reviewer: "Job workspace" }
-            : {
-                project_id: projectId,
-                action: "retry",
-                ...(endpoint === "/api/page-extraction" ? { kind: "equipment_appliances" } : {}),
-              };
-        await sendJson(endpoint, body);
-        window.dispatchEvent(new HashChangeEvent("hashchange"));
-      } catch (error) {
-        same.forEach((other) => (other.disabled = false));
-        const note = button.parentElement?.querySelector(".job-note");
-        if (note) note.textContent = error.message;
-      }
+    return `<li class="job-read-step ${step.state}" data-read-step="${step.key}"${step.state === "stopped" ? " data-stopped" : ""}><span class="job-read-icon ${step.state}" aria-hidden="true">${ICON_OF[step.state]}</span><span class="job-read-text"><strong>${escapeHtml(step.title)}</strong>${line}${note}${button}</span></li>`;
+  }).join("");
+}
+const PART_ENDPOINTS = { preparation: "/api/new-job", reading: "/api/page-reading", equipment: "/api/page-extraction",
+  rooms: "/api/drawing-tasks", envelope: "/api/skill-workflow", supervisor: "/api/phase1-supervisor", calculation: "/api/job-calculation" };
+
+function headerMarkup(header, steps, data, plan, projectId) {
+  const done = steps.filter((step) => step.state === "done").length;
+  const stoppedStep = steps.find((step) => step.state === "stopped");
+  // The stopped step says why in the step panel; the header names it, so the reason isn't printed twice.
+  const line = header.state === "stopped" && stoppedStep
+    ? `“${stoppedStep.title}” stopped. Nothing is running now.` : header.line;
+  const refresh = data.refreshProblem ? `<p class="job-read-refresh">Couldn't check the progress just now; trying again.</p>` : "";
+  const title = `<div class="job-read-title"><h1>${escapeHtml(header.title)}</h1><p data-read-line>${escapeHtml(line)}</p>${refresh}</div>`;
+  if (header.state === "done") {
+    const rooms = tracedRooms(plan).length;
+    return `<header class="job-read-status done" data-read-status data-read-state="done">${title}
+      <div class="job-read-facts" data-read-facts>
+        <span><b>${rooms}</b>${rooms === 1 ? "room" : "rooms"}</span>
+        <span data-read-windows hidden><b></b>windows on walls</span>
+        <span data-read-to-check hidden><b></b>to check</span>
+      </div>
+      <a class="job-button" href="#/job/${encodeURIComponent(projectId)}/rooms">Go to Review</a></header>`;
+  }
+  const bar = header.state === "running"
+    ? `<div class="job-read-bar" data-read-bar role="progressbar" aria-label="Steps finished" aria-valuemin="0" aria-valuemax="4" aria-valuenow="${done}"><i style="width:${done * 25}%"></i></div>` : "";
+  return `<header class="job-read-status ${header.state}" data-read-status data-read-state="${header.state}">${title}${bar}</header>`;
+}
+
+// The numbers the summary card counts (windows on walls, names to confirm, things to check) are shown from the same
+// summary, so one number shows per concept on the screen.
+function fillFromSummary(summary) {
+  if (!summary || typeof document === "undefined") return;
+  const cell = (key) => String((summary.coverage || []).find((row) => row.key === key)?.text || "");
+  const windows = cell("windows").match(/^(\d+ of \d+) on walls$/);
+  const names = cell("names").match(/^(\d+) to confirm$/);
+  const set = (selector, text) => document.querySelectorAll(selector).forEach((node) => { node.textContent = text; });
+  set("[data-read-windows-line]", windows ? ` · ${windows[1]} windows placed` : "");
+  set("[data-read-names-line]", names ? ` · ${names[1]} ${names[1] === "1" ? "name" : "names"} to confirm` : "");
+  const host = document.querySelector("[data-read-facts]");
+  if (!host) return;
+  const windowsFact = host.querySelector("[data-read-windows]");
+  windowsFact.hidden = !windows;
+  if (windows) windowsFact.querySelector("b").textContent = windows[1];
+  // The same count the summary's checklist button shows ("N things to check" / "Nothing left to check").
+  const check = host.querySelector("[data-read-to-check]");
+  check.hidden = false;
+  check.querySelector("b").textContent = String(listedTodos(summary).length);
+}
+
+// Floors are the plan pages with outlines, in the plan's order; a floor whose rooms have no outline yet while tracing
+// runs is shown as a tab that can't be opened.
+const floorWord = (text) => String(text || "").toLowerCase().replace(/\b(floor|level)\b/g, "").replace(/\s+/g, " ").trim();
+function floorsOf(plan, tracing) {
+  const outlines = plan.outlines || [];
+  const floors = (plan.pages || [])
+    .filter((page) => outlines.some((outline) => outline.page === page.page && outline.points?.length >= 3))
+    .map((page) => ({ page: page.page,
+      label: page.level_name || outlines.find((outline) => outline.page === page.page && outline.level)?.level || `Page ${page.page}` }));
+  const busy = [];
+  if (tracing) {
+    const levels = new Map();
+    for (const room of plan.rooms || []) {
+      const level = String(room.level || "").trim();
+      if (!level) continue;
+      levels.set(level, (levels.get(level) || false) || Boolean(room.has_outline));
+    }
+    for (const [level, traced] of levels) {
+      if (!traced && !floors.some((floor) => floorWord(floor.label) === floorWord(level))) busy.push(level);
+    }
+  }
+  return { floors, busy };
+}
+
+const selectedFloors = new Map();
+function planMarkup(plan, header, steps, projectId) {
+  const tracing = steps.find((step) => step.key === "trace")?.state === "now";
+  const { floors, busy } = floorsOf(plan, tracing);
+  const chosen = floors.some((floor) => floor.page === selectedFloors.get(projectId)) ? selectedFloors.get(projectId) : floors[0]?.page;
+  const rooms = tracedRooms(plan);
+  const area = rooms.reduce((sum, room) => sum + (Number.isFinite(Number(room.area_m2)) ? Number(room.area_m2) : 0), 0);
+  const total = rooms.length ? `${rooms.length} ${rooms.length === 1 ? "room" : "rooms"}${area > 0 ? ` · ${Math.round(area)} m²` : ""}` : "";
+  const tabs = floors.length + busy.length > 1
+    ? `<div class="job-read-tabs" role="tablist" aria-label="Floors">${floors.map((floor) =>
+      `<button type="button" class="job-read-tab" role="tab" data-floor-tab="${escapeHtml(String(floor.page))}" aria-selected="${floor.page === chosen}">${escapeHtml(floor.label)}</button>`).join("")}${busy.map((level) =>
+      `<button type="button" class="job-read-tab busy" role="tab" aria-selected="false" disabled>${escapeHtml(`${level} · tracing…`)}</button>`).join("")}</div>` : "";
+  const drawing = planSvg(plan, { shownPage: chosen ?? null });
+  return `<div class="job-read-plan-head"><h2 id="found-title">${header.state === "done" ? "What Archie found" : "Found so far"}</h2>${total ? `<span class="job-caption" data-plan-total>${escapeHtml(total)}</span>` : ""}</div>
+      ${tabs}
+      <div class="job-read-drawing">${drawing}</div>
+      <div class="job-plan-key">${lineLegend({ short: true })}</div>`;
+}
+
+function bindFloorTabs(projectId) {
+  document.querySelectorAll("[data-floor-tab]").forEach((tab) => {
+    tab.addEventListener("click", () => {
+      const page = Number(tab.dataset.floorTab);
+      selectedFloors.set(projectId, page);
+      document.querySelectorAll("[data-floor-tab]").forEach((other) => other.setAttribute("aria-selected", String(other === tab)));
+      document.querySelectorAll(".job-read-plan .job-plan-page[data-page]").forEach((figure) => {
+        figure.hidden = Number(figure.dataset.page) !== page;
+      });
     });
   });
 }
 
-// While any stage is working, re-read the stage statuses every few seconds and redraw the list in place. Nothing is
-// started or restarted here. It stops when the person leaves this screen, when a newer redraw starts its own watch,
-// or after completion; waiting stages continue polling so external recovery is visible. Stage changes refresh the plan too.
+// Every control sends its own stored request; one request per project and endpoint at a time.
+async function act(projectId, button) {
+  const endpoint = button.dataset.endpoint;
+  const key = lockKey(projectId, endpoint);
+  if (pendingRequests.has(key) || button.disabled) return;
+  pendingRequests.add(key);
+  document.querySelectorAll("[data-endpoint]").forEach((other) => {
+    if (other.dataset.endpoint === endpoint) other.disabled = true;
+  });
+  const body = JSON.parse(button.dataset.body || "{}");
+  const recoverStyle = body.action !== undefined;
+  if (recoverStyle) button.textContent = body.action === "restart" ? "Requesting restart…" : "Checking…";
+  try {
+    const reply = await sendJson(endpoint, { project_id: projectId, ...body });
+    const name = STAGE_NAME[button.dataset.part];
+    if (!recoverStyle) recoveryNotes.delete(key);     // Calculate now / the calculation's Try again went through
+    if (recoverStyle && name) {
+      const saved = confirmedStages.get(projectId) || {};
+      confirmedStages.set(projectId, { ...saved, [name]: { ...reply, recovery_project_id: projectId } });
+      recoveryNotes.set(key, reply.recovery?.reason || (stepOf(reply) === "stopping"
+        ? "Restart requested. Waiting for in-flight work to finish or time out."
+        : reply.deduplicated ? "This step is already running." : "Resumed unfinished work; checking progress."));
+    }
+  } catch (error) {
+    recoveryNotes.set(key, error.message);
+  } finally {
+    pendingRequests.delete(key);
+    window.dispatchEvent(new HashChangeEvent("hashchange"));
+  }
+}
+
+function bindStageButtons(projectId, container) {
+  if (!container) return;
+  container.querySelectorAll("[data-endpoint]").forEach((button) => {
+    button.addEventListener("click", () => act(projectId, button));
+  });
+}
+
+// While any stage is working, re-read the stage statuses every few seconds and redraw the steps in place. Nothing is
+// started or restarted here, and a finished read never moves the person to another screen. It stops when the person
+// leaves this screen, when a newer redraw starts its own watch, or after completion; waiting stages continue polling so
+// external recovery is visible. Stage changes redraw the whole screen, plan included.
+const PLAN_EVERY = 3;   // ticks between plan re-reads while tracing (15 s)
 function watchStages(projectId, data, status, plan) {
   const generation = ++watchGeneration;
   if (status.phase1_complete && !anyWorking(data)) return;
   const hash = location.hash;
   const list = document.querySelector(".job-stage-list");
   let shape = stageShape(data);
+  let ticks = 0;
   const stillHere = () =>
     generation === watchGeneration && location.hash === hash && list && document.contains(list);
   const tick = async () => {
@@ -639,14 +689,34 @@ function watchStages(projectId, data, status, plan) {
       return;
     }
     shape = stageShape(next);
-    list.innerHTML = stagesMarkup(next, status, plan);
-    const header = document.querySelector("[data-read-status]");
-    if (header) {
-      header.outerHTML = readHeader(next, status, plan, projectId);
-      bindStageButtons(projectId, document.querySelector("[data-read-status]"));
+    // H: while rooms are being traced, re-read the plan every few ticks so the plan and the trace line follow.
+    ticks += 1;
+    if (ticks % PLAN_EVERY === 0 && readState(next, plan, status).steps.find((step) => step.key === "trace")?.state === "now") {
+      try {
+        const fresh = await getJson(`/api/job-plan${query(projectId)}`);
+        if (!stillHere()) return;
+        plan = fresh;
+        const panel = document.querySelector(".job-read-plan");
+        if (panel) {
+          panel.innerHTML = planMarkup(plan, readState(next, plan, status).header, readState(next, plan, status).steps, projectId);
+          bindFloorTabs(projectId);
+        }
+      } catch {
+        // The next read tries again; the last plan stays.
+      }
     }
-    updateActivity(document.querySelector("[data-ai-activity]"), next, projectId);
+    const { steps, header } = readState(next, plan, status);
+    list.innerHTML = stagesMarkup(next, status, plan);
     bindStageButtons(projectId, list);
+    const stepList = document.querySelector("[data-read-steps]");
+    if (stepList) {
+      stepList.innerHTML = stepsMarkup(steps, projectId);
+      bindStageButtons(projectId, stepList);
+    }
+    const top = document.querySelector("[data-read-status]");
+    if (top) top.outerHTML = headerMarkup(header, steps, next, plan, projectId);
+    fillFromSummary(getLastSummary(projectId));
+    updateActivity(document.querySelector("[data-ai-activity]"), next, projectId);
     const sentence = document.querySelector(".job-status");
     if (sentence) sentence.textContent = sentenceFor(next, status, plan);
     if (!status.phase1_complete || anyWorking(next)) setTimeout(tick, REFRESH_MS);
@@ -661,39 +731,64 @@ export async function renderDrawings(project, projectId) {
   ]);
   const status = plan.status || {};
   const data = withCalculationHints(projectId, stages, status);
-  const content = `<div class="job-read-page job-progress-panel">
-    ${readHeader(data, status, plan, projectId)}
-    <div class="job-columns">
-    <section class="job-panel job-read-stages" aria-labelledby="doing-title">
-      <h2 id="doing-title">What the AI is doing</h2>
-      <ol class="job-stage-list">
-        ${stagesMarkup(data, status, plan)}
-      </ol>
-      ${anyWorking(data) ? '<p class="job-caption">The review keeps going in the background. You can close this page and come back later.</p>' : ""}
-      <details class="job-how" data-how-worked-out data-stage-details="how-worked-out" ${openDetails.has("how-worked-out") ? "open" : ""}>
-        <summary>How this was worked out</summary>
-        ${investigationLine(data.supervisor) ? `<p class="job-caption">${escapeHtml(investigationLine(data.supervisor))}</p>` : ""}
-        <section class="job-activity" data-ai-activity aria-label="AI activity">${activityMarkup(data, projectId)}</section>
-      </details>
+  const { steps, header } = readState(data, plan, status);
+  const detailKey = `${projectId}:read-detail`;
+  const howKey = `${projectId}:how-worked-out`;
+  const detailOpen = openDetails.has(detailKey);
+  // The AI detail: today's full stage list with its own controls, how it was worked out, and the site block.
+  const content = `<div class="job-read-page job-progress-panel" data-read-page="${header.state}">
+    ${headerMarkup(header, steps, data, plan, projectId)}
+    <div class="job-read-grid">
+    <section class="job-panel job-read-steps" aria-label="Steps">
+      <ol class="job-read-step-list" data-read-steps>${stepsMarkup(steps, projectId)}</ol>
+      <div class="job-read-foot">
+        <details class="job-read-detail" data-read-detail data-stage-details="${escapeHtml(detailKey)}" ${detailOpen ? "open" : ""}>
+          <summary>What the AI is doing</summary>
+          <div class="job-read-detail-body">
+            ${header.state === "done" ? "" : `<p class="job-status" role="status">${escapeHtml(sentenceFor(data, status, plan))}</p>`}
+            <ol class="job-stage-list">
+              ${stagesMarkup(data, status, plan)}
+            </ol>
+            <details class="job-how" data-how-worked-out data-stage-details="${escapeHtml(howKey)}" ${openDetails.has(howKey) ? "open" : ""}>
+              <summary>How this was worked out</summary>
+              ${investigationLine(data.supervisor) ? `<p class="job-caption">${escapeHtml(investigationLine(data.supervisor))}</p>` : ""}
+              <section class="job-activity" data-ai-activity aria-label="AI activity">${activityMarkup(data, projectId)}</section>
+            </details>
+            ${facts(status, plan)}
+          </div>
+        </details>
+      </div>
     </section>
-    <section class="job-panel job-found-panel" aria-labelledby="found-title">
-      <h2 id="found-title">Found so far</h2>
-      ${planSvg(plan)}
-      ${lineLegend()}
-      ${facts(status, plan)}
+    <section class="job-panel job-found-panel job-read-plan" aria-labelledby="found-title">
+      ${planMarkup(plan, header, steps, projectId)}
     </section>
     </div>
   </div>`;
+  const onSummary = (event) => {
+    if (!document.querySelector("[data-read-page]")) {     // left the Read page: stop listening
+      window.removeEventListener("archie:summary", onSummary);
+      if (fillFactsListener === onSummary) fillFactsListener = null;
+      return;
+    }
+    fillFromSummary(event.detail);
+  };
   return {
     content,
     status,
-    statusLine: sentenceFor(data, status, plan),
+    // The header carries the state; no second status line above it.
+    statusLine: null,
     plan,
     bind: () => {
       watchDetails();
       bindActivity(document.querySelector("[data-ai-activity]"), projectId);
       bindStageButtons(projectId, document.querySelector(".job-progress-panel") || document);
+      bindFloorTabs(projectId);
+      fillFromSummary(getLastSummary(projectId));
+      window.removeEventListener("archie:summary", fillFactsListener);
+      fillFactsListener = onSummary;
+      window.addEventListener("archie:summary", fillFactsListener);
       watchStages(projectId, data, status, plan);
     },
   };
 }
+let fillFactsListener = null;

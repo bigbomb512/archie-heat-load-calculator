@@ -14,11 +14,12 @@ const updatedDate = (value) => {
         year: "numeric",
       });
 };
-const listHeader = () =>
-  `<header class="job-header"><div class="job-head-inner"><a href="#/jobs" aria-label="Jobs"><img class="job-wordmark" src="/frontend/assets/images/archie-wordmark.svg" alt="Archie"></a><nav class="job-crumbs" aria-label="Where you are"><a href="#/jobs" aria-current="page">Jobs</a></nav></div></header>`;
-const jobStage = (project) => project.results_ready || project.phase2_complete
+const listHeader = (back = "") =>
+  `<header class="job-header"><div class="job-head-inner"><a href="#/jobs" aria-label="Jobs"><img class="job-wordmark" src="/frontend/assets/images/archie-wordmark.svg" alt="Archie"></a><nav class="job-crumbs" aria-label="Where you are"><a href="#/jobs" aria-current="page">Jobs</a></nav>${back}</div></header>`;
+// A job held for the Start button (start_status "awaiting_start") opens on the check screen; an older job has no start_status.
+const jobStage = (project) => project.start_status === "awaiting_start" ? "check" : project.results_ready || project.phase2_complete
   ? "results" : project.phase1_complete ? "operating" : project.drawings_confirmed ? "rooms" : "drawings";
-const stageLabel = (stage) => ({ results: "Results ready", operating: "People and equipment", rooms: "Rooms", drawings: "Drawings" })[stage];
+const stageLabel = (stage) => ({ check: "Not started", results: "Results ready", operating: "People and equipment", rooms: "Rooms", drawings: "Drawings" })[stage];
 const loadLabel = (project) => {
   const value = Number(project.cooling_load_kw);
   if (project.cooling_load_kw == null || !Number.isFinite(value)) return "—";
@@ -160,10 +161,9 @@ const SHEET_ICON = `<svg class="job-drop-icon" viewBox="0 0 96 112" aria-hidden=
 </svg>`;
 
 function uploadMarkup() {
-  return `${listHeader()}<main class="job-main job-list-inner job-new">
-    <a class="job-link-button" href="#/jobs">Back to Jobs</a>
+  return `${listHeader(`<a class="job-link-button job-head-back" href="#/jobs">Back to Jobs</a>`)}<main class="job-main job-list-inner job-new">
     <h1>New job</h1>
-    <p class="job-new-lede">Give Archie the architect’s drawing set as one PDF. The AI reads every page.</p>
+    <p class="job-new-lede">Drop the architect’s drawing set as one PDF. Archie reads it on this computer first; nothing goes to the AI until you press Start.</p>
     <button type="button" class="job-drop" id="job-drop" aria-describedby="job-drop-help">
       ${SHEET_ICON}
       <span class="job-drop-title" data-drop-title>Drop the PDF here</span>
@@ -264,10 +264,10 @@ export function renderNewJob() {
             error.textContent = result.error || "The PDF couldn’t be uploaded. Try again.";
             return;
           }
-          show("starting", "Uploaded", "Starting to read the drawings…", 1);
+          show("starting", "Uploaded", "Reading the PDF… about 10 seconds", 1);
           try {
             await sendJson("/api/new-job", { project_id: result.id });
-            navigate(result.id, "drawings");
+            navigate(result.id, "check");
           } catch (err) {
             reset();
             error.textContent = `The PDF was uploaded, but reading it didn’t start: ${err.message} Open the job from Jobs to try again.`;

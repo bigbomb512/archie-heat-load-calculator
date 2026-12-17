@@ -7,6 +7,7 @@ import { renderResults } from "./results.js";
 import { renderJobs, renderNewJob } from "./jobs.js";
 import { renderJobDetails } from "./editors.js";
 import { renderFix } from "./fix.js";
+import { renderCheck } from "./check.js";
 import { renderSystem } from "./system.js";
 import { loadJobSummary } from "./summary.js";
 
@@ -66,11 +67,19 @@ async function render() {
       root.innerHTML = `<main class="job-main"><h1>Jobs</h1><p>Choose a job to continue.</p>${projects.map((project) => `<p><a href="#/job/${encodeURIComponent(project.id)}/drawings">${escapeHtml(project.name)}</a></p>`).join("")}</main>`;
       return;
     }
-    const project = projects.flatMap((item) => [item, ...(item.earlier_runs || [])]).find((item) => String(item.id) === projectId) || {
-      id: projectId,
-      name: "Job",
-    };
+    const listed = projects.flatMap((item) => [item, ...(item.earlier_runs || [])]).find((item) => String(item.id) === projectId);
+    const project = listed || { id: projectId, name: "Job" };
     let step = routeState.step || "drawings";
+    // A new upload waits on the check screen until Start; a job uploaded before the check screen never shows it.
+    if (project.start_status === "awaiting_start" && step !== "check") {
+      navigate(projectId, "check");
+      return;
+    }
+    // A job the list doesn't know yet is left to the check screen: /api/job-check says "started" for an older job.
+    if (step === "check" && listed && project.start_status !== "awaiting_start") {
+      navigate(projectId, "drawings");
+      return;
+    }
     // Old review routes keep their screens in the three-stage frame.
     if (step === "house") step = "rooms";
     if (step === "system" && !project.results_ready) {
@@ -88,12 +97,15 @@ async function render() {
     if (root.querySelector('main[data-loading="screen"]') || !root.querySelector(".job-header")) {
       // Drawn at once from what the jobs list knows; the screen replaces it when ready.
       const known = lastStatus.get(projectId) || { name: project.display_name || project.name, phase1_complete: project.phase1_complete,
-        phase2_complete: project.phase2_complete, results_ready: project.results_ready, stage: project.stage };
+        phase2_complete: project.phase2_complete, results_ready: project.results_ready, stage: project.stage,
+        ...(project.start_status ? { start_status: project.start_status } : {}) };
       root.innerHTML = renderFrame({ project, projectId, step, status: known,
         content: LOADING, statusLine: "Loading this step…" }).replace('id="main"', 'id="main" data-loading="screen"');
     }
     const screen =
-      step === "rooms"
+      step === "check"
+        ? await renderCheck(projectId, project)
+        : step === "rooms"
         ? await renderDesk(project, projectId, routeState.roomId)
         : step === "operating"
           ? await renderOperating(projectId)
@@ -117,7 +129,8 @@ async function render() {
       statusLine: screen.statusLine,
     });
     screen.bind?.();
-    loadJobSummary(projectId, () => current === generation);
+    // Before Start there is no load and nothing to check: the check screen has no summary strip.
+    if (step !== "check") loadJobSummary(projectId, () => current === generation);
   } catch (error) {
     if (current !== generation) return;
     root.innerHTML = `<main class="job-main"><section class="job-error" role="alert"><h1>Could not load this job</h1><p>${escapeHtml(error.message)}</p><a href="#/jobs">Jobs</a></section></main>`;

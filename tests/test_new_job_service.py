@@ -41,7 +41,8 @@ class NewJobServiceTests(unittest.TestCase):
             WEB_REVIEW=self.tmp.name,
             project_by_id=lambda project_id: dict(self.projects[project_id]),
             analyse_project=analyse_project,
-            analysis_response=lambda project: {"sheets": sheets})
+            analysis_response=lambda project: {"sheets": sheets},
+            awaiting_start=lambda project: project.get("start_status") == "awaiting_start")
 
     def test_failed_preparation_resumes_saved_page_choices_even_when_a_packet_exists(self):
         root = Path(self.tmp.name) / "p1"
@@ -59,6 +60,37 @@ class NewJobServiceTests(unittest.TestCase):
             result = new_job_service.start(self.web, self.projects["p1"], {"action": "resume"})
         prepare.assert_called_once()
         self.assertEqual(result["state"], "running")
+
+    def test_restart_during_preparation_keeps_the_users_page_choice(self):
+        # The server restarted while preparation was still saving the page choice (no reviewed_decisions.json yet):
+        # the interrupted run's own page rows (the user's skips from Start) are used again, not the default pages.
+        root = Path(self.tmp.name) / "p1"
+        root.mkdir()
+        self.projects["p1"].update(review_dir=str(root), start_status="started")
+        rows = [{"page": 2, "detected_type": "floor_plan", "decision": "Confirm as floor plan", "scale_confirmed": False, "note": ""},
+                {"page": 3, "detected_type": "reflected_ceiling_plan", "decision": "Discard", "scale_confirmed": False, "note": ""}]
+        state = {"status": "interrupted", "error": "Preparing the pages stopped", "page_rows": rows}
+        sent = []
+        with patch.object(new_job_service.page_preparation_service, "status", side_effect=lambda *args: dict(state)), \
+                patch.object(new_job_service.page_preparation_service, "start",
+                             side_effect=lambda web, project, data: sent.append(data) or {}):
+            new_job_service.start(self.web, self.projects["p1"], {"action": "resume"})
+        self.assertEqual([data["pages"] for data in sent], [rows])
+
+    def test_restart_during_preparation_of_an_old_job_still_uses_the_default_pages(self):
+        # A job from before the check screen (no start_status) resumes with the default pages, as it always did.
+        root = Path(self.tmp.name) / "p1"
+        root.mkdir()
+        self.projects["p1"].update(review_dir=str(root))
+        self.projects["p1"].pop("start_status", None)
+        rows = [{"page": 2, "detected_type": "floor_plan", "decision": "Confirm as floor plan", "scale_confirmed": False, "note": ""}]
+        state = {"status": "interrupted", "error": "Preparing the pages stopped", "page_rows": rows}
+        sent = []
+        with patch.object(new_job_service.page_preparation_service, "status", side_effect=lambda *args: dict(state)), \
+                patch.object(new_job_service.page_preparation_service, "start",
+                             side_effect=lambda web, project, data: sent.append(data) or {}):
+            new_job_service.start(self.web, self.projects["p1"], {"action": "resume"})
+        self.assertEqual([data["pages"] for data in sent], [new_job_service.default_pages(self.web, self.projects["p1"])])
 
     def test_default_pages_follow_the_workspace_choice(self):
         pages = new_job_service.default_pages(self.web, self.projects["p1"])
@@ -120,6 +152,70 @@ class NewJobServiceTests(unittest.TestCase):
                           return_value={"status": "running", "step_label": "Preparing the drawings"}):
             result = new_job_service.status(self.web, {**self.projects["p1"], "analysed": True, "packet": "p"})
         self.assertEqual((result["state"], result["step_label"]), ("running", "Preparing the drawings"))
+
+    def _recording_web(self):
+        calls = []
+        original = self.web.analyse_project
+
+        def analyse(project, start_ai=True):
+            calls.append(start_ai)
+            return original(project)
+
+        self.web.analyse_project = analyse
+        return calls
+
+    def test_awaiting_job_reads_pdf_without_ai(self):
+        calls = self._recording_web()
+        self.projects["p1"]["start_status"] = "awaiting_start"
+        with patch.object(new_job_service.page_preparation_service, "start") as prepare:
+            result = new_job_service.run_job(self.web, "p1", lambda _step: None, {}, project=self.projects["p1"])
+        self.assertEqual(calls, [False])
+        prepare.assert_not_called()
+        self.assertEqual(result, {"awaiting_start": True})
+
+    def test_old_job_without_start_status_runs_as_before(self):
+        calls = self._recording_web()
+        with patch.object(new_job_service.page_preparation_service, "start", return_value={"job_id": "prep-1"}) as prepare:
+            result = new_job_service.run_job(self.web, "p1", lambda _step: None, {}, project=self.projects["p1"])
+        self.assertEqual(calls, [True])
+        self.assertEqual([row["page"] for row in prepare.call_args.args[2]["pages"]], [2, 3, 4])
+        self.assertEqual(result, {"preparation_job_id": "prep-1"})
+
+    def test_status_reports_awaiting_start_only_for_held_jobs(self):
+        with patch.object(new_job_service.page_preparation_service, "status", return_value={"status": "none"}):
+            old = new_job_service.status(self.web, self.projects["p1"])
+            held = new_job_service.status(self.web, {**self.projects["p1"], "start_status": "awaiting_start"})
+        self.assertIs(old["awaiting_start"], False)
+        self.assertIs(held["awaiting_start"], True)
+
+    def test_interrupted_local_read_restarts_local_read_only(self):
+        calls = self._recording_web()
+        project = {**self.projects["p1"], "start_status": "awaiting_start"}
+        self.projects["p1"] = project
+        folder = new_job_service._with_folder(self.web, project)
+        Path(folder["review_dir"]).mkdir(parents=True, exist_ok=True)
+        new_job_service._JOB.path(folder).write_text(json.dumps({"job_id": "old", "status": "running"}))
+        with patch.object(new_job_service.page_preparation_service, "start") as prepare, \
+             patch.object(new_job_service.page_preparation_service, "status", return_value={"status": "none"}):
+            self.assertEqual(new_job_service.status(self.web, project)["state"], "failed")
+            new_job_service.start(self.web, project, {"action": "retry"})
+            job = _wait_until_finished(self.web, project)
+        self.assertEqual(job["status"], "done")
+        self.assertEqual(calls, [False])
+        prepare.assert_not_called()
+
+    def test_upload_marks_new_job_awaiting_start(self):
+        from backend import web_app
+        saved = []
+        with tempfile.TemporaryDirectory() as uploads, \
+             patch.object(web_app, "read_pdf_upload", return_value=("plan.pdf", b"%PDF-1.4")), \
+             patch.object(web_app, "UPLOADS", Path(uploads)), \
+             patch.object(web_app, "pdf_page_count", return_value=3), \
+             patch.object(web_app, "update_project", side_effect=saved.append):
+            web_app.api_upload(SimpleNamespace())
+        self.assertEqual(saved[0]["start_status"], "awaiting_start")
+        self.assertTrue(web_app.awaiting_start(saved[0]))
+        self.assertFalse(web_app.awaiting_start({"id": "old"}))
 
 
 if __name__ == "__main__":

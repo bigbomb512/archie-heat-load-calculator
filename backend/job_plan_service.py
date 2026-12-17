@@ -190,7 +190,8 @@ def _get(web, project):
         from backend import job_progress
         status = {"id": project["id"], "name": name, "area_overrides": [], **job_progress.milestones(
             drawings_confirmed=False, checks={}, phase1_complete=False, result_exists=False, result_stale=False,
-            rooms=[], areas_still_being_found=False, open_needs=0)}
+            rooms=[], areas_still_being_found=False, open_needs=0),
+            **({"start_status": project["start_status"]} if "start_status" in project else {})}
         return {"project_id": project["id"], "status": status, "rooms": [], "joined_rooms": [], "outlines": [], "pages": [],
                 "rooms_without_outline": [], "area_basis_labels": {key: {"label": label, "line_style": style}
                                                                    for key, (label, style) in AREA_BASIS.items()},

@@ -441,6 +441,20 @@ class Handler(SimpleHTTPRequestHandler):
                 return self._send_security_error(error, 403)
             except Exception as error:
                 return self.send_json(product_error(error), 400)
+        if urlparse(self.path).path == "/api/job-check":
+            try:
+                return self.send_json(api_job_check(self))
+            except security.SecurityError as error:
+                return self._send_security_error(error, 403)
+            except Exception as error:
+                return self.send_json(product_error(error), 400)
+        if urlparse(self.path).path == "/api/page-thumbnail":
+            try:
+                return self.send_file(page_thumbnail(self), "image/png")
+            except security.SecurityError as error:
+                return self._send_security_error(error, 403)
+            except Exception:
+                return self.send_json({"error": "Page preview is unavailable.", "code": "page_thumbnail_unavailable"}, 404)
         if urlparse(self.path).path == "/api/job-plan":
             try:
                 with ai_preliminary_service.status_poll():
@@ -542,6 +556,13 @@ class Handler(SimpleHTTPRequestHandler):
         if urlparse(self.path).path == "/api/new-job":
             try:
                 return self.send_json(api_start_new_job(self))
+            except security.SecurityError as error:
+                return self._send_security_error(error, 403)
+            except Exception as error:
+                return self.send_json(product_error(error), 400)
+        if urlparse(self.path).path == "/api/job-start":
+            try:
+                return self.send_json(api_job_start(self))
             except security.SecurityError as error:
                 return self._send_security_error(error, 403)
             except Exception as error:
@@ -757,6 +778,18 @@ class Handler(SimpleHTTPRequestHandler):
         return None
 
 
+def awaiting_start(project):
+    """True only for a new upload held for the Start button; a project without the field is an older, started job."""
+    return project.get("start_status") == "awaiting_start"
+
+
+def require_started(project):
+    """Refuse paid AI work for a job still waiting on the check screen (400): only Start begins it. Older and started
+    jobs pass."""
+    if awaiting_start(project):
+        raise ValueError("Press Start on the check screen first.")
+
+
 def api_upload(request):
     filename, content = read_pdf_upload(request)
     if not filename:
@@ -777,6 +810,7 @@ def api_upload(request):
         "pages": pdf_page_count(pdf_path),
         "size_bytes": len(content),
         "analysed": False,
+        "start_status": "awaiting_start",
         "created_at": now,
         "updated_at": now,
     }
@@ -888,7 +922,7 @@ def _rebuild_evidence_chain(project):
             "component_interpretations": interpretations}
 
 
-def analyse_project(project, review_dir=None, *, app=None, persist_project=True):
+def analyse_project(project, review_dir=None, *, app=None, persist_project=True, start_ai: bool = True):
     pdf_path = Path(project["pdf"])
     review_dir = Path(review_dir) if review_dir is not None else WEB_REVIEW / project["id"]
     result = create_review_packet(pdf_path, review_dir, include_structure=True)
@@ -924,7 +958,8 @@ def analyse_project(project, review_dir=None, *, app=None, persist_project=True)
     # preliminary provider state when the project has explicitly opted in.
     app = app or sys.modules[__name__]
     checkpoint()
-    ai_preliminary_service.after_pdf_analysis(app, project)
+    # Positional, so the stand-ins tests put in its place keep working; False holds the provider until Start.
+    ai_preliminary_service.after_pdf_analysis(app, project, start_ai)
     if persist_project:
         app.update_project(project)
     # The skills review is the normal AI-assisted PDF review path. It is
@@ -932,9 +967,11 @@ def analyse_project(project, review_dir=None, *, app=None, persist_project=True)
     # the consent endpoint starts it when consent is granted later.
     from backend import skill_workflow_service
     checkpoint()
-    skill_workflow_service.start_after_analysis(app, project)
-    # Pass 1 of the PDF review: every page read by the AI (switched off per job or by ARCHIE_PAGE_READING=off).
-    page_inventory_service.start_after_analysis(app, project)
+    # start_ai=False is a new upload held until the user presses Start: the free local read is done, no AI starts.
+    if start_ai:
+        skill_workflow_service.start_after_analysis(app, project)
+        # Pass 1 of the PDF review: every page read by the AI (switched off per job or by ARCHIE_PAGE_READING=off).
+        page_inventory_service.start_after_analysis(app, project)
     return project
 
 
@@ -2600,6 +2637,8 @@ def api_save_skill_workflow(request):
     data = read_json_body(request)
     project = project_by_id(data.get("project_id") or data.get("id", ""))
     ensure_review_dir(project)
+    if str(data.get("action", "start")) in {"start", "retry", "resume", "restart"}:
+        require_started(project)
     return skill_workflow_service.post(sys.modules[__name__], project, data)
 
 
@@ -2619,6 +2658,7 @@ def api_start_calculation(request):
     project = project_by_id(data.get("project_id") or data.get("id", ""))
     ensure_review_dir(project)
     security.require_project_role(project, request._identity(), "editor")
+    require_started(project)
     if not project.get("reasoning_packet"):
         raise ValueError("Prepare the drawing pages before calculating.")
     return calculation_service.start(sys.modules[__name__], project, data)
@@ -2641,6 +2681,7 @@ def api_page_reading(request):
     if action == "set_enabled":
         return page_inventory_service.set_enabled(sys.modules[__name__], project, data)
     if action in {"start", "retry", "resume", "restart"}:
+        require_started(project)
         if action == "restart" and page_inventory_service._JOB.request_restart(project, data.get("expected_run_id")) is not None:
             return page_inventory_service.status(sys.modules[__name__], project)
         if action in {"resume", "restart"}:
@@ -2715,6 +2756,7 @@ def api_phase1_supervisor(request, save=False):
     action = data.get("action", "start")
     if action not in {"start", "retry", "resume", "restart"}:
         raise ValueError("Choose start, retry, resume or restart.")
+    require_started(project)
     return phase1_supervisor_service.start(sys.modules[__name__], project, action=action,
                                            expected_run_id=data.get("expected_run_id"))
 
@@ -2726,6 +2768,7 @@ def api_drawing_tasks(request):
     ensure_review_dir(project)
     security.require_project_role(project, request._identity(), "editor")
     if data.get("action", "start") in {"start", "retry", "resume", "restart"}:
+        require_started(project)
         if data.get("action") == "restart" and drawing_tasks_service._JOB.request_restart(project, data.get("expected_run_id")) is not None:
             return drawing_tasks_service.status(sys.modules[__name__], project)
         from backend.job_progress import stage_blocker, blocked_status
@@ -2752,6 +2795,7 @@ def api_page_extraction(request):
     if action == "review":
         return page_extraction_service.review(sys.modules[__name__], project, data)
     if action in {"start", "retry", "resume", "restart"}:
+        require_started(project)
         if action == "restart" and page_extraction_service._JOB.request_restart(project, data.get("expected_run_id")) is not None:
             return page_extraction_service.status(sys.modules[__name__], project)
         if action in {"resume", "restart"}:
@@ -2786,6 +2830,46 @@ def api_start_new_job(request):
     security.require_project_role(project, request._identity(), "editor")
     from backend import new_job_service
     return new_job_service.start(sys.modules[__name__], project, data)
+
+
+def api_job_check(request):
+    """The check screen between upload and reading: the PDF's pages, the default choice, and whether it can start."""
+    query = parse_qs(urlparse(request.path).query)
+    project = project_by_id(query.get("project_id", [""])[0])
+    role = security.require_project_role(project, request._identity(), "viewer")
+    from backend import job_start_service
+    result = job_start_service.check(sys.modules[__name__], project)
+    if security.ROLE_RANK.get(role, 0) < security.ROLE_RANK["editor"]:
+        # Page previews are editor-only (/api/page-thumbnail), so a viewer gets none rather than broken images.
+        result["pages"] = [{**row, "thumbnail": ""} for row in result["pages"]]
+    return {"project_id": project["id"], **result}
+
+
+def api_job_start(request):
+    """The Start button: read the chosen pages (and confirm a typed site address); starts the AI once."""
+    data = read_json_body(request)
+    project = project_by_id(data.get("project_id") or data.get("id", ""))
+    security.require_project_role(project, request._identity(), "editor")
+    from backend import job_start_service
+    return {"project_id": project["id"], **job_start_service.start(sys.modules[__name__], project, data)}
+
+
+def page_thumbnail(request):
+    """One page's preview image. The file is the one the job's packet.json names for that page, never a path from the
+    request; editor-only, like the other raw drawing files served by /api/artifact."""
+    query = parse_qs(urlparse(request.path).query)
+    project_id = query.get("project_id", [""])[0]
+    project = project_by_id(project_id)
+    # Access first, so someone without it gets the same answer whether or not the job folder exists.
+    security.require_project_role(project, request._identity(), "editor")
+    root = Path(project.get("review_dir", "")).resolve()
+    if project_id != Path(project_id).name or root != WEB_REVIEW.resolve() / project_id or not root.is_dir():
+        raise ValueError("Page preview is unavailable.")
+    from backend import job_start_service
+    path = job_start_service.thumbnail_path(project, int(query.get("page", [""])[0]))
+    if path is None:
+        raise ValueError("Page preview is unavailable.")
+    return path
 
 
 def api_job_plan(request):
@@ -2943,6 +3027,8 @@ def api_save_ai_preliminary_model(request):
     data = read_json_body(request)
     project = project_by_id(data.get("project_id") or data.get("id", ""))
     ensure_review_dir(project)
+    if data.get("action") == "run":
+        require_started(project)
     return ai_preliminary_service.post(sys.modules[__name__], project, data)
 
 
@@ -3944,6 +4030,9 @@ def project_list(identity=None):
                          "drawings_confirmed": False, "phase1_complete": False, "phase2_complete": False, "results_ready": False,
                          "address": "", "found_site": "", "result_stale": False,
                          "display_name": str(project["name"]).removesuffix(".pdf")})
+        # The check screen's hold: "awaiting_start" / "started"; left out for a job uploaded before it existed.
+        if "start_status" in project:
+            item["start_status"] = project["start_status"]
         item["cooling_load_kw"], item["cooling_load_kind"] = _saved_cooling_load(project)
         try:
             busy = calculation_service._JOB.status(project).get("status") in {"queued", "running", "stopping"}
@@ -4056,13 +4145,16 @@ def _projects_lock_path() -> Path:
     return Path(tempfile.gettempdir()) / f"archie-projects-{digest}.lock"
 
 
-def update_project(project, removed=()):
+def update_project(project, removed=(), *, undo_start=False):
     """Save a job's record by merging into the stored one: a field the caller's copy lacks is kept, not deleted.
 
     Background steps each hold their own copy of the record, taken when they started. Replacing the stored record
     with a copy let a step that started before a field was added wipe it on its next save (2026-10-23: Casa Nova lost
     its prepared drawing set, so Phase 1 never started). A field is removed only when the caller names it in
-    `removed`."""
+    `removed`.
+
+    start_status only goes forward: a copy taken before Start (room inference started during the local read) never
+    puts a started job back on hold. undo_start=True is the one way back, for a Start that failed part-way."""
     with _PROJECTS_LOCK:
         PROJECTS_FILE.parent.mkdir(parents=True, exist_ok=True)
         with _projects_lock_path().open("a+") as lock_file:
@@ -4071,6 +4163,9 @@ def update_project(project, removed=()):
                 projects = load_projects()
                 previous = projects.get(project["id"])
                 merged = {**(previous or {}), **project}
+                if (not undo_start and (previous or {}).get("start_status") == "started"
+                        and merged.get("start_status") == "awaiting_start"):
+                    merged["start_status"] = "started"
                 for key in removed:
                     merged.pop(key, None)
                 projects[project["id"]] = merged

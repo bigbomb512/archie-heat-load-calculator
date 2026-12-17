@@ -66,8 +66,11 @@ SKIPPED_PAGE_TYPES = {"render_or_photo"}
 
 def flagged_pages(project, kind):
     """Pages whose pass 1 reading lists this kind of information (renders and photos left out)."""
+    from backend import page_choice
     result = read_json(Path(project["review_dir"]) / pass1.RESULT_FILE)
-    return sorted(int(page) for page, row in (result.get("pages") or {}).items()
+    # Only pages the user chose on the check screen (all pages for a job from before it).
+    pages = page_choice.keep(result.get("pages") or {}, page_choice.chosen_pages(project))
+    return sorted(int(page) for page, row in pages.items()
                   if row.get("page_type") not in SKIPPED_PAGE_TYPES
                   and any(item.get("kind") == kind for item in row.get("information", [])))
 

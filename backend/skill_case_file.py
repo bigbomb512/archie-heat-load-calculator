@@ -59,6 +59,13 @@ TYPE_RANK = {"schedule": 0, "floor_plan": 1, "reflected_ceiling_plan": 1, "eleva
              "detail": 3, "notes_or_specification": 3, "site_or_location_plan": 3}
 
 
+def _readings(project):
+    """Pass 1's page readings, only for the pages the user chose on the check screen (every page for an older job)."""
+    from backend import page_choice
+    pages = read_json(Path(project["review_dir"]) / pass1.RESULT_FILE).get("pages") or {}
+    return page_choice.keep(pages, page_choice.chosen_pages(project))
+
+
 def available(project):
     """The case-file route can run: page reading is on for the job and pass 1 has read the pages."""
     root = Path(project["review_dir"])
@@ -72,7 +79,7 @@ def worth_a_call(subskill_id, project):
     if not kinds:
         return True
     root = Path(project["review_dir"])
-    pages = read_json(root / pass1.RESULT_FILE).get("pages") or {}
+    pages = _readings(project)
     if any(item.get("kind") in kinds for row in pages.values() for item in row.get("information", [])):
         return True
     return any(read_json(root / pass2.RESULT_FILE).get(kind, {}).get("findings") for kind in kinds)
@@ -87,7 +94,7 @@ def build_for(subskill_ids, project):
     """(case file dict, [page image paths]) for sub-skills answered together: the kinds of information any of them
     works on, and as many key pages as the one that needs most."""
     root = Path(project["review_dir"])
-    pages = {int(page): row for page, row in (read_json(root / pass1.RESULT_FILE).get("pages") or {}).items()}
+    pages = {int(page): row for page, row in _readings(project).items()}
     kinds = {kind for subskill_id in subskill_ids for kind in SUBSKILL_KINDS.get(subskill_id, ())}
     # One line per page ("19 | floor_plan | PROPOSED FLOOR LAYOUT | level | kinds"): the same facts at half the size.
     index = [" | ".join(str(part) for part in (page, row.get("page_type", ""), row.get("title", ""), row.get("level", ""),

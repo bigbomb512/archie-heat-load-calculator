@@ -100,8 +100,15 @@ def _recover_interrupted(paths):
     return job
 
 
-def _available(ai_input, coverage, page_inventory=None):
-    return select_page_groups(ai_input, coverage, page_inventory)
+def _available(ai_input, coverage, page_inventory=None, project=None):
+    """The page groups the provider may read: only pages the user chose on the check screen (all for an older job)."""
+    from backend import page_choice
+    groups = select_page_groups(ai_input, coverage, page_inventory)
+    chosen = page_choice.chosen_pages(project)
+    if chosen is None:
+        return groups
+    kept = [{**group, "pages": page_choice.keep(group.get("pages") or [], chosen)} for group in groups]
+    return [group for group in kept if group["pages"]]
 
 
 def _context_selection(ai_input, coverage):
@@ -115,7 +122,7 @@ def _response(web, project):
     ai_input = _read(paths["ai_input"], {})
     coverage = _read(paths["coverage"], {})
     page_inventory = _read(paths["root"] / "page_inventory.json", {})
-    groups = _available(ai_input, coverage, page_inventory) if ai_input else []
+    groups = _available(ai_input, coverage, page_inventory, project) if ai_input else []
     context_selection = _context_selection(ai_input, coverage) if ai_input else {}
     settings = _settings(paths)
     return {
@@ -364,7 +371,7 @@ def _start(web, project, data, retry=False):
         raise ValueError("Analyse and confirm the architect packet before starting AI extraction.")
     settings = _save_settings(paths, data.get("settings", {}))
     page_inventory = _read(paths["root"] / "page_inventory.json", {})
-    groups = _available(ai_input, coverage, page_inventory)
+    groups = _available(ai_input, coverage, page_inventory, project)
     summary = selection_summary(settings, groups)
     _assert_startable(settings, groups, summary)
     previous = _recover_interrupted(paths)
