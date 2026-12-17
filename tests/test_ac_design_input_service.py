@@ -64,6 +64,18 @@ class ACDesignInputTests(unittest.TestCase):
         self.assertNotIn("m", [row["id"] for row in result["not_cooled"]])
         self.assertNotIn("m", [row["id"] for row in result["rooms"]])
 
+    def test_the_not_cooled_reason_follows_the_rooms_state_not_its_kind(self):
+        """Fix wave C minor: the reason reads the room's state (job_plan_service._room_state), not the drawings' kind. A
+        room of the not-cooled kind whose state is something else is not "Marked not cooled."; a garage whose state is
+        not_cooled is."""
+        self.rooms.append({"room_id": "g", "name": "Garage", "level": "Lower", "area_m2": 30,
+                           "included": False, "kind": "not_cooled", "state": "not_cooled"})
+        self.rooms.append({"room_id": "l", "name": "Laundry", "level": "Lower", "area_m2": 6,
+                           "included": False, "kind": "not_cooled", "state": "needs_area"})
+        reasons = {row["id"]: row["reason"] for row in self.call()["not_cooled"]}
+        self.assertEqual(reasons["g"], "Marked not cooled.")
+        self.assertNotEqual(reasons["l"], "Marked not cooled.")
+
     def test_indoor_conditions_come_from_the_saved_comparison_baseline(self):
         comparison = {"status": "calculated", "relative_humidity": 0.56,
                       "variants": [{"setpoint_c": 24.0, "baseline": True, "wet_bulb_c": 18.0, "relative_humidity": 0.56},

@@ -173,7 +173,7 @@ def get(web, project):
                                | {"reason": NOT_COUNTED.get(str(row.get("state") or ""), "It isn't in the saved load yet.")})
         else:
             not_cooled.append({key: data[key] for key in ("id", "name", "level", "area_m2")}
-                              | {"reason": "Marked not cooled." if row.get("kind") == "not_cooled" or row.get("cooled") is False else "Outside the comfort cooling scope."})
+                              | {"reason": "Marked not cooled." if row.get("state") == "not_cooled" or row.get("cooled") is False else "Outside the comfort cooling scope."})
     rooms.sort(key=lambda row: (str(row["level"]).casefold(), row["name"].casefold()))
     not_cooled.sort(key=lambda row: (str(row["level"]).casefold(), row["name"].casefold()))
     not_counted.sort(key=lambda row: (str(row["level"]).casefold(), row["name"].casefold()))
