@@ -84,10 +84,11 @@ test("a confirm answered with a run already going updates the load once more", a
   // so the confirm runs the update again once that run is done, whatever the load's state (full or building only).
   const { calculations } = await mockSetup(page, weatherOnly);
   const replies = [];
-  await page.route("**/api/job-calculation", route => {
+  await page.route("**/api/job-calculation**", route => {
     if (route.request().method() !== "POST") return route.fulfill({ json: { status: "done" } });
+    if (route.request().method() !== "POST") return route.fulfill({ json: { status: "done", phase: "full" } });
     calculations.push(route.request().postDataJSON());
-    const reply = calculations.length === 1 ? { status: "done", deduplicated: true } : { status: "done" };
+    const reply = calculations.length === 1 ? { status: "running", deduplicated: true } : { status: "done" };
     replies.push(reply);
     return route.fulfill({ json: reply });
   });
@@ -103,10 +104,10 @@ test("the update after a reused full run is a full update, even from a building-
   // A job with only a building load asks for phase1_base_room; the server hands back a full run already going (it
   // doesn't compare phases), so the update after it must be full too (Codex, PR D).
   const { calculations } = await mockSetup(page, siteTodo({ ...weatherOnly.actions[0], phase: "phase1_base_room" }));
-  await page.route("**/api/job-calculation", route => {
+  await page.route("**/api/job-calculation**", route => {
     if (route.request().method() !== "POST") return route.fulfill({ json: { status: "done", phase: "full" } });
     calculations.push(route.request().postDataJSON());
-    return route.fulfill({ json: calculations.length === 1 ? { status: "done", phase: "full", deduplicated: true } : { status: "done", phase: "full" } });
+    return route.fulfill({ json: calculations.length === 1 ? { status: "running", phase: "full", deduplicated: true } : { status: "done", phase: "full" } });
   });
   await openDesk(page);
   await page.locator('[data-input="weather"]').selectOption("Melbourne");
@@ -129,4 +130,43 @@ test("the reused run's full phase is kept even when polling then sees a building
   await page.getByRole("button", { name: "Confirm the weather", exact: true }).click();
   await expect.poll(() => calculations.length, { timeout: 15000 }).toBe(2);
   expect(calculations.map(row => row.phase)).toEqual(["phase1_base_room", "full"]);
+});
+
+async function confirmWithReplies(page, phase, replies) {
+  const { calculations } = await mockSetup(page, siteTodo({ ...weatherOnly.actions[0], phase }));
+  await page.route("**/api/job-calculation**", route => {
+    if (route.request().method() !== "POST") return route.fulfill({ json: { status: "done", phase: "full" } });
+    calculations.push(route.request().postDataJSON());
+    return route.fulfill({ json: replies[Math.min(calculations.length, replies.length) - 1] });
+  });
+  await openDesk(page);
+  await page.locator('[data-input="weather"]').selectOption("Melbourne");
+  await page.getByRole("button", { name: "Confirm the weather", exact: true }).click();
+  return calculations;
+}
+
+test("the confirm keeps asking until the server starts a run of its own", async ({ page }) => {
+  // The follow-up can itself be handed a run already going (here the automatic building-load refresh): only a run the
+  // server started for this request has read the saved site (Codex, PR D).
+  const calculations = await confirmWithReplies(page, "full", [
+    { status: "running", phase: "full", deduplicated: true },
+    { status: "running", phase: "phase1_base_room", deduplicated: true },
+    { status: "done", phase: "full" }]);
+  await expect.poll(() => calculations.length).toBe(3);
+  expect(calculations.map(row => row.phase)).toEqual(["full", "full", "full"]);
+  await expect(page.getByText("Saved, and the load is up to date.")).toBeVisible();
+});
+
+test("when every request is handed another run the confirm says to update the load", async ({ page }) => {
+  const calculations = await confirmWithReplies(page, "full", [{ status: "running", phase: "full", deduplicated: true }]);
+  await expect(page.getByText("Saved. Another update was running, so press Update the load once it has finished.")).toBeVisible({ timeout: 15000 });
+  expect(calculations).toHaveLength(3);
+  await expect(page.getByText("Saved, and the load is up to date.")).toHaveCount(0);
+});
+
+test("a building load the server says is already current needs no second request", async ({ page }) => {
+  // calculation_service.start answers a current building load with deduplicated and status done: nothing is running.
+  const calculations = await confirmWithReplies(page, "phase1_base_room", [{ status: "done", phase: "phase1_base_room", deduplicated: true }]);
+  await expect(page.getByText("Saved, and the load is up to date.")).toBeVisible();
+  expect(calculations).toHaveLength(1);
 });

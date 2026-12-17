@@ -8,7 +8,9 @@ const MAX_FAILED_CHECKS = 3;
 export async function runCalculation(projectId, phase, reviewer, onWait = () => {}) {
   let job = await sendJson("/api/job-calculation", { project_id: projectId, phase, reviewer });
   // The server hands back a run already going instead of starting one (job_runner): it read the inputs as they were.
-  const deduplicated = Boolean(job.deduplicated);
+  // A building load that is already current is also answered "deduplicated", with status done (calculation_service.
+  // start): nothing is running then, so only a reused run still queued or running counts.
+  const deduplicated = Boolean(job.deduplicated) && ["queued", "running"].includes(job.status);
   // That run's own phase: polling can later see another run (a finished full run hands off to an automatic building
   // load refresh, job_runner maybe_start_phase1), so keep the one the server first answered with.
   const reusedPhase = deduplicated ? job.phase : undefined;
