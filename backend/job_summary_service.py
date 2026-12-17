@@ -598,6 +598,9 @@ def get(web, project):
     """Gather each source independently; one failed source does not hide the rest."""
     failed = []
     stamps = folder_stamp(project) if project.get("review_dir") else None
+    # Asked before the figures are read: a view saved while this request runs leaves them the old ones (fix wave C,
+    # Turramurra copy: the old 14.48 kW came back with view_updating false).
+    updating = bool(project.get("review_dir")) and calculation_service.view_updating(project)
 
     def gather(name, call):
         try:
@@ -685,4 +688,4 @@ def get(web, project):
             "uses": plan.get("room_use_options") or {}, "sources_failed": failed,
             "reading": reading, "read_failed": read_failed,
             # The calculation's own view is still being written: the numbers above may be the old ones.
-            "view_updating": bool(project.get("review_dir")) and calculation_service.view_updating(project)}
+            "view_updating": updating}

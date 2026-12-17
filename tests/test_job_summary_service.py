@@ -76,6 +76,29 @@ class SummaryTests(unittest.TestCase):
         with patch.object(service.calculation_service, "view_updating", return_value=False):
             self.assertIs(self.summary([room("bed", "Bedroom 1")])["view_updating"], False)
 
+    def test_a_view_saved_while_the_summary_is_read_still_counts_as_updating(self):
+        """Fix wave C (scratch clone, Turramurra): the summary read the old saved view, the worker saved the new one
+        before the summary asked view_updating, and the page got the old 14.48 kW with view_updating false. Whether the
+        figures may be old is asked before they are read."""
+        saved = {"now": False}
+        with patch.object(service.calculation_service, "view_updating", side_effect=lambda _project: not saved["now"]):
+            # The worker saves the new view while this request reads the plan.
+            summary = self.summary_with_plan_hook([room("bed", "Bedroom 1")], lambda: saved.update(now=True))
+        self.assertIs(summary["view_updating"], True)
+
+    def summary_with_plan_hook(self, rooms, hook):
+        sources = ((service.result_status_service, "gather", {}), (service.drawing_tasks_service, "status", {}),
+                   (service.phase1_supervisor_service, "status", {}), (service.calculation_service._JOB, "status", {}))
+        plan = {"status": {"phase2_complete": True}, "rooms": list(rooms), "room_use_options": {},
+                "final_report": {"included_scope_peak": {"final_design_total_kw": 2.4}}, "phase1_report": {}}
+        patches = [patch.object(obj, method, return_value=value) for obj, method, value in sources]
+        patches.append(patch.object(service.job_plan_service, "get", side_effect=lambda *_: (hook(), plan)[1]))
+        patches.append(patch.object(service.contractor_report, "ducted", return_value={"suggested": "1 × 10 kW"}))
+        for item in patches:
+            item.start()
+            self.addCleanup(item.stop)
+        return service.get(None, {"id": "job", "review_dir": "/tmp/review"})
+
     def test_normal_rooms_have_no_room_todos(self):
         rooms = [room("bed", "Bedroom 1"), room("wir", "WIR", 2.9, "not_cooled", "not_cooled", None, use_id="robe"),
                  room("ens", "Ensuite", 5, "not_cooled", "not_cooled", None, use_id="bathroom"),
