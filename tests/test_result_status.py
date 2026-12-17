@@ -173,8 +173,10 @@ class TypedSiteAddressTests(unittest.TestCase):
     """An address typed on the check screen is the user's own confirmation: no "isn't confirmed" line for it. The
     calculation's own site basis (design_conditions_basis) is left as it is."""
 
-    def site_lines(self, project, confirmed_address):
+    def site_lines(self, project, confirmed_address, setup=None):
         with tempfile.TemporaryDirectory() as folder:
+            if setup is not None:
+                write(folder, "job_setup.json", setup)
             write(folder, "hourly_ai_preliminary_load_report.json", {"design_conditions_basis": {
                 "site": {"confirmed": False, "address": confirmed_address, "basis": "", "label": "Site location not confirmed"}}})
             if confirmed_address:
@@ -188,6 +190,15 @@ class TypedSiteAddressTests(unittest.TestCase):
 
     def test_address_left_to_archie_still_needs_confirming(self):
         self.assertEqual(self.site_lines({"start_status": "started"}, ""), ["The site address isn't confirmed."])
+
+    def test_address_confirmed_on_review_needs_no_confirming(self):
+        # Review's "Confirm site" (PR D): an older job too. The mark is in job_setup.json, which no load reads.
+        self.assertEqual(self.site_lines({}, "", setup={"address": "27 Kurrajong Close, Pennant Hills NSW 2120",
+                                                         "address_confirmed": True}), [])
+
+    def test_a_blank_address_is_never_confirmed(self):
+        self.assertEqual(self.site_lines({}, "", setup={"address": "", "address_confirmed": True}),
+                         ["The site address isn't confirmed."])
 
     def test_older_job_is_unchanged(self):
         # A job from before the check screen keeps the line until its site is located, as it always did.

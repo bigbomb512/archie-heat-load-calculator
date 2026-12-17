@@ -109,6 +109,19 @@ function actionButton(action, todo, style = "secondary") {
   return `<button type="button" class="job-button ${style === "primary" ? "" : "secondary"} job-todo-act" data-action="${escapeHtml(action.type)}" data-todo-id="${escapeHtml(todo.id)}"${action.value !== undefined ? ` data-value="${escapeHtml(String(action.value))}"` : ""}>${escapeHtml(action.label || "Fix")}</button>`;
 }
 
+// The site address and weather location, answered on the spot (Review, PR D): the fields the item asks about only.
+function siteControls(action, todo) {
+  const address = action.address !== undefined
+    ? `<label class="job-todo-site-field"><span>Address</span><input type="text" maxlength="300" autocomplete="street-address" data-input="address" value="${escapeHtml(action.address || "")}"></label>`
+    : "";
+  const weather = action.weather !== undefined
+    ? `<label class="job-todo-site-field"><span>Weather</span><select data-input="weather">${(action.weather_locations || [])
+        .map((name) => `<option value="${escapeHtml(name)}"${name === action.weather ? " selected" : ""}>${escapeHtml(name)}${name === action.weather ? " · picked by Archie" : ""}</option>`)
+        .join("")}</select></label>`
+    : "";
+  return `<div class="job-todo-site">${address}${weather}<div class="job-todo-site-confirm">${actionButton(action, todo, "primary")}</div></div>`;
+}
+
 export function actionControls(todo, projectId, uses) {
   const room = todo.room || {};
   return (todo.actions || [])
@@ -126,6 +139,7 @@ export function actionControls(todo, projectId, uses) {
         const roomPath = step === "rooms" && room.room_id ? `/${encodeURIComponent(room.room_id)}` : "";
         return `<a class="job-todo-link" href="#/job/${encodeURIComponent(projectId)}/${encodeURIComponent(step)}${roomPath}">${escapeHtml(action.label || "Open")}</a>`;
       }
+      if (action.type === "site") return siteControls(action, todo);
       if (action.type === "recalculate") return "";
       return actionButton(action, todo);
     })
@@ -205,6 +219,22 @@ export async function act(button, summary, projectId, host) {
     }
     change = { room_id: roomId, name };
   }
+  let setup = null;
+  if (type === "site") {
+    setup = { project_id: projectId };
+    const address = item.querySelector('[data-input="address"]');
+    if (address) {
+      const typed = address.value.trim();
+      if (!typed) {
+        message.textContent = "Type the site address first.";
+        return;
+      }
+      Object.assign(setup, { address: typed, address_confirmed: true });
+    }
+    const weather = item.querySelector('[data-input="weather"]');
+    if (weather) setup.weather_location = weather.value;
+    setup.edited_by = "To-do list";
+  }
   const join = type === "join" ? { action: "join", room_ids: action.room_ids || [], name: action.name } : null;
   pendingActions.add(projectId);
   host.querySelectorAll(".job-todo-act").forEach((control) => (control.disabled = true));
@@ -212,6 +242,13 @@ export async function act(button, summary, projectId, host) {
     if (change) {
       const saved = await sendJson("/api/quick-fix", { project_id: projectId, rooms: [change], reviewer: "To-do list" });
       message.textContent = `Saved. ${(saved.applied || []).join(" ")} Update the load to see the new total.`;
+      flash = { projectId, text: message.textContent };
+    } else if (setup) {
+      await sendJson("/api/job-setup", setup);
+      // Saving the site changes the weather input, so the load is out of date: update it now (job_summary_service).
+      message.textContent = "Saved. Updating the load…";
+      const fresh = await runCalculationWithNote(projectId, action.phase || "full", message);
+      message.textContent = fresh ? "Saved, and the load is up to date." : STILL_SAVING;
       flash = { projectId, text: message.textContent };
     } else if (join) {
       const saved = await sendJson("/api/room-join", { project_id: projectId, ...join, reviewer: "To-do list" });

@@ -139,6 +139,15 @@ class JobServiceTests(unittest.TestCase):
         kept = job_service.save_job_setup(self.project, {})
         self.assertEqual(kept["building_type"], "food_tenancy")
 
+    def test_an_address_confirmed_on_review_stays_confirmed_until_it_changes(self):
+        saved = job_service.save_job_setup(self.project, {"address": "27 Kurrajong Close, Pennant Hills NSW 2120",
+                                                          "address_confirmed": True})
+        self.assertIs(saved["address_confirmed"], True)
+        # Saving Job details with the same address keeps the mark; a different address needs confirming again.
+        self.assertIs(job_service.save_job_setup(self.project, {"address": "27  Kurrajong Close, Pennant Hills NSW 2120"})["address_confirmed"], True)
+        self.assertIs(job_service.save_job_setup(self.project, {"address": "29 Kurrajong Close, Pennant Hills NSW 2120"})["address_confirmed"], False)
+        self.assertIs(job_service.save_job_setup(self.project, {"address": "", "address_confirmed": True})["address_confirmed"], False)
+
     def test_the_answer_for_whats_above_is_applied_to_every_open_roof_question(self):
         job_service.save_job_setup(self.project, {"above": "roof"})
         records = [{"task": "P5_roof", "target": "shop", "status": "needs_contractor_answer"},

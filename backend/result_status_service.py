@@ -41,8 +41,12 @@ def _item(kind, topic, text, tab, detail=""):
 
 
 def _typed_at_start(project, root):
-    """The user typed the site address on the check screen (a job that went through Start, with a confirmed address):
-    they confirmed it themselves. Only this line reads it; the calculation's site basis is unchanged."""
+    """The user confirmed the site address themselves: typed on the check screen (a job that went through Start, with a
+    confirmed address), or confirmed on Review ("Confirm site", job_setup.json). Only this line reads it; the
+    calculation's site basis is unchanged."""
+    setup = _read(root / "job_setup.json", {})
+    if isinstance(setup, dict) and setup.get("address_confirmed") is True and str(setup.get("address") or "").strip():
+        return True
     if "start_status" not in project:
         return False
     return bool(str(_read(root / "site_location_resolution.json", {}).get("confirmed_address") or "").strip())
@@ -59,15 +63,15 @@ def gather(web, project):
         items.append(_item("placeholder", "Weather", "Generic Australian design day, not specific to this site (AIRAH DA09 pending).", "project"))
     elif (basis.get("design_day") or {}).get("origin") == "design_temperature_table_ai_picked_location":
         day = basis["design_day"]
-        items.append(_item("assumed", "Weather", f"Design days for {day.get('location', '')}, picked by the AI from the "
-                                                 "site details; choose the location on the Project tab to confirm it.",
-                           "project", day.get("label", "")))
+        items.append({**_item("assumed", "Weather", f"Design days for {day.get('location', '')}, picked by the AI from the "
+                                                    "site details; choose the location on the Project tab to confirm it.",
+                              "project", day.get("label", "")), "location": day.get("location", "")})
     elif (basis.get("design_day") or {}).get("origin") == "design_temperature_table_nearest_location":
         day = basis["design_day"]
-        items.append(_item("assumed", "Weather", f"Design days for {day.get('location', '')}, the nearest listed location "
+        items.append({**_item("assumed", "Weather", f"Design days for {day.get('location', '')}, the nearest listed location "
                                                  f"({day.get('distance_km', 0):g} km), from the AIRAH Technical Handbook (2007)"
                                                  + ("; it is far from the site, so check it suits." if day.get("far_from_site") else "."),
-                           "project", day.get("label", "")))
+                           "project", day.get("label", "")), "location": day.get("location", "")})
     months = (basis.get("design_day") or {}).get("months") or {}
     if months and not months.get("calculated"):
         items.append(_item("assumed", "Seasons", "Only the summer design day is calculated: no monthly temperatures are "
