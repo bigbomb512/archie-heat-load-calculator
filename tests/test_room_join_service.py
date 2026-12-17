@@ -120,24 +120,81 @@ class JoinTests(unittest.TestCase):
 
     def test_failed_join_keeps_a_concurrent_edit(self):
         """Another request (the room-use page, an answer) writes the use or people file while the join runs, without the
-        job lock the join holds; the join's rollback must not undo that edit along with its own."""
+        job lock the join holds; the join's rollback must not undo that edit along with its own.
+        Fix wave C ruling (finding E): the rollback puts back the join's own rooms (a, b) to what they were before the
+        join and leaves every other room as it is now. Before, the whole file was kept as the other request left it,
+        including room a's use; now a and b are the join's to undo, and the other request's edit is on room c."""
         uses = self.root / "room_use_resolution.json"
-        concurrent = json.dumps({"records": [{"room_id": "a", "override": {"taxonomy_id": "study", "reviewer": "Someone else"}},
-                                             {"room_id": "b"}]})
+        uses.write_text(json.dumps({"records": [{"room_id": "a"}, {"room_id": "b"}, {"room_id": "c"}]}))
+        concurrent = {"room_id": "c", "override": {"taxonomy_id": "study", "reviewer": "Someone else"}}
 
         def answer(_web, _project, data):
             if data["room"] == "Ensuite (2)":
-                uses.write_text(concurrent)     # lands between the join's save and its failure
+                current = json.loads(uses.read_text())   # lands between the join's save and its failure
+                current["records"] = [concurrent if row["room_id"] == "c" else row for row in current["records"]]
+                uses.write_text(json.dumps(current))
                 raise ValueError("Choose the room this answer is for.")
         run = self._failing_join(answer=answer)
         with self.assertRaisesRegex(ValueError, "Choose the room this answer is for."):
             run()
-        self.assertEqual(uses.read_text(), concurrent)
+        self.assertEqual(json.loads(uses.read_text())["records"], [{"room_id": "a"}, {"room_id": "b"}, concurrent])
         self.assertFalse((self.root / "quick_fixes.json").exists())
         self.assertFalse((self.root / "room_joins.json").exists())
         events = [json.loads(line) for line in (self.root / "audit_log.jsonl").read_text().splitlines()]
         self.assertEqual(events[-1]["action"], "room_join_rolled_back")
         self.assertIn("room_use_resolution.json", events[-1]["remediation"])
+
+    def test_an_unrelated_edit_made_during_a_join_step_survives_the_rollback(self):
+        """Codex P1 (fix wave C): another user's save to an unrelated room lands while one of the join's own steps runs;
+        the next step fails. The rollback undoes the join's rooms only, so the other user's save stays."""
+        uses = self.root / "room_use_resolution.json"
+        gains = self.root / "internal_gains_resolution.json"
+        uses.write_text(json.dumps({"records": [{"room_id": "a"}, {"room_id": "b"}, {"room_id": "c"}]}))
+        data = json.loads(gains.read_text())
+        data["records"].append({"room_id": "c"})
+        gains.write_text(json.dumps(data))
+        other_use = {"room_id": "c", "override": {"taxonomy_id": "study", "reviewer": "Someone else"}}
+        other_gains = {"room_id": "c", "override": {"occupancy_count": {"value": 2, "reviewer": "Someone else"}}}
+
+        def answer(_web, _project, data):
+            if data["room"] == "Ensuite (1)":
+                # The join's people answer for a, and meanwhile another user's saves to room c in both files.
+                current = json.loads(gains.read_text())
+                current["records"] = [other_gains if row["room_id"] == "c" else
+                                      {**row, "override": {"occupancy_count": {"value": data["value"], "reviewer": "Tester"}}}
+                                      if row["room_id"] == "a" else row for row in current["records"]]
+                gains.write_text(json.dumps(current))
+                current = json.loads(uses.read_text())
+                current["records"] = [other_use if row["room_id"] == "c" else row for row in current["records"]]
+                uses.write_text(json.dumps(current))
+                return
+            raise ValueError("Choose the room this answer is for.")
+        run = self._failing_join(answer=answer)
+        with self.assertRaisesRegex(ValueError, "Choose the room this answer is for."):
+            run()
+        self.assertEqual(json.loads(uses.read_text())["records"], [{"room_id": "a"}, {"room_id": "b"}, other_use])
+        records = {row["room_id"]: row for row in json.loads(gains.read_text())["records"]}
+        self.assertEqual(records["c"], other_gains)
+        self.assertEqual(records["a"]["override"], {"occupancy_count": {"value": 3, "reviewer": "old"}})
+
+    def test_a_failing_steps_own_partial_write_is_undone(self):
+        """Codex P2 (fix wave C): the use step saves a's use, then fails on b before the step ends. Nobody else wrote;
+        a's change is the join's own and is undone."""
+        uses = self.root / "room_use_resolution.json"
+        before = json.loads(uses.read_text())
+
+        def use(_web, _project, room_id, use, _reviewer):
+            if room_id == "b":
+                raise ValueError("Room-use action references an unknown room.")
+            data = json.loads(uses.read_text())
+            data["records"] = [{**row, "override": {"taxonomy_id": use}} if row["room_id"] == room_id else row for row in data["records"]]
+            uses.write_text(json.dumps(data))
+        with patch.object(quick_fix_service, "get", return_value={"rooms": self.rooms, "uses": {"bathroom": "Bathroom"}}), \
+             patch.object(quick_fix_service, "_apply_use", side_effect=use), \
+             patch.object(need_answers_service, "apply"):
+            with self.assertRaisesRegex(ValueError, "unknown room"):
+                joins.join(None, self.project, {"room_ids": ["a", "b"], "people": 4}, "Tester")
+        self.assertEqual(json.loads(uses.read_text()), before)
 
     def test_failure_after_the_join_is_written_removes_it(self):
         def audit(_root, **event):

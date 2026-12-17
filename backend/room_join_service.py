@@ -13,8 +13,9 @@ from backend import productization, quick_fix_service
 FILE = "room_joins.json"
 # The files a join writes, put back if it fails part-way. Every writer of the first two holds the job lock the join holds
 # (calculation_service.save_when_idle: quick-fix saves, joins, splits), so they are put back whole. The use and people
-# files are also written without that lock (the room-use page, answers, background resolves), so each is put back only
-# while it still holds what the join itself left there; an edit made by someone else meanwhile is kept.
+# files are also written without that lock (the room-use page, answers, background resolves), so only the join's own
+# rooms in them are put back, each to its record from before the join, onto the file as it is now; every other room
+# keeps what was saved meanwhile (fix wave C, Codex review).
 LOCKED_FILES = ("quick_fixes.json", FILE)
 SHARED_FILES = ("room_use_resolution.json", "internal_gains_resolution.json")
 JOIN_FILES = LOCKED_FILES + SHARED_FILES
@@ -143,9 +144,9 @@ def join(web, project, data, reviewer):
               "primary_id": primary_id, "created_by": reviewer, "created_at": time.time(), "previous": previous}
     changes = [{"room_id": room_id, "cooled": cooled,
                 **({"use": use} if use and previous[room_id]["has_use_record"] else {})} for room_id in ids]
-    rollback = _Rollback(root)
+    rollback = _Rollback(root, web, project)
     try:
-        applied = _save_join(web, project, root, ids, rooms, previous, primary_id, primary, people, changes, existing, record, join_id, reviewer, rollback.mark)
+        applied = _save_join(web, project, root, ids, rooms, previous, primary_id, primary, people, changes, existing, record, join_id, reviewer)
     except BaseException:
         # All or nothing: a join that failed part-way (pilot, 16 Dec 2026) left the quick fixes and uses it had saved.
         rollback.undo(ids, reviewer)
@@ -166,16 +167,83 @@ def _put_back(path, content):
     os.replace(temporary, path)
 
 
+def _records(content):
+    try:
+        data = json.loads(content) if content is not None else None
+    except ValueError:
+        return None
+    return data if isinstance(data, dict) and isinstance(data.get("records"), list) else None
+
+
+def _same_content(one, other):
+    """Equal but for when they were saved and the fingerprint worked out from the rest."""
+    def content(data):
+        return {key: value for key, value in data.items() if key not in {"updated_at", "fingerprint"}}
+    return content(one) == content(other)
+
+
+def _write_shared(path, data):
+    """The way each service writes its own file: the use file through vision_extraction_service._atomic_json
+    (room_use_resolution_service._save), the people file through internal_gains_resolution_service._write."""
+    if path.name == "room_use_resolution.json":
+        from ai import room_use_resolution as module
+        from backend.vision_extraction_service import _atomic_json as write
+    else:
+        from ai import internal_gains_resolution as module
+        from backend.internal_gains_resolution_service import _write as write
+    if "fingerprint" in data:
+        data["fingerprint"] = module.fingerprint({key: value for key, value in data.items() if key != "fingerprint"})
+    write(path, data)
+
+
 class _Rollback:
-    """The join's files as they were before it, and the shared files as the join last left them (mark() after each step)."""
+    """The join's files as they were before it. The locked files are put back whole; in the shared files only the join's
+    own rooms are put back."""
 
-    def __init__(self, root):
+    def __init__(self, root, web=None, project=None):
         self.root = Path(root)
+        self.web, self.project = web, project
         self.before = {name: _bytes(self.root / name) for name in JOIN_FILES}
-        self.seen = {name: self.before[name] for name in SHARED_FILES}
 
-    def mark(self):
-        self.seen = {name: _bytes(self.root / name) for name in SHARED_FILES}
+    def _undo_shared(self, name, ids):
+        """Put the join's rooms back to their records from before it, on the file as it is now. True when written."""
+        path = self.root / name
+        current = _bytes(path)
+        if current == self.before[name]:
+            return False
+        now, then = _records(current), _records(self.before[name])
+        if now is None or (then is None and self.before[name] is not None):
+            # Not a file of records any more: nothing to merge into, so the whole file goes back.
+            _put_back(path, self.before[name])
+            return True
+        earlier = {row.get("room_id"): row for row in (then or {}).get("records", []) if isinstance(row, dict)}
+        merged, placed = [], set()
+        for row in now["records"]:
+            room_id = row.get("room_id") if isinstance(row, dict) else None
+            if room_id in ids:
+                placed.add(room_id)
+                if room_id in earlier:
+                    merged.append(earlier[room_id])
+            else:
+                merged.append(row)
+        merged += [earlier[room_id] for room_id in ids if room_id in earlier and room_id not in placed]
+        if then is not None and _same_content({**now, "records": merged}, then):
+            _put_back(path, self.before[name])       # nothing else changed: the very bytes from before the join
+            return True
+        if then is None and not merged:
+            _put_back(path, None)
+            return True
+        if merged == now["records"]:
+            return False
+        _write_shared(path, {**now, "records": merged})
+        if (name == "internal_gains_resolution.json" and then is not None and self.web is not None
+                and now.get("source_fingerprints") != then.get("source_fingerprints")):
+            # The join's steps resolved the people file against the join's own room uses, which moved the house's
+            # people between rooms. Resolved again against the uses as they are now, the other rooms' worked-out values
+            # follow them again; every override (the other rooms' answers among them) is kept by the resolve.
+            from backend import internal_gains_resolution_service
+            internal_gains_resolution_service.post(self.web, self.project, {"action": "resolve"})
+        return True
 
     def undo(self, ids, reviewer):
         """Put the files back, each on its own so one failure skips none of the rest; never raises, so the join's own
@@ -184,11 +252,11 @@ class _Rollback:
         for name in JOIN_FILES:
             path = self.root / name
             try:
-                current = _bytes(path)
-                if current == self.before[name]:
+                if name in SHARED_FILES:
+                    if self._undo_shared(name, set(ids)):
+                        restored.append(name)
                     continue
-                if name in SHARED_FILES and current != self.seen[name]:
-                    kept.append(name)       # changed since the join's last step: by someone else, or mid-step
+                if _bytes(path) == self.before[name]:
                     continue
                 _put_back(path, self.before[name])
                 restored.append(name)
@@ -199,15 +267,14 @@ class _Rollback:
                 self.root, action="room_join_rolled_back", target=FILE, actor=reviewer, result="rolled_back",
                 affected_ids=ids, error_code="room_join_failed",
                 remediation=("Put back: " + ", ".join(restored) + "." if restored else "Nothing to put back.")
-                + (" Not put back (changed by another save, or the put-back failed): " + ", ".join(kept) + "." if kept else ""))
+                + (" Not put back (the put-back failed): " + ", ".join(kept) + "." if kept else ""))
         except Exception:
             pass
 
 
-def _save_join(web, project, root, ids, rooms, previous, primary_id, primary, people, changes, existing, record, join_id, reviewer, mark):
+def _save_join(web, project, root, ids, rooms, previous, primary_id, primary, people, changes, existing, record, join_id, reviewer):
     from backend import need_answers_service
     applied = quick_fix_service.save(web, project, {"rooms": changes}, reviewer)["applied"]
-    mark()
     for room_id in ids:
         if not previous[room_id]["has_gains_record"]:
             applied.append(f"{rooms[room_id]['label']} has no internal-gains record yet; its occupancy cannot be changed until resolved.")
@@ -218,11 +285,9 @@ def _save_join(web, project, root, ids, rooms, previous, primary_id, primary, pe
         need_answers_service.apply(web, project, {"kind": "occupancy", "room": rooms[room_id]["label"], "room_id": room_id,
                                                   "value": value, "reviewer": reviewer,
                                                   "source": f"room join {join_id}"})
-        mark()
         applied.append(f"{rooms[room_id]['label']}: {value:g} people in joined room.")
         if room_id != primary_id and previous[room_id]["typical_fixed_equipment"]:
             _apply_internal(web, project, room_id, "equipment", [], reviewer, f"Set by room join {join_id} to avoid repeating fixed typical appliances.")
-            mark()
             applied.append(f"{rooms[room_id]['label']}: fixed typical appliances counted once in the joined room.")
     old_fp = productization.fingerprint({"version": 1, "joins": existing})
     _write(root, [*existing, record])
