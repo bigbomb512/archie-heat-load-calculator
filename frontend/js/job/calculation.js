@@ -9,6 +9,9 @@ export async function runCalculation(projectId, phase, reviewer, onWait = () => 
   let job = await sendJson("/api/job-calculation", { project_id: projectId, phase, reviewer });
   // The server hands back a run already going instead of starting one (job_runner): it read the inputs as they were.
   const deduplicated = Boolean(job.deduplicated);
+  // That run's own phase: polling can later see another run (a finished full run hands off to an automatic building
+  // load refresh, job_runner maybe_start_phase1), so keep the one the server first answered with.
+  const reusedPhase = deduplicated ? job.phase : undefined;
   const started = Date.now();
   let failedChecks = 0;
   while (["queued", "running"].includes(job.status)) {
@@ -23,7 +26,7 @@ export async function runCalculation(projectId, phase, reviewer, onWait = () => 
     }
   }
   if (job.status !== "done") throw new Error(job.error || "The load didn't update.");
-  return { ...job, deduplicated };
+  return { ...job, deduplicated, reusedPhase };
 }
 
 // A finished calculation's worker is still saving the view the pages read for a few seconds, and until it has, the

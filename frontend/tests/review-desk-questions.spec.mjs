@@ -114,3 +114,19 @@ test("the update after a reused full run is a full update, even from a building-
   await expect.poll(() => calculations.length).toBe(2);
   expect(calculations.map(row => row.phase)).toEqual(["phase1_base_room", "full"]);
 });
+
+test("the reused run's full phase is kept even when polling then sees a building-load run", async ({ page }) => {
+  // A finished full run can hand off to an automatic building-load refresh (job_runner maybe_start_phase1) before the
+  // next poll, so the phase the poll sees isn't the reused run's (Codex, PR D).
+  const { calculations } = await mockSetup(page, siteTodo({ ...weatherOnly.actions[0], phase: "phase1_base_room" }));
+  await page.route("**/api/job-calculation**", route => {
+    if (route.request().method() !== "POST") return route.fulfill({ json: { status: "done", phase: "phase1_base_room" } });
+    calculations.push(route.request().postDataJSON());
+    return route.fulfill({ json: calculations.length === 1 ? { status: "running", phase: "full", deduplicated: true } : { status: "done", phase: "full" } });
+  });
+  await openDesk(page);
+  await page.locator('[data-input="weather"]').selectOption("Melbourne");
+  await page.getByRole("button", { name: "Confirm the weather", exact: true }).click();
+  await expect.poll(() => calculations.length, { timeout: 15000 }).toBe(2);
+  expect(calculations.map(row => row.phase)).toEqual(["phase1_base_room", "full"]);
+});

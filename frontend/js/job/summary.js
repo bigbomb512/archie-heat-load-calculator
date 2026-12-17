@@ -258,7 +258,7 @@ export async function act(button, summary, projectId, host) {
       // read the old site, so update once more now it is done. Any run started after the save includes the new site.
       // The server doesn't compare phases when it reuses a run: after a reused full run, update the full load too.
       if (run.deduplicated) {
-        const again = action.phase === "full" || run.phase === "full" ? "full" : action.phase || "full";
+        const again = [action.phase, run.reusedPhase, run.phase].includes("full") ? "full" : action.phase || "full";
         await runCalculation(projectId, again, "To-do list", note);
       }
       const fresh = await waitForFreshView(projectId);
