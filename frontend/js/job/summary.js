@@ -256,7 +256,12 @@ export async function act(button, summary, projectId, host) {
       // Only a run the server starts for this request has read the saved site. It hands back a run already going
       // instead, whatever that run's phase (job_runner: deduplicated), so ask again once that one is done: full when
       // any run handed back was full, at most three times.
-      let needed = action.phase || "full";
+      // The phase as the job stands now, not when the card was drawn (a full load may have finished since): the
+      // out-of-date item's own phase when there is one (job_summary_service), else building-only or full.
+      const now = await getJson(`/api/job-summary?project_id=${encodeURIComponent(projectId)}`).catch(() => null);
+      const update = (now?.todos || []).find((row) => row.kind === "update_load")?.actions?.find((row) => row.type === "recalculate");
+      let needed = update?.phase || (now?.answer?.state === "building_only" ? "phase1_base_room"
+        : now?.answer?.state === "current" || now?.answer?.state === "stale" ? "full" : action.phase || "full");
       let run = await runCalculation(projectId, needed, "To-do list", note);
       for (let tries = 1; run.deduplicated && tries < 3; tries++) {
         if ([run.reusedPhase, run.phase].includes("full")) needed = "full";

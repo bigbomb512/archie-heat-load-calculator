@@ -7,10 +7,10 @@ const siteTodo = (action) => ({ id: "site", kind: "site", severity: "check", tit
 const both = siteTodo({ type: "site", label: "Confirm site", phase: "full", address: "27 Kurrajong Close, Pennant Hills NSW 2120", weather: "Sydney", weather_locations: ["Melbourne", "Sydney"] });
 const weatherOnly = siteTodo({ type: "site", label: "Confirm the weather", phase: "full", weather: "Sydney", weather_locations: ["Melbourne", "Sydney"] });
 
-async function mockSetup(page, todo) {
+async function mockSetup(page, todo, state = "current") {
   const setups = [];
   let saved = false;
-  const calculations = await mockDesk(page, { data: () => summary({ todos: saved ? [] : [todo] }) });
+  const calculations = await mockDesk(page, { data: () => summary({ answer: { ...summary().answer, state }, todos: saved ? [] : [todo] }) });
   await page.route("**/api/job-setup", route => {
     setups.push(route.request().postDataJSON());
     saved = true;
@@ -103,7 +103,7 @@ test("a confirm answered with a run already going updates the load once more", a
 test("the update after a reused full run is a full update, even from a building-only job", async ({ page }) => {
   // A job with only a building load asks for phase1_base_room; the server hands back a full run already going (it
   // doesn't compare phases), so the update after it must be full too (Codex, PR D).
-  const { calculations } = await mockSetup(page, siteTodo({ ...weatherOnly.actions[0], phase: "phase1_base_room" }));
+  const { calculations } = await mockSetup(page, siteTodo({ ...weatherOnly.actions[0], phase: "phase1_base_room" }), "building_only");
   await page.route("**/api/job-calculation**", route => {
     if (route.request().method() !== "POST") return route.fulfill({ json: { status: "done", phase: "full" } });
     calculations.push(route.request().postDataJSON());
@@ -119,7 +119,7 @@ test("the update after a reused full run is a full update, even from a building-
 test("the reused run's full phase is kept even when polling then sees a building-load run", async ({ page }) => {
   // A finished full run can hand off to an automatic building-load refresh (job_runner maybe_start_phase1) before the
   // next poll, so the phase the poll sees isn't the reused run's (Codex, PR D).
-  const { calculations } = await mockSetup(page, siteTodo({ ...weatherOnly.actions[0], phase: "phase1_base_room" }));
+  const { calculations } = await mockSetup(page, siteTodo({ ...weatherOnly.actions[0], phase: "phase1_base_room" }), "building_only");
   await page.route("**/api/job-calculation**", route => {
     if (route.request().method() !== "POST") return route.fulfill({ json: { status: "done", phase: "phase1_base_room" } });
     calculations.push(route.request().postDataJSON());
@@ -132,8 +132,8 @@ test("the reused run's full phase is kept even when polling then sees a building
   expect(calculations.map(row => row.phase)).toEqual(["phase1_base_room", "full"]);
 });
 
-async function confirmWithReplies(page, phase, replies) {
-  const { calculations } = await mockSetup(page, siteTodo({ ...weatherOnly.actions[0], phase }));
+async function confirmWithReplies(page, phase, replies, state = phase === "full" ? "current" : "building_only") {
+  const { calculations } = await mockSetup(page, siteTodo({ ...weatherOnly.actions[0], phase }), state);
   await page.route("**/api/job-calculation**", route => {
     if (route.request().method() !== "POST") return route.fulfill({ json: { status: "done", phase: "full" } });
     calculations.push(route.request().postDataJSON());
@@ -169,4 +169,11 @@ test("a building load the server says is already current needs no second request
   const calculations = await confirmWithReplies(page, "phase1_base_room", [{ status: "done", phase: "phase1_base_room", deduplicated: true }]);
   await expect(page.getByText("Saved, and the load is up to date.")).toBeVisible();
   expect(calculations).toHaveLength(1);
+});
+
+test("the phase is read when Confirm is pressed, not when the page was drawn", async ({ page }) => {
+  // The card was drawn with a building-only load; a full load has finished since (Codex, PR D).
+  const calculations = await confirmWithReplies(page, "phase1_base_room", [{ status: "done", phase: "full" }], "current");
+  await expect.poll(() => calculations.length).toBe(1);
+  expect(calculations[0].phase).toBe("full");
 });
