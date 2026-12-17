@@ -2909,3 +2909,10 @@ a.job-button.job-read-retry { display: inline-flex; }
 .job-todo-site-field > span { font-size: 12px; font-weight: 600; color: var(--ink-3); }
 .job-todo-site-field input, .job-todo-site-field select { width: 100%; min-width: 0; }
 .job-todo-site-confirm { display: flex; justify-content: flex-end; }
+
+/* Fix rooms: rooms that need an answer lead; the rest fold (PR D). */
+.job-fix-needs { display: block; margin-top: 2px; font-size: 12px; font-weight: 700; color: var(--needs-ink); }
+tr:has(.job-fix-needs) > * { background: var(--needs); }
+.job-fix-other { margin-top: 12px; border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; }
+.job-fix-other > summary { font-weight: 700; cursor: pointer; }
+.job-fix-other[open] > summary { margin-bottom: 8px; }
