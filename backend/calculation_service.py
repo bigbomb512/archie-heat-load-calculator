@@ -26,6 +26,16 @@ _JOB = BackgroundJob(JOB_FILE, STEPS, "archie-calculation",
                      "The calculation stopped before it finished (the server was restarted). Press Calculate again.",
                      entry="backend.calculation_service:_JOB")
 _RUNNING = _JOB.running
+
+
+def _hold_range_work(project):
+    """Range work stays paused from the run's start until its worker has saved the view the pages wait for (fix wave C:
+    run_job's own hold ended before that save, and a range case started beside it)."""
+    from backend import assumption_range_service
+    return assumption_range_service.user_calculation(project, restart_range=False)
+
+
+_JOB.run_hold = _hold_range_work
 NEEDS_INPUTS = re.compile(r"missing required|out of date|resolve model inputs|stale", re.IGNORECASE)
 WORKFLOW_TIMEOUT_S = 600
 
@@ -135,29 +145,13 @@ def status(web, project):
 
 
 def view_updating(project):
-    """True while the calculation's own view is still being written: its record says done, its worker process is
-    still saving the new view, and the saved view is older than the run. While that holds, status polls are served the
-    old saved view (ai_preliminary_service._checked_workspace_view). Reads only the calculation's job record and the
-    saved view's timestamp; other jobs' workers (a range run, drawing tasks) say nothing about it."""
-    import os
-    from datetime import datetime
+    """True while the saved view is older than the newest calculation report: the figures a page reads may be the old
+    ones. Keyed on the files, never on which processes are alive (fix wave C: the calculation's worker exited without
+    saving its view while a range run kept the job busy, and the old figures were taken as current). A status poll that
+    finds no calculation process left saving the view builds and saves it (ai_preliminary_service._checked_workspace_view),
+    so this turns false once that is done."""
     from backend import ai_preliminary_service
-    from backend.job_runner import _process_alive, read_json
-    job = read_json(_JOB.path(project))
-    if job.get("status") != "done":
-        return False
-    if not any(pid != os.getpid() and _process_alive(pid) for pid in (job.get("worker_pid"), job.get("pid"))):
-        return False
-    try:
-        finished = datetime.fromisoformat(str(job.get("finished_at"))).timestamp()
-    except ValueError:
-        return False
-    try:
-        saved = (Path(project["review_dir"]) / ai_preliminary_service.VIEW_CACHE_NAME).stat().st_mtime
-    except OSError:
-        return True
-    # finished_at is whole seconds, so a view saved in the same second as the run is not counted as written after it.
-    return saved < finished + 1
+    return ai_preliminary_service.view_behind_report(Path(project["review_dir"]))
 
 
 # The files whose "finished" write is followed by the Phase 1 hand-off (job_runner and the envelope review). A hand-off

@@ -2892,9 +2892,12 @@ def _view_inputs_key(web, project) -> str:
     return hashlib.sha256(json.dumps(payload, sort_keys=True).encode("utf-8")).hexdigest()
 
 
-# Saved beside the result but never read by the workspace view: the setpoint comparison is worked out while a finished
-# calculation saves its view (job_runner), and writing it mustn't discard that view.
-_NOT_READ_BY_THE_VIEW = frozenset({"skill_workflow_control.json", "setpoint_comparison.json"})
+# Saved beside the result but never read by the workspace view (checked by tracing every file a workspace view of the
+# sample house opens, 17 Dec 2026): the setpoint comparison and the range are worked out while or after a finished
+# calculation saves its view, and the summary and the Jobs list save their own caches on every poll. Writing one of them
+# mustn't discard that view: a range case written during the save left the old figures served as current (fix wave C).
+_NOT_READ_BY_THE_VIEW = frozenset({"skill_workflow_control.json", "setpoint_comparison.json", "assumption_range.json",
+                                   "job_summary_verdict.json", "job_list_load.json"})
 
 
 def _view_signature(root):
@@ -2906,6 +2909,49 @@ def _view_signature(root):
                      and Path(row[0]).name not in _NOT_READ_BY_THE_VIEW))
 
 
+def view_behind_report(root) -> bool:
+    """The saved view is older than the newest calculation report (or there is none while a report exists): the figures
+    it holds are not the current ones. Keyed on the files themselves, never on which processes are alive."""
+    root = Path(root)
+    reports = []
+    for name in ("hourly_ai_preliminary_load_report.json", "phase1_base_room_load_report.json"):
+        try:
+            reports.append((root / name).stat().st_mtime_ns)
+        except OSError:
+            continue
+    if not reports:
+        return False
+    try:
+        return (root / VIEW_CACHE_NAME).stat().st_mtime_ns < max(reports)
+    except OSError:
+        return True
+
+
+def _calculation_saving_view(root) -> bool:
+    """The calculation's own process (its worker, not this one) is still alive: it saves the view when it finishes."""
+    from backend import job_runner
+    job = job_runner.read_json(Path(root) / "calculation_job.json")
+    return any(pid and pid != os.getpid() and job_runner._process_alive(pid)
+               for pid in (job.get("pid"), job.get("worker_pid")))
+
+
+_VIEW_REBUILDS = {}
+_VIEW_REBUILDS_GUARD = threading.Lock()
+
+
+def _rebuilt_view(web, project, root, saved_view=None):
+    """Build the view and save it (a view behind the report, with no calculation left to save it). One rebuild per job
+    folder at a time: a poll arriving meanwhile is told the figures are still being saved."""
+    with _VIEW_REBUILDS_GUARD:
+        lock = _VIEW_REBUILDS.setdefault(str(root), threading.Lock())
+    if not lock.acquire(blocking=saved_view is None):
+        return {**saved_view, "view_updating": True}
+    try:
+        return _build_and_save(web, project)[0]
+    finally:
+        lock.release()
+
+
 def _checked_workspace_view(web, project, response_view, check_freshness, while_running="build"):
     if response_view == "workspace" and check_freshness is True:
         root = _paths(project)["root"]
@@ -2913,28 +2959,36 @@ def _checked_workspace_view(web, project, response_view, check_freshness, while_
             saved = json.loads((root / VIEW_CACHE_NAME).read_text(encoding="utf-8"))
         except (OSError, ValueError):
             saved = None
-        if (isinstance(saved, dict) and saved.get("version") == 1
-                and saved.get("rules") == MODEL_RULES_VERSION
-                and saved.get("inputs") == _view_inputs_key(web, project)
-                and isinstance(saved.get("view"), dict)):
-            from backend import job_runner
-            if job_runner.folder_busy(root):
-                if while_running == "saved":
-                    return {**saved["view"], "view_updating": True}
-                return _response(web, project, response_view, check_freshness)
-            if saved.get("signature") == [list(row) for row in _view_signature(root)]:
-                return saved["view"]
+        valid = (isinstance(saved, dict) and saved.get("version") == 1
+                 and saved.get("rules") == MODEL_RULES_VERSION
+                 and saved.get("inputs") == _view_inputs_key(web, project)
+                 and isinstance(saved.get("view"), dict))
+        # Older than the report: never served as the current figures. While the calculation's own process lives it is
+        # saving the new view (a status poll is told so); otherwise nobody will, and the view is built and saved here.
+        behind = view_behind_report(root)
+        saving = behind and _calculation_saving_view(root)
+        from backend import job_runner
+        if valid and job_runner.folder_busy(root):
+            if while_running == "saved" and (not behind or saving):
+                return {**saved["view"], "view_updating": True}
+            if behind and not saving:
+                return _rebuilt_view(web, project, root, saved["view"] if while_running == "saved" else None)
+            return _response(web, project, response_view, check_freshness)
+        if valid and saved.get("signature") == [list(row) for row in _view_signature(root)] and not behind:
+            return saved["view"]
+        if behind and not saving:
+            return _rebuilt_view(web, project, root, saved["view"] if valid and while_running == "saved" else None)
     return _response(web, project, response_view, check_freshness)
 
 
-def save_workspace_view(web, project) -> bool:
-    """Save a checked workspace view only if its input files stayed unchanged while it was built."""
+def _build_and_save(web, project):
+    """(view, saved): the checked workspace view, saved only if its input files stayed unchanged while it was built."""
     root = _paths(project)["root"]
     signature = _view_signature(root)
     inputs = _view_inputs_key(web, project)
     view = _response(web, project, "workspace", True)
     if _view_signature(root) != signature or _view_inputs_key(web, project) != inputs:
-        return False
+        return view, False
     staged = None
     try:
         with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=root,
@@ -2948,7 +3002,12 @@ def save_workspace_view(web, project) -> bool:
     finally:
         if staged is not None:
             staged.unlink(missing_ok=True)
-    return True
+    return view, True
+
+
+def save_workspace_view(web, project) -> bool:
+    """Save a checked workspace view only if its input files stayed unchanged while it was built."""
+    return _build_and_save(web, project)[1]
 
 
 def get(web, project, response_view="full", check_freshness=None, while_running="build"):

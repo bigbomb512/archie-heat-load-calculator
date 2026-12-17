@@ -43,9 +43,10 @@ class SavingAResultSchedulesThePrecompute(unittest.TestCase):
         precompute = self.finish("calculation_job.json", {"phase": "full"})
         precompute.assert_called_once_with(self.project)
 
-    def test_it_is_scheduled_before_the_view_is_saved(self):
-        """The view save takes 10-30 s; the comparison is worked out alongside it, so the page opened after it finds the
-        comparison saved."""
+    def test_it_is_scheduled_after_the_view_is_saved(self):
+        """Fix wave C ruling (finding B): the comparison was started alongside the view save and competed with it, so the
+        page's wait for the new figures could run out. It now starts once the view is saved. Before: ["comparison",
+        "view"]."""
         order = []
         ai_preliminary_service.save_workspace_view.side_effect = lambda *_: order.append("view")
         job = BackgroundJob("calculation_job.json", [("work", "Working")], "fixture", "Interrupted")
@@ -53,7 +54,7 @@ class SavingAResultSchedulesThePrecompute(unittest.TestCase):
                 mock.patch.object(service, "precompute_in_background", side_effect=lambda *_: order.append("comparison")):
             record = job._create(self.project, {"phase": "full"})
             job._run(None, self.project, record["job_id"], {"phase": "full"}, lambda *_: {})
-        self.assertEqual(order, ["comparison", "view"])
+        self.assertEqual(order, ["view", "comparison"])
 
     def test_only_a_finished_full_load_schedules_it(self):
         self.finish("calculation_job.json", {"phase": "phase1_base_room"}).assert_not_called()

@@ -445,12 +445,9 @@ class ReadinessInSummaryTests(unittest.TestCase):
             self.assertEqual(house["answer"]["not_ready_reason"], NO_WINDOWS)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class ViewUpdatingTests(unittest.TestCase):
-    """calculation_service.view_updating reads real job records, never the folder-busy check."""
+    """calculation_service.view_updating compares the saved view with the newest calculation report: true while the view
+    is older, whatever process is or isn't alive (fix wave C). The report here is written when the run finished."""
 
     def setUp(self):
         import subprocess, sys, time, os
@@ -466,11 +463,18 @@ class ViewUpdatingTests(unittest.TestCase):
 
     def write_job(self, name, status="done", pid=None, finished=True):
         pid = self.sleeper.pid if pid is None else pid
+        if name == "calculation_job.json" and status == "done":
+            self.write_report()
         from datetime import datetime, timezone
         record = {"status": status, "pid": pid, "worker_pid": pid}
         if finished:
             record["finished_at"] = datetime.fromtimestamp(self.finished).astimezone().isoformat(timespec="seconds")
         (self.root / name).write_text(json.dumps(record), encoding="utf-8")
+
+    def write_report(self, name="hourly_ai_preliminary_load_report.json"):
+        path = self.root / name
+        path.write_text("{}", encoding="utf-8")
+        self.os.utime(path, (self.finished, self.finished))
 
     def write_view(self, age):
         path = self.root / ".workspace_view.cache"
@@ -492,24 +496,37 @@ class ViewUpdatingTests(unittest.TestCase):
         self.write_view(+3)
         self.assertFalse(service.calculation_service.view_updating(self.project))
 
-    def test_another_jobs_live_worker_is_not_the_calculations_view(self):
+    def test_a_view_older_than_the_report_is_updating_whoever_is_alive(self):
+        """Fix wave C ruling: the pilot's old figures were taken as current because the calculation's worker had exited
+        while a range run lived on. Before: False here."""
         self.write_job("assumption_range_job.json", status="running")
         self.write_job("drawing_tasks_job.json", status="running")
         self.write_job("calculation_job.json", pid=2 ** 22 + 12345)
         self.write_view(-60)
-        self.assertFalse(service.calculation_service.view_updating(self.project))
+        self.assertTrue(service.calculation_service.view_updating(self.project))
 
     def test_range_run_alive_and_calculation_never_run(self):
         self.write_job("assumption_range_job.json", status="running")
         self.assertFalse(service.calculation_service.view_updating(self.project))
 
-    def test_dead_worker_is_not_updating(self):
+    def test_dead_worker_with_an_old_view_is_still_updating(self):
+        """Fix wave C ruling: a worker that exited without saving its view leaves the old figures, not current ones.
+        Before: False here."""
         self.sleeper.kill()
         self.sleeper.wait()
         self.write_job("calculation_job.json")
         self.write_view(-60)
-        self.assertFalse(service.calculation_service.view_updating(self.project))
+        self.assertTrue(service.calculation_service.view_updating(self.project))
+
+    def test_a_phase_one_report_newer_than_the_view_is_updating(self):
+        self.write_view(-60)
+        self.write_report("phase1_base_room_load_report.json")
+        self.assertTrue(service.calculation_service.view_updating(self.project))
 
     def test_a_calculation_still_running_is_the_working_state_not_updating(self):
         self.write_job("calculation_job.json", status="running", finished=False)
         self.assertFalse(service.calculation_service.view_updating(self.project))
+
+
+if __name__ == "__main__":
+    unittest.main()
