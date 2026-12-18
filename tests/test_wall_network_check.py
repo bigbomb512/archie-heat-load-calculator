@@ -29,12 +29,25 @@ class WallNetworkTests(unittest.TestCase):
         self.assertEqual(result["split"], 1)
         self.assertIn("wir", result["rooms"]["reproduced"])
 
-    def test_a_space_of_another_size_is_not_a_match(self):
-        # Two rooms whose shared wall sits 380 mm off: the network puts it in the middle, both rooms ~6% off.
+    def test_faces_further_apart_than_the_limit_stay_two_walls(self):
+        # Codex: the design merges within 200 mm; 380 mm apart are two walls and both rooms stay as traced.
         result = network([{"id": "a", "points": box(0, 0, 300, 400)},
                           {"id": "b", "points": box(338, 0, 638, 400)}], MM_PER_PX)
-        self.assertEqual(result["wrong_size"], 2)
-        self.assertEqual(result["reproduced"], 0)
+        self.assertEqual(result["shared_walls"], 0)
+        self.assertEqual(result["reproduced"], 2)
+
+    def test_same_named_rooms_are_both_counted(self):
+        report = page_report([{"trace_id": "t1", "room_label": "Bedroom", "part_index": 1, "calibration": {"mm_per_px": 10},
+                               "points_image_px": box(0, 0, 300, 400)},
+                              {"trace_id": "t2", "room_label": "Bedroom", "part_index": 1, "calibration": {"mm_per_px": 10},
+                               "points_image_px": box(1000, 0, 1300, 400)}])
+        self.assertEqual(report["reproduced"], 2)
+
+    def test_a_room_cut_into_many_spaces_is_split(self):
+        rooms = [{"id": "big", "points": box(0, 0, 600, 600)}] + \
+            [{"id": f"strip{i}", "points": box(100 * i, 0, 100 * i + 100, 600)} for i in range(6)]
+        result = network(rooms, MM_PER_PX)
+        self.assertIn("big", result["rooms"]["split"])
 
     def test_a_closed_trace_is_read_once(self):
         ring = box(0, 0, 300, 400)

@@ -36,46 +36,61 @@ def _key(label):
     return re.sub(r"[^a-z0-9]+", " ", str(label or "").lower()).strip()
 
 
-def _direction(a, b):
-    return math.atan2(b[1] - a[1], b[0] - a[0]) % math.pi
+def _open_ring(points):
+    return points[:-1] if len(points) > 1 and list(points[0]) == list(points[-1]) else points
+
+
+def _edges(points):
+    """[(a, b, outward facing in radians)] for an open ring; outward from the ring's own winding, as the app does."""
+    ring = _open_ring(points)
+    twice_area = sum(ring[i][0] * ring[(i + 1) % len(ring)][1] - ring[(i + 1) % len(ring)][0] * ring[i][1]
+                     for i in range(len(ring)))
+    sign = 1 if twice_area > 0 else -1
+    rows = []
+    for i in range(len(ring)):
+        a, b = ring[i], ring[(i + 1) % len(ring)]
+        rows.append((a, b, math.atan2(-(b[0] - a[0]) * sign, (b[1] - a[1]) * sign)))
+    return rows
+
+
+def _turn(left, right):
+    turn = abs(left - right) % (2 * math.pi)
+    return min(turn, 2 * math.pi - turn)
+
+
+def _to_segment(point, a, b):
+    dx, dy = b[0] - a[0], b[1] - a[1]
+    length = dx * dx + dy * dy
+    t = 0.0 if not length else max(0.0, min(1.0, ((point[0] - a[0]) * dx + (point[1] - a[1]) * dy) / length))
+    return math.dist(point, (a[0] + t * dx, a[1] + t * dy))
+
+
+def _closest(edge, candidates):
+    """Index of the candidate edge that faces the same way (within 45 degrees) and lies nearest to `edge`'s middle.
+    Facing, not just direction: a recessed wall must not hand its window to the opposite wall, which faces the other
+    way to the sun. Distance to the whole segment: a wall traced in two pieces is still one wall."""
+    a, b, facing = edge
+    middle = ((a[0] + b[0]) / 2, (a[1] + b[1]) / 2)
+    return min(range(len(candidates)), key=lambda i: (_turn(candidates[i][2], facing) > math.radians(45),
+                                                      _to_segment(middle, candidates[i][0], candidates[i][1])))
 
 
 def _carried_edges(old_points, old_edges, new_points):
-    """Each new edge takes the boundary (outside, inside, next tenancy...) of the old edge that runs the same way
-    nearest to it, so an outside wall stays an outside wall."""
-    def open_ring(points):
-        return points[:-1] if len(points) > 1 and list(points[0]) == list(points[-1]) else points
-    old_points, new_points = open_ring(old_points), open_ring(new_points)
+    """Each new edge takes the boundary (outside, inside, next tenancy...) of the old edge facing the same way nearest
+    to it, so an outside wall stays an outside wall."""
     boundary = {edge.get("index"): edge.get("boundary", "unknown") for edge in old_edges or [] if isinstance(edge, dict)}
-    old = [(old_points[i], old_points[(i + 1) % len(old_points)], boundary.get(i, "unknown"), i) for i in range(len(old_points))]
+    old = _edges(old_points)
     edges = []
-    for i in range(len(new_points)):
-        a, b = new_points[i], new_points[(i + 1) % len(new_points)]
-        middle = ((a[0] + b[0]) / 2, (a[1] + b[1]) / 2)
-        heading = _direction(a, b)
-
-        def score(row):
-            (p, q, _, _), turn = row, abs(_direction(row[0], row[1]) - heading)
-            turn = min(turn, math.pi - turn)
-            return (turn > math.radians(20), math.dist(middle, ((p[0] + q[0]) / 2, (p[1] + q[1]) / 2)))
-        best = min(old, key=score) if old else None
-        edges.append({"index": i, "boundary": best[2] if best else "unknown", "from": best[3] if best else None})
+    for i, edge in enumerate(_edges(new_points)):
+        source = _closest(edge, old) if old else None
+        edges.append({"index": i, "boundary": boundary.get(source, "unknown"), "from": source})
     return edges
 
 
 def _nearest_edge(old_points, index, new_points):
-    """The new edge that runs the same way nearest to old edge `index` (a window moves onto it)."""
-    def open_ring(points):
-        return points[:-1] if len(points) > 1 and list(points[0]) == list(points[-1]) else points
-    old_points, new_points = open_ring(old_points), open_ring(new_points)
-    a, b = old_points[index % len(old_points)], old_points[(index + 1) % len(old_points)]
-    middle, heading = ((a[0] + b[0]) / 2, (a[1] + b[1]) / 2), _direction(a, b)
-
-    def score(i):
-        p, q = new_points[i], new_points[(i + 1) % len(new_points)]
-        turn = abs(_direction(p, q) - heading)
-        return (min(turn, math.pi - turn) > math.radians(20), math.dist(middle, ((p[0] + q[0]) / 2, (p[1] + q[1]) / 2)))
-    return min(range(len(new_points)), key=score)
+    """The new edge a window or a no-glazing mark on old edge `index` moves to."""
+    old = _edges(old_points)
+    return _closest(old[index % len(old)], _edges(new_points))
 
 
 def _overlap_pairs(rows):
@@ -116,6 +131,9 @@ def simplify_rooms(records, cooled, others="rough"):
             old_sources = row["edge_sources"]
             simpler["edge_sources"] = {str(e["index"]): old_sources[str(e["from"])] for e in carried
                                        if e["boundary"] != "unknown" and str(e["from"]) in old_sources}
+        if isinstance(row.get("openings_none_edges"), list):
+            simpler["openings_none_edges"] = sorted({_nearest_edge(points, index, new) for index in row["openings_none_edges"]
+                                                     if type(index) is int})
         if isinstance(row.get("openings"), list):
             simpler["openings"] = [{**opening, "edge_index": _nearest_edge(points, opening["edge_index"], new)}
                                    if isinstance(opening, dict) and type(opening.get("edge_index")) is int else opening
@@ -145,6 +163,12 @@ def compare(as_saved, load_only):
     return {"kw_saved": round(saved, 2), "kw_load_only": round(simple, 2), "change_kw": round(simple - saved, 2),
             "change_pct": round((simple - saved) / saved * 100, 1) if saved else None,
             "dropped": simple < saved, "rooms_moved": moved}
+
+
+def baseline_choices(rows):
+    """{room id: cooled or not} from the as-saved confirmed room list, so the load-only run cools exactly those rooms
+    (a changed area would otherwise make the app fall back to its default list)."""
+    return {str(row["key"]): bool(row.get("include")) for row in rows if row.get("key")}
 
 
 def worker(job_dir, project_file, out_file, cooled_file=None, others="rough"):
@@ -177,12 +201,13 @@ def worker(job_dir, project_file, out_file, cooled_file=None, others="rough"):
             return []
 
     web, result = Web(), {}
+    baseline = json.loads(Path(cooled_file).read_text(encoding="utf-8")) if cooled_file else None
     try:
-        if cooled_file:
+        if baseline:
             path = root / "reviewer_room_geometry.json"
             artifact = json.loads(path.read_text(encoding="utf-8"))
             artifact["records"], result["shapes"] = simplify_rooms(artifact.get("records") or [],
-                                                                   set(json.loads(Path(cooled_file).read_text())), others)
+                                                                   set(baseline["cooled"]), others)
             path.write_text(json.dumps(artifact, indent=2), encoding="utf-8")
         # As the app's own calculation does first (calculation_service, model_and_calculate): windows on the rooms as
         # they are now, then the model rebuilt when its inputs are out of date.
@@ -190,10 +215,10 @@ def worker(job_dir, project_file, out_file, cooled_file=None, others="rough"):
         model._assemble(web, project)
         paths = model._paths(project)
         scope = model._room_scope_state(paths, model._read(paths["current_set"], {}))
-        rows = calculation_service._rows(scope, quick_fix_service.cooled_choices(root))
+        rows = calculation_service._rows(scope, baseline["choices"] if baseline else quick_fix_service.cooled_choices(root))
         model._confirm_room_scope(paths, {"reviewer": "Load-only check", "rows": rows,
                                           "candidate_fingerprint": scope.get("candidate_fingerprint", "")})
-        result["cooled_ids"] = sorted(str(row["key"]) for row in rows if row.get("include") and row.get("key"))
+        result["choices"] = baseline_choices(rows)
         result.update(_report_summary(model._calculate(web, project, scope="full")))
     except BaseException as error:          # a job that can't be calculated is itself a finding
         result["error"] = f"{type(error).__name__}: {error}"[:400]
@@ -209,6 +234,8 @@ def _run(job_id, output, work, name, cooled_file=None, others="rough"):
     into = work / name
     into.mkdir()
     job_dir, project_file = _copy_job(job_id, output, into)
+    if Path(json.loads(project_file.read_text(encoding="utf-8")).get("review_dir", "")).resolve() != job_dir.resolve():
+        raise RuntimeError(f"The copy of {job_id} still points at the saved job; nothing was run")
     out_file = work / f"{name}.json"
     command = [sys.executable, __file__, "--worker", "--job-dir", str(job_dir), "--project", str(project_file),
                "--result", str(out_file)] + (["--cooled", str(cooled_file), "--others", others] if cooled_file else [])
@@ -219,13 +246,19 @@ def _run(job_id, output, work, name, cooled_file=None, others="rough"):
 
 
 def check(job_id, output, others="rough"):
+    # The copy's paths are rewritten by plain text matching against the saved ones: a path written another way
+    # (relative, "..", a link) would leave the copy pointing at the saved job, and the model would be rebuilt there.
+    if not Path(output).is_absolute() or Path(output).resolve() != Path(output):
+        raise ValueError(f"Give --output as a plain absolute path, not {output}")
     source = Path(output) / "web_review" / job_id
     before = _snapshot(source)
     with tempfile.TemporaryDirectory(prefix="load-only-") as tmp:
         work = Path(tmp)
         as_saved = _run(job_id, output, work, "as_saved")
         cooled = work / "cooled.json"
-        cooled.write_text(json.dumps(as_saved.get("cooled_ids") or sorted(as_saved.get("rooms") or {})), encoding="utf-8")
+        choices = as_saved.get("choices") or {}
+        cooled.write_text(json.dumps({"cooled": [key for key, include in choices.items() if include]
+                                      or sorted(as_saved.get("rooms") or {}), "choices": choices}), encoding="utf-8")
         load_only = _run(job_id, output, work, "load_only", cooled, others) if not as_saved.get("error") else {}
     if _snapshot(source) != before:
         raise RuntimeError(f"The saved job {job_id} changed during the check")

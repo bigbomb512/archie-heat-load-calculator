@@ -1,7 +1,10 @@
 import unittest
+from pathlib import Path
 
 from shapely.geometry import Polygon
 
+from ai.reviewer_room_geometry import oriented_edge_cardinal
+from tools import load_only_check
 from tools.load_only_check import compare, simplify_rooms
 
 L_SHAPE = [[0, 0], [20, 0], [20, 10], [10, 10], [10, 20], [0, 20]]
@@ -93,6 +96,44 @@ class SimplifyRoomsTests(unittest.TestCase):
         wir = [[0, 0], [10, 0], [10, 10], [0, 10]]
         _, counts = simplify_rooms([record("Bed", bed, page=1), record("Wir", wir, page=1)], {"bed", "wir"})
         self.assertEqual(counts["overlapping"], 0)
+
+    def test_a_window_keeps_facing_the_same_way(self):
+        # Codex: a window on the L's recessed wall (edge 2, facing out of the notch) moved to the opposite-facing wall.
+        closed = [[0, 0], [200, 0], [200, 40], [40, 40], [40, 200], [0, 200], [0, 0]]
+        row = record("Shop", closed, [{"index": i, "boundary": "external"} for i in range(6)],
+                     openings=[{"opening_id": "w", "edge_index": 2, "width_m": 1.0}])
+        before = oriented_edge_cardinal(closed, 2, 0)[1]
+        new = simplify_rooms([row], {"shop"})[0][0]
+        after = oriented_edge_cardinal(new["points_image_px"], new["openings"][0]["edge_index"], 0)[1]
+        self.assertLess(min(abs(after - before), 360 - abs(after - before)), 45)
+
+    def test_a_wall_split_in_two_keeps_its_class(self):
+        # Codex: a bottom wall traced as two pieces lost "external" to the opposite wall by midpoint distance.
+        closed = [[0, 0], [500, 0], [1000, 0], [1000, 100], [0, 100], [0, 0]]
+        edges = [{"index": 0, "boundary": "external"}, {"index": 1, "boundary": "external"}] + \
+            [{"index": i, "boundary": "internal"} for i in (2, 3, 4)]
+        new = simplify_rooms([record("Bed", closed, edges)], {"bed"})[0][0]
+        points = new["points_image_px"]
+        for edge in new["edges"]:
+            (_, y1), (_, y2) = points[edge["index"]], points[edge["index"] + 1]
+            bottom = abs(y1) < 1e-6 and abs(y2) < 1e-6
+            self.assertEqual(edge["boundary"], "external" if bottom else "internal", edge)
+
+    def test_edges_without_glazing_follow_their_wall(self):
+        closed = [[0, 0], [200, 0], [200, 40], [40, 40], [40, 200], [0, 200], [0, 0]]
+        row = record("Shop", closed, [{"index": i, "boundary": "external"} for i in range(6)], openings_none_edges=[4, 5])
+        new = simplify_rooms([row], {"shop"})[0][0]
+        self.assertTrue(all(0 <= index < 4 for index in new["openings_none_edges"]))
+        self.assertEqual(len(new["openings_none_edges"]), len(set(new["openings_none_edges"])))
+
+    def test_a_round_about_output_path_is_refused(self):
+        with self.assertRaises(ValueError):
+            load_only_check.check("job", Path("/tmp/../tmp/nowhere-output"))
+
+    def test_the_load_only_run_cools_the_same_rooms(self):
+        self.assertEqual(load_only_check.baseline_choices([{"key": "a", "include": True}, {"key": "b", "include": False},
+                                                           {"label": "no key", "include": True}]),
+                         {"a": True, "b": False})
 
     def test_a_room_without_an_area_is_kept(self):
         rows, counts = simplify_rooms([record("Hall", [[0, 0], [5, 5]])], {"hall"})

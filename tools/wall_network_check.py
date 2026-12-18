@@ -21,7 +21,7 @@ from shapely.geometry import LineString, Polygon
 from shapely.ops import polygonize, unary_union
 
 CORNER_SNAP_MM = 200.0        # the design's merge tolerance
-WALL_GAP_MM = 400.0           # two faces of one wall: up to a thick wall plus tracing slack (my call)
+WALL_GAP_MM = 200.0           # edges this close on the same line are one wall (the design's limit)
 SAME_WAY_DEG = 5.0
 AREA_MATCH_PCT = 5.0
 MIN_SPACE_M2 = 0.5
@@ -110,7 +110,8 @@ def network(rooms, mm_per_px):
     for index, space in enumerate(spaces):
         holders[index] = [room_id for room_id, shape in own.items() if shape.intersection(space).area >= 0.5 * space.area]
     for room_id, shape in shapes.items():
-        parts = [index for index, space in enumerate(spaces) if shape.intersection(space).area >= 0.2 * shape.area]
+        parts = sorted((index for index, space in enumerate(spaces) if shape.intersection(space).area >= 0.05 * shape.area),
+                       key=lambda index: -shape.intersection(spaces[index]).area)
         if not parts:
             outcome["missing"].append(room_id)
         elif len(parts) > 1:
@@ -132,7 +133,7 @@ def page_report(records):
     scales = sorted(scale for scale in scales if scale > 0 and math.isfinite(scale))
     if not scales:
         return {"skipped": "no scale on this page"}
-    rooms = [{"id": f"{row.get('room_label') or row.get('room_id')} #{row.get('part_index', 1)}",
+    rooms = [{"id": f"{row.get('room_label') or row.get('room_id')} ({row.get('trace_id')})",
               "points": row.get("points_image_px")} for row in records]
     result = network(rooms, scales[len(scales) // 2])
     return {key: result[key] for key in ("reproduced", "wrong_size", "merged", "split", "missing", "shared_walls")} | \
