@@ -2876,9 +2876,14 @@ def api_job_plan(request):
     """Read the current room outline and load data for the job workspace."""
     query = parse_qs(urlparse(request.path).query)
     project = project_by_id(query.get("project_id", [""])[0])
-    security.require_project_role(project, request._identity(), "viewer")
+    role = security.require_project_role(project, request._identity(), "viewer")
     from backend import job_plan_service
-    return job_plan_service.get(sys.modules[__name__], project)
+    plan = job_plan_service.get(sys.modules[__name__], project)
+    if security.ROLE_RANK.get(role, 0) < security.ROLE_RANK["editor"]:
+        # The drawing drawn under the rooms is an editor-only file (/api/artifact): a viewer's plan has none rather
+        # than a broken image.
+        plan["pages"] = [{**row, "preview_url": ""} for row in plan.get("pages") or []]
+    return plan
 
 
 def api_setpoint_comparison(request):

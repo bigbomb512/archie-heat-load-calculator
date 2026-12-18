@@ -447,6 +447,30 @@ body.job-preview {
 .job-plan image {
   pointer-events: none;
 }
+/* The architect's drawing under the rooms (first-run plan, Task 5.2). While it shows, its own walls stand in for the
+   pale wall band and the rooms let it through; "Show the drawing" off restores the plain plan. */
+.job-plan .job-plan-drawing {
+  opacity: 0.35;
+}
+:root[data-plan-drawing="off"] .job-plan .job-plan-drawing {
+  display: none;
+}
+:root:not([data-plan-drawing="off"]) .has-drawing .job-plan polygon.job-plan-wall {
+  display: none;
+}
+:root:not([data-plan-drawing="off"]) .has-drawing .job-plan polygon:not(.job-plan-line) {
+  fill-opacity: 0.55;
+}
+.job-plan-drawing-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+  color: var(--ink-2);
+  font-size: 13px;
+  white-space: nowrap;
+  cursor: pointer;
+}
 .job-plan polygon.selected {
   fill: var(--select);
   stroke: var(--action);
@@ -2825,7 +2849,10 @@ a.job-button.job-read-retry { display: inline-flex; }
 .job-read-tab[aria-selected="true"] { background: var(--ink); border-color: var(--ink); color: var(--sheet); }
 .job-read-tab.busy { color: var(--ink-3); cursor: default; }
 .job-read-drawing .job-plan-page { border-radius: 10px; padding: 14px; }
-.job-read-drawing .job-plan-page figcaption { display: none; }
+/* The Read page names its floors in tabs, so its captions show only "Show the drawing" when there is one. */
+.job-read-drawing .job-plan-page figcaption { justify-content: flex-end; padding: 0 0 6px; border: 0; }
+.job-read-drawing .job-plan-page figcaption > :not(.job-plan-drawing-toggle) { display: none; }
+.job-read-drawing .job-plan-page:not(.has-drawing) figcaption { display: none; }
 .job-read-drawing .job-plan-page[hidden] { display: none; }
 .job-read-drawing .job-plan { margin: 0 auto; }
 .job-plan-key .job-legend { border-top: 0; margin-top: 12px; padding-top: 0; gap: 18px; font-size: 12.5px; color: var(--ink-3); }
@@ -2888,6 +2915,9 @@ a.job-button.job-read-retry { display: inline-flex; }
   .job-preview .job-main:is([data-step="details"], [data-step="operating"], [data-step="fix"]) .job-panel { padding: 16px; }
 }
 @media print {
+  .job-plan-drawing-toggle {
+    display: none;
+  }
   @page { size: A4; margin: 0; }
   body.job-preview:has([data-report-sheet]) { background: white; }
   body.job-preview:has([data-report-sheet]) > :not(#jobApp),

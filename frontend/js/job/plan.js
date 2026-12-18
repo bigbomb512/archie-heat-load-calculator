@@ -233,6 +233,35 @@ function labelsOverlap(a, b, fontSize) {
   return al < br + pad && bl < ar + pad && at < bb + pad && bt < ab + pad;
 }
 
+// The architect's drawing under the traced rooms (first-run plan, Task 5.2): shown by default, hidden or shown again
+// for every plan at once, and remembered in this browser.
+const DRAWING_KEY = "archie.plan.drawing";
+function drawingShown() {
+  // The page's own choice first: with storage blocked it is the only record of an unticked box.
+  const current = globalThis.document?.documentElement?.dataset?.planDrawing;
+  if (current) return current !== "off";
+  try { return globalThis.localStorage?.getItem(DRAWING_KEY) !== "off"; } catch { return true; }
+}
+function showDrawing(shown) {
+  try { globalThis.localStorage?.setItem(DRAWING_KEY, shown ? "on" : "off"); } catch { /* blocked storage: this page only */ }
+  document.documentElement.dataset.planDrawing = shown ? "on" : "off";
+  document.querySelectorAll("[data-plan-drawing-toggle]").forEach((box) => { box.checked = shown; });
+}
+if (typeof document !== "undefined" && document.documentElement && typeof document.addEventListener === "function") {
+  let stored = true;
+  try { stored = globalThis.localStorage?.getItem(DRAWING_KEY) !== "off"; } catch { /* blocked: shown */ }
+  document.documentElement.dataset.planDrawing = stored ? "on" : "off";
+  document.addEventListener("change", (event) => {
+    if (event.target?.matches?.("[data-plan-drawing-toggle]")) showDrawing(event.target.checked);
+  });
+}
+// The page's full render, when it is in the traces' own pixels; otherwise none.
+function pageDrawing(page) {
+  const width = Number(page.preview_width_px), height = Number(page.preview_height_px);
+  if (!page.preview_url || !page.preview_matches_vector_coordinates || !(width > 0) || !(height > 0)) return "";
+  return `<image class="job-plan-drawing" href="${escapeHtml(page.preview_url)}" x="0" y="0" width="${width}" height="${height}" preserveAspectRatio="none" aria-hidden="true"/>`;
+}
+
 export function renderPage(plan, page, options = {}) {
   // Largest room first, so a room traced inside a bigger one (a kitchen inside a shop) is drawn on top of it.
   const outlines = (plan.outlines || [])
@@ -243,7 +272,8 @@ export function renderPage(plan, page, options = {}) {
     .map((room) => Number(room.final_w_m2))
     .filter(Number.isFinite);
   const bounds = options.bounds || pageBounds(page, outlines, options.windows);
-  const traced = outlines.filter((outline) => outline.line_style !== "dotted");
+  // A sliver (narrower than 600 mm everywhere) is drawn as its numbered marker only (first-run plan, Task 5.2).
+  const traced = outlines.filter((outline) => outline.line_style !== "dotted" && !outline.sliver);
   // Sizes are set against the widest floor shown, so labels and walls match from floor to floor.
   const scaleWidth = options.scaleWidth || bounds.width;
   const wall = wallWidth(traced, scaleWidth);
@@ -301,7 +331,7 @@ export function renderPage(plan, page, options = {}) {
       const points = outline.points.map((point) => `${point[0]},${point[1]}`).join(" ");
       const level = outline.level ? `, ${escapeHtml(outline.level)}` : "";
       const detail = [roomDetail(room, options.shadeLoads), notCooled(outline, room) ? "not cooled" : ""].filter(Boolean).join(" · ");
-      const size = !silent && outline.label_point ? labelSize(outline, name, scaleWidth, detail) : null;
+      const size = !silent && !outline.sliver && outline.label_point ? labelSize(outline, name, scaleWidth, detail) : null;
       let marker = "";
       if (!size && !silent) {
         let row = unlabelled.find((item) => item.name === name);
@@ -312,6 +342,7 @@ export function renderPage(plan, page, options = {}) {
         marker = outlineMarker(outline.label_point || centreOf(outline.points), row.number, scaleWidth);
       }
       labels.push(size ? outlineLabel(outline.label_point, name, size, outline.room_id) : marker);
+      if (outline.sliver) return "";
       // The room's outline is drawn again in the line layer above every room, so a later room's fill can't hide it.
       const lineClasses = ["job-plan-line", ...classes.split(" ").filter((name) => ["assumed", "estimated", "selected", "ask"].includes(name)).map((name) => `line-${name}`)].join(" ");
       lines.push({ on: /line-(selected|ask)/.test(lineClasses), html: `<polygon class="${lineClasses}" points="${points}" aria-hidden="true"/>` });
@@ -375,12 +406,14 @@ export function renderPage(plan, page, options = {}) {
   const windowMarks = marks.map(({ window, start, end, label, anchor, text }) => `<g class="job-window ${window.state}" data-window-mark="${escapeHtml(window.mark)}" role="img" aria-label="${escapeHtml(window.mark)}: ${window.state === "placed" ? "on the wall" : "not on a wall"}"><line class="${window.state === "placed" ? "win-placed" : "win-missing"}" x1="${start[0]}" y1="${start[1]}" x2="${end[0]}" y2="${end[1]}"/>${text ? `<text class="job-window-label" x="${label[0]}" y="${label[1]}" text-anchor="${anchor}" dominant-baseline="middle" style="font-size:${fontSize.toFixed(1)}px">${escapeHtml(text)}</text>` : ""}</g>`).join("");
   const count = seen.size;
   const summary = `${count} room${count === 1 ? "" : "s"}${total > 0 && !options.shadeLoads ? ` · ${fmt(total)} m²` : ""}`;
-  const title = `<figcaption><span class="job-plan-level">${escapeHtml(heading || `Plan page ${page.page}`)}</span><span class="job-plan-summary">${escapeHtml(summary)}</span></figcaption>`;
+  const drawing = pageDrawing(page);
+  const toggle = drawing ? `<label class="job-plan-drawing-toggle"><input type="checkbox" data-plan-drawing-toggle${drawingShown() ? " checked" : ""}> Show the drawing</label>` : "";
+  const title = `<figcaption><span class="job-plan-level">${escapeHtml(heading || `Plan page ${page.page}`)}</span><span class="job-plan-summary">${escapeHtml(summary)}</span>${toggle}</figcaption>`;
   const small = unlabelled.length
     ? `<p class="job-plan-small"><span>Numbered on the plan:</span> ${unlabelled.map((row) => `<span class="job-plan-chip" data-plan-key="${row.number}"><b class="job-plan-key-num" aria-hidden="true">${row.number}</b>${escapeHtml(row.name)}${row.detail ? ` <small>${escapeHtml(row.detail)}</small>` : ""}</span>`).join(" ")}</p>`
     : "";
   const accessibleName = outlines.map((outline) => shownName(outline, heading)).join(", ");
-  return `<figure class="job-plan-page" data-page="${escapeHtml(String(page.page))}"${options.hidden ? " hidden" : ""}>${title}<svg class="job-plan" viewBox="${bounds.x} ${bounds.y} ${bounds.width} ${bounds.height}"${options.widthShare && options.widthShare < 0.999 ? ` style="width:${(options.widthShare * 100).toFixed(1)}%"` : ""} role="${options.desk ? "group" : "img"}" aria-label="Plan page ${page.page}${page.title ? `: ${escapeHtml(page.title)}` : ""}${accessibleName ? `, rooms: ${escapeHtml(accessibleName)}` : ""}" xmlns="http://www.w3.org/2000/svg"><defs><pattern id="${patternId}" width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><line x1="0" y1="0" x2="0" y2="8" stroke="#9AAAB3" stroke-width="2"/></pattern></defs><g class="job-plan-walls">${walls}</g>${polygons}${lineLayer}${windowMarks}<g class="job-plan-labels">${labels.join("")}</g></svg>${small}</figure>`;
+  return `<figure class="job-plan-page${drawing ? " has-drawing" : ""}" data-page="${escapeHtml(String(page.page))}"${options.hidden ? " hidden" : ""}>${title}<svg class="job-plan" viewBox="${bounds.x} ${bounds.y} ${bounds.width} ${bounds.height}"${options.widthShare && options.widthShare < 0.999 ? ` style="width:${(options.widthShare * 100).toFixed(1)}%"` : ""} role="${options.desk ? "group" : "img"}" aria-label="Plan page ${page.page}${page.title ? `: ${escapeHtml(page.title)}` : ""}${accessibleName ? `, rooms: ${escapeHtml(accessibleName)}` : ""}" xmlns="http://www.w3.org/2000/svg"><defs><pattern id="${patternId}" width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><line x1="0" y1="0" x2="0" y2="8" stroke="#9AAAB3" stroke-width="2"/></pattern></defs>${drawing}<g class="job-plan-walls">${walls}</g>${polygons}${lineLayer}${windowMarks}<g class="job-plan-labels">${labels.join("")}</g></svg>${small}</figure>`;
 }
 
 export function planSvg(

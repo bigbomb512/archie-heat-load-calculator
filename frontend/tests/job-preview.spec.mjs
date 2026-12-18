@@ -1526,7 +1526,8 @@ test("real plan fixture draws only clear outlines, hatches refrigeration, and li
 }) => {
   await realContractPreview(page, needsAreaFixture);
   await page.goto(`/?preview=1#/job/${needsAreaFixture.status.id}/drawings`);
-  await expect(page.locator(".job-plan image")).toHaveCount(0);
+  // 18 Dec 2026 (first-run plan, Task 5.2): the page's drawing may sit under the rooms, faded, as the only image.
+  await expect(page.locator(".job-plan image:not(.job-plan-drawing)")).toHaveCount(0);
   await expect(
     page.locator(
       '.job-plan polygon[data-room-id="room-use:unassigned-level:coolroom"]',
@@ -1540,7 +1541,7 @@ test("real plan fixture draws only clear outlines, hatches refrigeration, and li
   const barRow = page.locator(".job-room-table tr").filter({ hasText: "Bar" });
   await expect(barRow).toContainText("No outline");
   await expect(barRow).toContainText("Type the area");
-  await expect(page.locator(".job-plan image")).toHaveCount(0);
+  await expect(page.locator(".job-plan image:not(.job-plan-drawing)")).toHaveCount(0);
   await expect(page.locator(".job-plan polygon.assumed")).toHaveCount(0);
 });
 
