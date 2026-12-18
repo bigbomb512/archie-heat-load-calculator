@@ -59,6 +59,12 @@ class PlanTidyTests(unittest.TestCase):
         self.assertEqual(len(out), 6, "points are moved, never removed: windows are placed by edge number")
         self.assertTrue(all(close(point[1], 310) for point in out[2:]), out)
 
+    def test_a_step_that_holds_a_window_is_kept(self):
+        # Turramurra W17 sits on a 129 mm edge: taking the step out would draw the window at zero length.
+        step = [(0, 0), (400, 0), (400, 300), (300, 300), (300, 310), (0, 310)]
+        out = by_id(plan_tidy.tidy_floor([{**room("r", step), "window_edges": {3}}], MM))["r"]
+        self.assertTrue(close(out[3][1], 300) and close(out[4][1], 310), out)
+
     def test_large_area_change_keeps_original(self):
         # Closing a 140 mm gap would grow the 1 m x 1 m cupboard by 7%: it keeps its traced shape.
         cupboard = [(0, 0), (100, 0), (100, 100), (0, 100)]

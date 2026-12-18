@@ -64,6 +64,17 @@ class JobPlanServiceTests(unittest.TestCase):
         self.assertTrue(all(a[0] == b[0] or a[1] == b[1] for a, b in zip(drawn, drawn[1:])), drawn)
         self.assertEqual(trace["points_image_px"], wobbly)
 
+    def test_an_edge_holding_a_saved_window_keeps_its_length(self):
+        step = [[0, 0], [400, 0], [400, 300], [300, 300], [300, 310], [0, 310]]
+        candidates = [{"key": "bed", "label": "Bed", "include": True, "status": "calculated"}]
+        trace = _trace("bed", "Bed", "agreed", trace_id="t-bed", points_image_px=step,
+                       calibration={"status": "agreed", "mm_per_px": 10})
+        windows = {"placed": [{"mark": "W17", "trace_id": "t-bed", "edge_index": 3, "tag_position": {"page": 1, "x": 300, "y": 305}}]}
+        with patch.object(job_plan_service, "_read_windows", return_value=windows):
+            result, _ = self.plan(candidates, [trace])
+        drawn = result["outlines"][0]["points"]
+        self.assertEqual((drawn[3][1], drawn[4][1]), (300, 310))
+
     def test_a_room_narrower_than_600_mm_everywhere_is_a_sliver(self):
         # The sample house's Alfresco: a strip a few hundred millimetres deep is drawn as its numbered marker only.
         candidates = [{"key": key, "label": key.title(), "include": True, "status": "calculated"} for key in ("strip", "bed")]

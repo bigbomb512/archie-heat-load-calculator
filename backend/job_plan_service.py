@@ -324,7 +324,8 @@ def _get(web, project):
                          "line_style": AREA_BASIS[basis][1], "area_basis": basis,
                          "kind": room["kind"], "state": room["state"], "source": source,
                          "trace_id": trace.get("trace_id"), "_mm_per_px": calibration.get("mm_per_px")})
-    _tidy_outlines(outlines)
+    saved_windows = _read_windows(project)
+    _tidy_outlines(outlines, saved_windows)
 
     outlined = {row["room_id"] for row in outlines}
     # Names given on the quick-fix screen are shown in place of the drawing's label ("name" stays the label: it is the
@@ -365,7 +366,7 @@ def _get(web, project):
     return {"project_id": project["id"], "status": status, "rooms": rooms,
             "joined_rooms": joined_rooms,
             "room_use_options": {key: row["label"] for key, row in load_taxonomy()["categories"].items()},
-            "outlines": outlines, "pages": pages, "windows": _plan_windows(_read_windows(project), traces),
+            "outlines": outlines, "pages": pages, "windows": _plan_windows(saved_windows, traces),
             "rooms_without_outline": [row for row in rooms if row["room_id"] not in outlined],
             "rooms_not_on_plan": _rooms_not_on_plan(project),
             "area_basis_labels": {key: {"label": label, "line_style": style}
@@ -375,11 +376,15 @@ def _get(web, project):
             "final_report": final}
 
 
-def _tidy_outlines(outlines):
+def _tidy_outlines(outlines, saved_windows=None):
     """Squares up the drawn outlines page by page (plan_tidy: display only; traces, areas and the load keep the traced
     points). Each page uses its traces' median scale. A room narrower than 600 mm everywhere (no point inside it 300 mm
     from its edge: the sample house's Alfresco strip) is a sliver, drawn as its numbered marker only."""
     from backend import plan_tidy
+    window_edges = {}
+    for row in (saved_windows or {}).get("placed") or []:
+        if isinstance(row, dict) and isinstance(row.get("edge_index"), int):
+            window_edges.setdefault(row.get("trace_id"), set()).add(row["edge_index"])
     by_page = {}
     for outline in outlines:
         outline["sliver"] = False
@@ -388,7 +393,9 @@ def _tidy_outlines(outlines):
         scales = sorted(number for number in (_number(row.pop("_mm_per_px", None)) for row in rows) if number)
         if not scales:
             continue
-        tidied = plan_tidy.tidy_floor([{"id": index, "points": row["points"]} for index, row in enumerate(rows)],
+        tidied = plan_tidy.tidy_floor([{"id": index, "points": row["points"],
+                                        "window_edges": window_edges.get(row.get("trace_id"), set())}
+                                       for index, row in enumerate(rows)],
                                       scales[len(scales) // 2])
         for row, tidy in zip(rows, tidied):
             row["points"] = [[round(x, 2), round(y, 2)] for x, y in tidy["points"]]

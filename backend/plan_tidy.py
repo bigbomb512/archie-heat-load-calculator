@@ -19,7 +19,8 @@ _H, _V, _S = "h", "v", "s"
 
 
 def tidy_floor(rooms, mm_per_px):
-    """[{"id", "points": [[x, y], ...]}] in image pixels -> the same ids, in order, with tidied points."""
+    """[{"id", "points": [[x, y], ...], "window_edges": {edge numbers}}] in image pixels -> the same ids, in order,
+    with tidied points."""
     try:
         mm_per_px = float(mm_per_px)
     except (TypeError, ValueError):
@@ -32,8 +33,10 @@ def tidy_floor(rooms, mm_per_px):
     open_shapes = [points[:-1] if shut else points for points, shut in zip(shapes, closed)]
     theta = _main_direction(open_shapes)
     # A room whose shared-wall tidy changes it too much falls back to its own straightened shape, then to its trace.
-    shared = _tidy(open_shapes, theta, mm_per_px, with_neighbours=True)
-    alone = _tidy(open_shapes, theta, mm_per_px, with_neighbours=False)
+    # Edges that hold a window keep their length: a step taken out there would draw the window at zero length.
+    keep = [{edge for edge in row.get("window_edges") or () if isinstance(edge, int)} for row in rooms]
+    shared = _tidy(open_shapes, theta, mm_per_px, keep, with_neighbours=True)
+    alone = _tidy(open_shapes, theta, mm_per_px, keep, with_neighbours=False)
     out = []
     for row, original, shut, *choices in zip(rooms, shapes, closed, shared, alone):
         tidied = original
@@ -49,7 +52,7 @@ def tidy_floor(rooms, mm_per_px):
     return out
 
 
-def _tidy(shapes, theta, mm_per_px, with_neighbours):
+def _tidy(shapes, theta, mm_per_px, keep, with_neighbours):
     """Every room's points turned onto the floor's main directions and tidied, still in that turned frame."""
     turned = [[_rotate(point, -theta) for point in points] for points in shapes]
     px = lambda mm: mm / mm_per_px
@@ -60,8 +63,8 @@ def _tidy(shapes, theta, mm_per_px, with_neighbours):
     if with_neighbours:
         _close_gaps(turned, kinds, px(GAP_MM))
         _share_corners(turned, locked, px(CORNER_MM))
-    for points, kind in zip(turned, kinds):
-        _take_out_steps(points, kind, px(STEP_MM))
+    for points, kind, kept in zip(turned, kinds, keep):
+        _take_out_steps(points, kind, px(STEP_MM), kept)
     return turned
 
 
@@ -238,7 +241,7 @@ def _share_corners(shapes, locked, reach):
                     shapes[room][vertex][axis] = target
 
 
-def _take_out_steps(points, kinds, short):
+def _take_out_steps(points, kinds, short, keep=frozenset()):
     """A short edge between two parallel runs going the same way is a step in one straight wall: the shorter run moves
     onto the longer one's line. A short spike (two short edges meeting at a sharp point) is pulled back to its base.
     Points stay; the step's edge becomes zero length."""
@@ -251,7 +254,7 @@ def _take_out_steps(points, kinds, short):
         runs = _runs(kinds, kind)
         run_of = {edge: index for index, run in enumerate(runs) for edge in run}
         for edge in range(n):
-            if length(edge) == 0 or length(edge) > short or kinds[edge] == kind:
+            if length(edge) == 0 or length(edge) > short or kinds[edge] == kind or edge in keep:
                 continue
             before, after = (edge - 1) % n, (edge + 1) % n
             if before not in run_of or after not in run_of or run_of[before] == run_of[after]:
@@ -268,6 +271,8 @@ def _take_out_steps(points, kinds, short):
                 points[vertex][axis] = value
     for vertex in range(n):
         before, after = (vertex - 1) % n, vertex
+        if before in keep or after in keep:
+            continue
         if 0 < length(before) <= short and 0 < length(after) <= short:
             a, p, b = points[(vertex - 1) % n], points[vertex], points[(vertex + 1) % n]
             u, v = (a[0] - p[0], a[1] - p[1]), (b[0] - p[0], b[1] - p[1])
