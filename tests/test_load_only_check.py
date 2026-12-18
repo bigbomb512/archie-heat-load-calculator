@@ -183,6 +183,20 @@ class SimplifyRoomsTests(unittest.TestCase):
         self.assertEqual(counts["overlapping"], 0)
         self.assertEqual(len(rows[1]["edges"]), len(rows[1]["points_image_px"]))   # an open ring: one edge per corner
 
+    def test_a_squared_box_keeps_its_own_area_and_is_cut_back(self):
+        # The rough box of a robe can be bigger than the app allows a robe (132 Old South Head Rd, 18 Dec 2026: a
+        # 28.8 m² Wir boxed to 37.7 m², over the 30 m² limit, so the app left it out). A squared box keeps the area.
+        bed = [[20, 0], [30, 0], [30, 10], [20, 10]]
+        robe = [[0, 0], [20, 0], [20, 4], [4, 4], [4, 20], [0, 20]]       # 144 px², its rough box 400 px²
+        rows, counts = simplify_rooms([record("Bed", bed, page=1), record("Wir", robe, page=1)], {"bed"},
+                                      others="square-clipped", cooled_shape="keep")
+        box = Polygon(rows[1]["points_image_px"])
+        self.assertLessEqual(box.area, Polygon(robe).area + 1e-6)
+        self.assertGreater(box.area, 0)
+        self.assertLess(box.intersection(Polygon(bed)).area, 1e-6)
+        self.assertEqual(rows[0]["points_image_px"], bed)
+        self.assertEqual(counts["rough"], 1)
+
     def test_every_new_outline_is_wound_as_the_trace_was(self):
         # The app reads a trace wound the other way as having no area (sample house: BATH, ENS, WC, Garage...).
         def signed(points):
