@@ -52,28 +52,33 @@ def _walls(rooms, mm_per_px):
         ux, uy = math.cos(angle), math.sin(angle)
         offset = -uy * a[0] + ux * a[1]
         start, end = sorted((ux * a[0] + uy * a[1], ux * b[0] + uy * b[1]))
+        ends = (offset, -uy * b[0] + ux * b[1])
         for group in groups:
             turn = abs(group[0] - angle)
             if min(turn, math.pi - turn) > math.radians(SAME_WAY_DEG):
                 continue
             gx, gy = math.cos(group[0]), math.sin(group[0])
-            g_offset = -gy * a[0] + gx * a[1]
+            g_ends = (-gy * a[0] + gx * a[1], -gy * b[0] + gx * b[1])
+            g_offset = sum(g_ends) / 2
             g_start, g_end = sorted((gx * a[0] + gy * a[1], gx * b[0] + gy * b[1]))
-            faces = [o for o, _ in group[4]] + [g_offset]
+            # Both ends of every face within the limit of every other: no chaining, and no faces that splay apart.
+            faces = [o for row in group[6] for o in row] + list(g_ends)
             # Every face in a wall within the limit of every other, not just of the moving middle (no chaining).
             if max(faces) - min(faces) <= gap and g_start <= group[2][1] + snap and g_end >= group[2][0] - snap:
                 group[2] = [min(group[2][0], g_start), max(group[2][1], g_end)]
                 group[3].add(room_id)
                 group[5].add(_side(centres.get(room_id), group[0], g_offset))
                 group[4].append((g_offset, end - start))
+                group[6].append(g_ends)
                 total = sum(length for _, length in group[4])
                 group[1] = sum(o * length for o, length in group[4]) / total
                 break
         else:
-            groups.append([angle, offset, [start, end], {room_id}, [(offset, end - start)],
-                           {_side(centres.get(room_id), angle, offset)}])
+            middle = sum(ends) / 2
+            groups.append([angle, middle, [start, end], {room_id}, [(middle, end - start)],
+                           {_side(centres.get(room_id), angle, middle)}, [ends]])
     walls = []
-    for angle, offset, (start, end), ids, _, sides in groups:
+    for angle, offset, (start, end), ids, _, sides, _ in groups:
         ux, uy = math.cos(angle), math.sin(angle)
         point = lambda along: (ux * along - uy * offset, uy * along + ux * offset)
         walls.append((LineString([point(start - snap), point(end + snap)]), ids, sides))
@@ -112,10 +117,11 @@ def network(rooms, mm_per_px):
     for index, space in enumerate(spaces):
         holders[index] = [room_id for room_id, shape in own.items() if shape.intersection(space).area >= 0.5 * space.area]
     for room_id, shape in shapes.items():
-        # A piece counts when it holds 5% of the room or a space's worth of floor (MIN_SPACE_M2), so a room cut into
-        # many small pieces is split, not missing.
+        # A piece of the room: a space holding 5% of it, or a space lying mostly (80%) inside it, so a room cut into
+        # many small pieces is split, while a neighbour's space that just overlaps its edge isn't a piece.
         parts = sorted((index for index, space in enumerate(spaces)
-                        if shape.intersection(space).area >= min(0.05 * shape.area, MIN_SPACE_M2 * px2_per_m2)),
+                        if shape.intersection(space).area >= 0.05 * shape.area
+                        or shape.intersection(space).area >= 0.8 * space.area),
                        key=lambda index: -shape.intersection(spaces[index]).area)
         if not parts:
             outcome["missing"].append(room_id)
@@ -159,6 +165,10 @@ def main(argv=None):
     parser.add_argument("jobs", nargs="+", type=Path)
     parser.add_argument("--json", type=Path)
     args = parser.parse_args(argv)
+    if args.json:
+        target = args.json.resolve()
+        if "web_review" in target.parts or any(target == job.resolve() or job.resolve() in target.parents for job in args.jobs):
+            parser.error("--json must not be inside a saved job or the saved jobs' folder")
     everything = {}
     for folder in args.jobs:
         try:

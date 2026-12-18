@@ -1,5 +1,6 @@
 import unittest
 
+from tools import wall_network_check
 from tools.wall_network_check import network, page_report
 
 MM_PER_PX = 10.0          # 1 px = 10 mm: a 300 px edge is 3 m
@@ -51,6 +52,23 @@ class WallNetworkTests(unittest.TestCase):
         rooms = [{"id": "big", "points": box(0, 0, 2100, 600)}] + \
             [{"id": f"strip{i}", "points": box(100 * i, 0, 100 * i + 100, 600)} for i in range(21)]
         self.assertIn("big", network(rooms, MM_PER_PX)["rooms"]["split"])
+
+    def test_neighbours_on_one_wall_are_not_split(self):
+        # Codex: two big rooms traced 150 mm into each other each overlapped the other's space by 0.75 m² and counted as split.
+        result = network([{"id": "a", "points": box(0, 0, 1000, 1000)},
+                          {"id": "b", "points": box(985, 0, 1985, 1000)}], MM_PER_PX)
+        self.assertEqual(result["reproduced"], 2)
+
+    def test_faces_that_splay_apart_stay_two_walls(self):
+        # Codex: faces 100 mm apart at one end and 800 mm at the other became one wall.
+        result = network([{"id": "a", "points": box(0, 0, 300, 1000)},
+                          {"id": "b", "points": [[310, 0], [610, 0], [680, 1000], [380, 1000]]}], MM_PER_PX)
+        self.assertEqual(result["shared_walls"], 0)
+        self.assertIn("a", result["rooms"]["reproduced"])
+
+    def test_the_json_file_may_not_go_into_a_job(self):
+        with self.assertRaises(SystemExit):
+            wall_network_check.main(["/tmp/out/web_review/JOB", "--json", "/tmp/out/web_review/JOB/reviewer_room_geometry.json"])
 
     def test_same_named_rooms_are_both_counted(self):
         report = page_report([{"trace_id": "t1", "room_label": "Bedroom", "part_index": 1, "calibration": {"mm_per_px": 10},

@@ -142,6 +142,12 @@ def simplify_rooms(records, cooled, others="rough"):
                 # Two old walls can land on one box edge: a window there beats "no glass" (a bigger load, never smaller).
                 glazed = {opening.get("edge_index") for opening in simpler["openings"] if isinstance(opening, dict)}
                 simpler["openings_none_edges"] = [index for index in simpler["openings_none_edges"] if index not in glazed]
+        if "openings_none_edges" in simpler:
+            # The app records "no glass" only on outside or mall walls; a mark that lands elsewhere is dropped (more
+            # glass, never less).
+            boundaries = {edge["index"]: edge["boundary"] for edge in simpler["edges"]}
+            simpler["openings_none_edges"] = [index for index in simpler["openings_none_edges"]
+                                              if boundaries.get(index) in {"external", "mall"}]
         rows.append(simpler)
     # Only overlaps the boxes made: a WIR traced inside its bedroom overlapped before.
     new_pairs = _overlap_pairs(rows) - _overlap_pairs(records)
@@ -154,9 +160,14 @@ def _room_kw(components):
 
 
 def compare(as_saved, load_only):
+    before = as_saved.get("choices") or {}
+    after = load_only.get("choices")
+    left_out = sorted(key for key, include in before.items() if include and not (after or {}).get(key, False)) \
+        if after is not None else []
     for name, result in (("as saved", as_saved), ("load only", load_only)):
         if result.get("error") or result.get("crashed") or not isinstance(result.get("total_kw"), (int, float)):
-            return {"skipped": f"{name}: {result.get('error') or result.get('crashed') or 'no total'}"[:300]}
+            skipped = {"skipped": f"{name}: {result.get('error') or result.get('crashed') or 'no total'}"[:300]}
+            return {**skipped, "rooms_left_out": left_out} if left_out else skipped
     saved, simple = float(as_saved["total_kw"]), float(load_only["total_kw"])
     moved = []
     for name, components in sorted((as_saved.get("rooms") or {}).items()):
@@ -164,9 +175,6 @@ def compare(as_saved, load_only):
         if before > 0 and abs(after - before) / before * 100 > ROOM_MOVE_PCT:
             moved.append({"name": name, "saved_kw": round(before, 2), "load_only_kw": round(after, 2),
                           "change_pct": round((after - before) / before * 100, 1)})
-    before = as_saved.get("choices") or {}
-    after = load_only.get("choices") or {}
-    left_out = sorted(key for key, include in before.items() if include and not after.get(key, False))
     return {"rooms_left_out": left_out, "kw_saved": round(saved, 2), "kw_load_only": round(simple, 2), "change_kw": round(simple - saved, 2),
             "change_pct": round((simple - saved) / saved * 100, 1) if saved else None,
             "dropped": simple < saved, "rooms_moved": moved}
@@ -223,9 +231,9 @@ def worker(job_dir, project_file, out_file, cooled_file=None, others="rough"):
         paths = model._paths(project)
         scope = model._room_scope_state(paths, model._read(paths["current_set"], {}))
         rows = calculation_service._rows(scope, baseline["choices"] if baseline else quick_fix_service.cooled_choices(root))
+        result["choices"] = baseline_choices(rows)      # before confirming: confirming fails if the app drops every room
         model._confirm_room_scope(paths, {"reviewer": "Load-only check", "rows": rows,
                                           "candidate_fingerprint": scope.get("candidate_fingerprint", "")})
-        result["choices"] = baseline_choices(rows)
         result.update(_report_summary(model._calculate(web, project, scope="full")))
     except BaseException as error:          # a job that can't be calculated is itself a finding
         result["error"] = f"{type(error).__name__}: {error}"[:400]
@@ -276,6 +284,8 @@ def check(job_id, output, others="rough"):
 def _print(row):
     if row.get("skipped"):
         print(f"{row['job'][:48]:48}  skipped: {row['skipped']}")
+        if row.get("rooms_left_out"):
+            print(f"    the app left out (a box now overlaps a neighbour): {', '.join(row['rooms_left_out'])}")
         return
     flag = "  DROP" if row["dropped"] else ""
     print(f"{row['job'][:48]:48}  {row['kw_saved']:6.2f} kW -> {row['kw_load_only']:6.2f} kW "

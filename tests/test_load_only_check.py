@@ -151,6 +151,21 @@ class SimplifyRoomsTests(unittest.TestCase):
                          {"total_kw": 9, "rooms": {}, "choices": {"living": False, "bed": True, "garage": False}})
         self.assertEqual(result["rooms_left_out"], ["living"])
 
+    def test_no_glazing_stays_only_on_outside_walls(self):
+        # Codex: a no-glazing mark on an outside piece moved onto a box edge classed inside, which the app rejects.
+        closed = [[0, 0], [500, 0], [1000, 0], [1000, 100], [0, 100], [0, 0]]
+        edges = [{"index": 0, "boundary": "internal"}, {"index": 1, "boundary": "external"}] + \
+            [{"index": i, "boundary": "internal"} for i in (2, 3, 4)]
+        new = simplify_rooms([record("Bed", closed, edges, openings_none_edges=[1])], {"bed"})[0][0]
+        boundaries = {edge["index"]: edge["boundary"] for edge in new["edges"]}
+        self.assertTrue(all(boundaries[index] in {"external", "mall"} for index in new["openings_none_edges"]))
+
+    def test_rooms_are_named_even_when_the_app_leaves_out_all_of_them(self):
+        result = compare({"total_kw": 10, "rooms": {}, "choices": {"living": True, "garage": False}},
+                         {"error": "ValueError: Include at least one room", "choices": {"living": False, "garage": False}})
+        self.assertIn("skipped", result)
+        self.assertEqual(result["rooms_left_out"], ["living"])
+
     def test_a_room_without_an_area_is_kept(self):
         rows, counts = simplify_rooms([record("Hall", [[0, 0], [5, 5]])], {"hall"})
         self.assertEqual(rows[0]["points_image_px"], [[0, 0], [5, 5]])
