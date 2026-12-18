@@ -197,6 +197,23 @@ class SimplifyRoomsTests(unittest.TestCase):
                 for row, before in zip(rows, (bed, points)):
                     self.assertGreater(signed(row["points_image_px"]) * signed(before), 0, (others, shape, row["room_label"]))
 
+    def test_a_cooled_room_inside_a_rough_box_is_never_covered(self):
+        # Codex: a cut that would leave a hole was filled back in, covering the bedroom inside the garage.
+        bed = [[3, 4], [7, 4], [7, 8], [3, 8], [3, 4]]
+        garage = [[0, 0], [10, 0], [10, 10], [7, 10], [7, 3], [3, 3], [3, 10], [0, 10], [0, 0]]
+        rows, _ = simplify_rooms([record("Bed", bed, page=1), record("Garage", garage, page=1)], {"bed"},
+                                 others="rough-clipped", cooled_shape="keep")
+        self.assertLess(Polygon(rows[1]["points_image_px"]).buffer(0).intersection(Polygon(bed)).area, 1e-6)
+
+    def test_only_traces_in_use_cut_their_neighbours(self):
+        # Codex: an out-of-date trace of the bedroom, which the app ignores, cut the garage in two.
+        bed = record("Bed", [[-30, 0], [0, 0], [0, 100], [-30, 100], [-30, 0]], page=1)
+        stale = {**record("Bed", [[40, 0], [50, 0], [50, 100], [40, 100], [40, 0]], page=1), "trace_id": "t-old"}
+        garage = record("Garage", [[0, 0], [100, 0], [100, 100], [0, 100], [0, 0]], page=1)
+        rows, _ = simplify_rooms([bed, stale, garage], {"bed"}, others="rough-clipped", cooled_shape="keep",
+                                 in_use={"t-Bed", "t-Garage"})
+        self.assertAlmostEqual(Polygon(rows[2]["points_image_px"]).area, 10000, places=4)
+
     def test_a_room_without_an_area_is_kept(self):
         rows, counts = simplify_rooms([record("Hall", [[0, 0], [5, 5]])], {"hall"})
         self.assertEqual(rows[0]["points_image_px"], [[0, 0], [5, 5]])

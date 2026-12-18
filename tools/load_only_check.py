@@ -136,11 +136,13 @@ def _cut_back(box, cooled_area, like):
     if not pieces:
         return like
     biggest = max(pieces, key=lambda piece: piece.area)
+    if biggest.interiors:
+        return like          # a cooled room lies inside it: a trace can't hold a hole, so it stays as traced
     corners = [[float(x), float(y)] for x, y in list(biggest.exterior.coords)[:-1]]
     return corners + [corners[0]] if len(like) > 1 and list(like[0]) == list(like[-1]) else corners
 
 
-def simplify_rooms(records, cooled, others="rough", cooled_shape="square"):
+def simplify_rooms(records, cooled, others="rough", cooled_shape="square", in_use=None):
     """(new records, counts): cooled rooms (by room id, or by name) squared, others rough; a trace without an area is
     kept as saved. others="keep" leaves every room that isn't cooled exactly as traced; cooled_shape="keep" leaves every
     cooled room exactly as traced. Counts also how many rooms overlap another that didn't before, which a squared L can do to the room in its notch."""
@@ -158,6 +160,8 @@ def simplify_rooms(records, cooled, others="rough", cooled_shape="square"):
     cooled_areas = defaultdict(list)
     if others == "rough-clipped":
         for row in records:
+            if in_use is not None and row.get("trace_id") not in in_use:
+                continue          # an out-of-date trace the app ignores: only traces in use cut a rough box back
             ring = cooled_outline(row) if is_cooled(row) else []
             if len(ring) >= 3 and Polygon(ring).buffer(0).area > 0:
                 cooled_areas[row.get("page")].append(Polygon(ring).buffer(0))
@@ -278,8 +282,11 @@ def worker(job_dir, project_file, out_file, cooled_file=None, others="rough", co
         if baseline:
             path = root / "reviewer_room_geometry.json"
             artifact = json.loads(path.read_text(encoding="utf-8"))
+            from backend import reviewer_room_geometry_service
+            in_use = {row.get("trace_id") for row in
+                      reviewer_room_geometry_service.current_records(reviewer_room_geometry_service._paths(project))}
             artifact["records"], result["shapes"] = simplify_rooms(artifact.get("records") or [],
-                                                                   set(baseline["cooled"]), others, cooled_shape)
+                                                                   set(baseline["cooled"]), others, cooled_shape, in_use)
             path.write_text(json.dumps(artifact, indent=2), encoding="utf-8")
         # As the app's own calculation does first (calculation_service, model_and_calculate): windows on the rooms as
         # they are now, then the model rebuilt when its inputs are out of date.
