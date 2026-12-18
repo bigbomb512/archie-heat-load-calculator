@@ -95,6 +95,10 @@ def _coverage(answer, todos, windows, dwelling, typical, weather):
         people = cell("people", "People, equipment", "stop", "Not included yet")
     elif state in {"none", "working"}:
         people = cell("people", "People, equipment", "todo", "Not worked out yet")
+    elif typical and dwelling:
+        # A house uses typical people and equipment values by design; nothing on the page could close a "not checked"
+        # (PR D decision, 18 Dec 2026). Other buildings still check theirs.
+        people = cell("people", "People, equipment", "ok", "Typical values")
     elif typical:
         people = cell("people", "People, equipment", "todo", "Typical values, not checked")
     else:
@@ -497,6 +501,46 @@ def _outline_overlaps(root):
     return rows if isinstance(rows, list) else []
 
 
+def _site_items(site_row, weather_row, status):
+    """The site address and the weather location, answered on the spot: one card when both are open. Without the
+    imported list of weather locations there is nothing to choose from, so the weather stays a link to Job details."""
+    locations = list(status.get("weather_locations") or [])
+    pick = (weather_row or {}).get("location") or status.get("weather_ai_pick") or ""
+    items = []
+    if status.get("weather_location"):
+        # A location chosen on Review or Job details is the user's answer: not asked again. (Choosing one changes the
+        # weather input, so the load already reads as out of date until it is updated.)
+        weather_row = None
+    if weather_row and not locations:
+        items.append(_item("weather", "weather", "check",
+                           f"Confirm the weather location ({pick or 'the selected location'}, picked automatically)",
+                           "Check that this location suits the site.", "details", actions=(_link("details", "Check the weather"),)))
+        weather_row = None
+    if not site_row and not weather_row:
+        return items
+    action = {"type": "site"}
+    if site_row and weather_row:
+        title, label = "Confirm the site", "Confirm site"
+        detail = "Archie found these on the drawings. Change them if they're wrong, then confirm."
+    elif site_row:
+        title, label = "Confirm the site address", "Confirm the address"
+        detail = "Archie found this address on the drawings. Change it if it's wrong, then confirm."
+    else:
+        title, label = "Confirm the weather location", "Confirm the weather"
+        detail = f"Archie picked {pick} as the nearest listed weather location. Change it if it doesn't suit the site."
+    action["label"] = label
+    # Saving the address or the location changes the weather input's note (weather_pick_service.effective), so the
+    # load goes out of date: the confirm updates it straight away, in the phase the out-of-date item would use.
+    action["phase"] = "full" if status.get("phase2_complete") or status.get("results_ready") else "phase1_base_room"
+    if site_row:
+        action["address"] = status.get("address") or status.get("found_site") or ""
+    if weather_row:
+        action["weather"] = pick
+        action["weather_locations"] = locations
+    items.append(_item("site", "site", "check", title, detail, "details", actions=(action,)))
+    return items
+
+
 def _other_items(drawing, supervisor, result, rooms, status, overlaps=()):
     items = []
     room_by_label = {str(row.get("name") or "").casefold(): row for row in rooms}
@@ -552,6 +596,7 @@ def _other_items(drawing, supervisor, result, rooms, status, overlaps=()):
                            "The roof plan couldn't be lined up with these floors, so they are taken as under the storey above.",
                            "rooms", actions=(_link("fix" if fix else "rooms", "Check the roof"),)))
     findings = 0
+    site_row = weather_row = None
     for row in result.get("items") or []:
         kind, topic = row.get("kind"), str(row.get("topic") or "")
         if kind == "to_find" and "PDF review" in topic:
@@ -566,18 +611,19 @@ def _other_items(drawing, supervisor, result, rooms, status, overlaps=()):
                                title, _plain_count(row.get("text") or "Equipment details need checking."), "operating",
                                actions=(_link("operating", "See the equipment"),)))
         elif kind == "not_set" and "site" in topic.casefold():
-            items.append(_item("site", "site", "check", "Confirm the site address",
-                               str(row.get("text") or "The address needs checking."), "details",
-                               actions=(_link("details", "Check the address"),)))
+            site_row = row
         elif kind == "assumed" and "weather" in topic.casefold():
-            pick = status.get("weather_ai_pick") or status.get("weather_location") or "the selected location"
-            items.append(_item("weather", "weather", "check",
-                               f"Confirm the weather location ({pick}, picked automatically)",
-                               "Check that this location suits the site.", "details", actions=(_link("details", "Check the weather"),)))
+            weather_row = row
+    items.extend(_site_items(site_row, weather_row, status))
     if findings:
+        # Only findings that would set people, lights, equipment or room areas reach here (result_status_service); the rest stay
+        # in the Read page's detail.
+        one = findings == 1
         items.append(_item("drawing-findings", "drawing_findings", "check",
-                           f"{findings} drawing findings haven't been reviewed", "Review the findings from the drawings.",
-                           "drawings", actions=(_link("drawings", "Review findings"),)))
+                           f"{findings} {'finding' if one else 'findings'} from the drawings could change the load",
+                           f"{'It' if one else 'They'} would set people, lights, equipment or room areas. Accept or reject "
+                           f"{'it' if one else 'them'} under “What the AI is doing” on the Read page.",
+                           "drawings", actions=(_link("drawings", "See the finding" if one else "See the findings"),)))
     return items
 
 

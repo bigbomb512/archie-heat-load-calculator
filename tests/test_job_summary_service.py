@@ -155,8 +155,65 @@ class SummaryTests(unittest.TestCase):
         self.assertTrue({"drawing_task", "model_gap", "equipment", "drawing_findings", "site", "weather"} <= kinds)
         self.assertEqual(next(row for row in summary["todos"] if row["kind"] == "drawing_task")["actions"][0]["body"], {"action": "retry"})
         self.assertEqual(next(row for row in summary["todos"] if row["kind"] == "drawing_findings")["title"],
-                         "3 drawing findings haven't been reviewed")
+                         "3 findings from the drawings could change the load")
         self.assertIn("typical values", summary["completeness"]["text"])
+
+    def test_one_finding_that_sets_an_input_is_a_plain_question(self):
+        summary = self.summary([room("office", "Office")], result={"items": [
+            {"kind": "to_find", "topic": "PDF review", "text": "1 finding(s) from the drawings could set people, lights or equipment"}]})
+        item = next(row for row in summary["todos"] if row["kind"] == "drawing_findings")
+        self.assertEqual(item["title"], "1 finding from the drawings could change the load")
+        self.assertEqual(item["detail"], "It would set people, lights, equipment or room areas. Accept or reject it under "
+                                         "“What the AI is doing” on the Read page.")
+        self.assertEqual(item["actions"][0]["label"], "See the finding")
+
+    SITE = {"kind": "not_set", "topic": "Site", "text": "The site address isn't confirmed."}
+    WEATHER = {"kind": "assumed", "topic": "Weather", "text": "Design days for Sydney, picked by the AI", "location": "Sydney"}
+    PLACES = {"address": "27 Kurrajong Close, Pennant Hills NSW 2120", "weather_locations": ["Melbourne", "Sydney"]}
+
+    def site_todos(self, items, status):
+        summary = self.summary([room("office", "Office")], result={"items": items}, status=status)
+        return [row for row in summary["todos"] if row["kind"] in {"site", "weather"}]
+
+    def test_site_and_weather_are_one_card_answered_on_the_spot(self):
+        [item] = self.site_todos([self.SITE, self.WEATHER], self.PLACES)
+        self.assertEqual((item["id"], item["kind"], item["title"]), ("site", "site", "Confirm the site"))
+        self.assertEqual(item["detail"], "Archie found these on the drawings. Change them if they're wrong, then confirm.")
+        self.assertEqual(item["actions"], [{"type": "site", "label": "Confirm site", "phase": "full",
+                                            "address": "27 Kurrajong Close, Pennant Hills NSW 2120",
+                                            "weather": "Sydney", "weather_locations": ["Melbourne", "Sydney"]}])
+
+    def test_only_the_address_open(self):
+        [item] = self.site_todos([self.SITE], self.PLACES)
+        self.assertEqual(item["title"], "Confirm the site address")
+        self.assertEqual(item["actions"][0], {"type": "site", "label": "Confirm the address", "phase": "full",
+                                              "address": "27 Kurrajong Close, Pennant Hills NSW 2120"})
+
+    def test_only_the_weather_open(self):
+        [item] = self.site_todos([self.WEATHER], self.PLACES)
+        self.assertEqual(item["title"], "Confirm the weather location")
+        self.assertEqual(item["actions"][0], {"type": "site", "label": "Confirm the weather", "phase": "full",
+                                              "weather": "Sydney", "weather_locations": ["Melbourne", "Sydney"]})
+
+    def test_a_found_address_is_offered_when_none_is_typed(self):
+        [item] = self.site_todos([self.SITE], {"address": "", "found_site": "27 Kurrajong Close"})
+        self.assertEqual(item["actions"][0]["address"], "27 Kurrajong Close")
+
+    def test_a_chosen_weather_location_is_not_asked_again(self):
+        self.assertEqual(self.site_todos([self.WEATHER], {**self.PLACES, "weather_location": "Sydney"}), [])
+
+    def test_before_the_full_load_the_confirm_updates_the_building_load(self):
+        summary = self.summary([room("office", "Office")], result={"items": [self.SITE]},
+                               status={**self.PLACES, "phase2_complete": False})
+        self.assertEqual(next(row for row in summary["todos"] if row["kind"] == "site")["actions"][0]["phase"], "phase1_base_room")
+
+    def test_without_the_location_list_the_weather_stays_a_link(self):
+        [item] = self.site_todos([self.WEATHER], {"weather_ai_pick": "Sydney"})
+        self.assertEqual((item["kind"], item["actions"][0]["type"]), ("weather", "link"))
+
+    def test_no_findings_item_without_an_open_input_finding(self):
+        summary = self.summary([room("office", "Office")], result={"items": []})
+        self.assertFalse([row for row in summary["todos"] if row["kind"] == "drawing_findings"])
 
     def test_stale_is_first_and_phase_depends_on_status(self):
         for phase2, expected in ((True, "full"), (False, "phase1_base_room")):

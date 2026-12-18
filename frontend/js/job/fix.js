@@ -12,6 +12,9 @@ function number(value, digits = 1) {
     : String(Number(Number(value).toFixed(digits)));
 }
 
+// A room the plan can't count until it is answered (job_plan_service._room_state): it leads the table.
+const NEEDS = { needs_use: "Needs a use", needs_area: "Needs an area" };
+
 function roomRow(room, uses) {
   const id = escapeHtml(room.room_id);
   const renamed = room.name !== room.label;
@@ -28,7 +31,8 @@ function roomRow(room, uses) {
   return `<tr data-room="${id}">
     <th scope="row"><input class="job-fix-name" data-field="name" value="${escapeHtml(room.name)}" maxlength="80" aria-label="Name of ${escapeHtml(room.label)}">
       ${renamed ? `<small class="job-row-source">On the drawings: ${escapeHtml(room.label)}</small>` : ""}
-      ${room.level ? `<small class="job-row-source">${escapeHtml(room.level)}</small>` : ""}</th>
+      ${room.level ? `<small class="job-row-source">${escapeHtml(room.level)}</small>` : ""}
+      ${NEEDS[room.state] ? `<small class="job-fix-needs">${NEEDS[room.state]}</small>` : ""}</th>
     <td><select data-field="use" aria-label="Use of ${escapeHtml(room.name)}"><option value="">${room.use_id ? "" : "Choose a use"}</option>${useOptions}</select></td>
     <td><input class="job-fix-number" data-field="area_m2" type="number" min="0.5" max="20000" step="0.1" inputmode="decimal" value="${number(room.area_m2)}" aria-label="Area of ${escapeHtml(room.name)} in m²">
       ${room.area_label ? `<small class="job-row-source">${escapeHtml(room.area_label)}</small>` : ""}</td>
@@ -89,7 +93,16 @@ function windowRow(target, label, summary, fix, data) {
 }
 
 function content(data, projectId) {
-  const rooms = data.rooms.map((room) => roomRow(room, data.uses)).join("");
+  const needy = data.rooms.filter((room) => NEEDS[room.state]);
+  const others = data.rooms.filter((room) => !NEEDS[room.state]);
+  const rows = (list) => list.map((room) => roomRow(room, data.uses)).join("");
+  const head = `<thead><tr><th scope="col">Room</th><th scope="col">Use</th><th scope="col">Area m²</th><th scope="col">People</th><th scope="col">Cooled</th></tr></thead>`;
+  // With rooms to answer, the rest fold away (closed); every row stays in the form, so Save sends folded changes too.
+  const roomTables = !needy.length
+    ? `<div class="job-table-wrap"><table class="job-fix-table">${head}<tbody>${rows(others) || `<tr><td colspan="5">No rooms yet.</td></tr>`}</tbody></table></div>`
+    : `<div class="job-table-wrap"><table class="job-fix-table">${head}<tbody>${rows(needy)}</tbody></table></div>
+       ${others.length ? `<details class="job-fix-other" data-fix-other-rooms><summary>Other rooms (${others.length})</summary>
+         <div class="job-table-wrap"><table class="job-fix-table">${head}<tbody>${rows(others)}</tbody></table></div></details>` : ""}`;
   const windowRooms = data.rooms.filter((room) => room.windows.count > 0);
   const windows = [
     windowRow("*", "Every window", null, data.every_window || {}, data),
@@ -101,10 +114,7 @@ function content(data, projectId) {
     <form id="job-fix-form" novalidate>
       <section class="job-panel" aria-labelledby="fix-rooms-title">
         <h2 id="fix-rooms-title">Rooms</h2>
-        <div class="job-table-wrap"><table class="job-fix-table">
-          <thead><tr><th scope="col">Room</th><th scope="col">Use</th><th scope="col">Area m²</th><th scope="col">People</th><th scope="col">Cooled</th></tr></thead>
-          <tbody>${rooms || `<tr><td colspan="5">No rooms yet.</td></tr>`}</tbody>
-        </table></div>
+        ${roomTables}
       </section>
       <section class="job-panel" aria-labelledby="fix-windows-title">
         <h2 id="fix-windows-title">Windows</h2>

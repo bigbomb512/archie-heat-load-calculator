@@ -27,14 +27,17 @@ const screen = (status = doneStatus) => ({
   status,
 });
 
-async function openFix(page, { status = doneStatus, save, calculation } = {}) {
+async function openFix(page, { status = doneStatus, save, calculation, extraRooms = [] } = {}) {
   const calls = { saves: [], calculations: [] };
   await page.route("**/api/projects", (route) => route.fulfill({ json: [{ id: projectId, name: "Fix job", ...status }] }));
   await page.route("**/api/job-plan?**", (route) => route.fulfill({ json: { project_id: projectId, status, pages: [], outlines: [], rooms: [], final_report: {}, phase1_report: {} } }));
   await page.route("**/api/job-status?**", (route) => route.fulfill({ json: status }));
   await page.route("**/api/result-status?**", (route) => route.fulfill({ json: {} }));
   await page.route("**/api/job-summary?**", (route) => route.fulfill({ json: { answer: { state: "current", total_kw: 12 }, todos: [], counts: { by_step: {} } } }));
-  await page.route("**/api/quick-fix?**", (route) => route.fulfill({ json: screen(status) }));
+  await page.route("**/api/quick-fix?**", (route) => {
+    const data = screen(status);
+    return route.fulfill({ json: { ...data, rooms: [...data.rooms, ...extraRooms] } });
+  });
   await page.route("**/api/quick-fix", (route) => {
     calls.saves.push(route.request().postDataJSON());
     return save ? save(route) : route.fulfill({ json: { applied: ["Living is shown as Lounge."] } });
@@ -207,4 +210,36 @@ test("after a save, only later edits count as unsaved", async ({ page }) => {
 test("the windows section says inside blinds are recorded but not counted", async ({ page }) => {
   await openFix(page);
   await expect(page.locator("#job-fix-form")).toContainText("Inside blinds and curtains are recorded but not counted in the load");
+});
+
+// PR D (Phase 4): rooms that still need an answer come first; the rest fold under "Other rooms (N)".
+const wir = { room_id: "r-wir", label: "Wir", name: "Wir", level: "First Floor", area_m2: null, area_label: "", use_id: "", people: null,
+              kind: "comfort", can_cool: true, cooled: false, state: "needs_use", windows: { count: 0, area_m2: 0, glass: [], blinds: [], shade: [] }, window_fix: {} };
+const study = { ...wir, room_id: "r-study", label: "Study", name: "Study", use_id: "living", area_m2: null, cooled: true, state: "needs_area" };
+
+test("rooms needing an answer come first and the rest fold", async ({ page }) => {
+  const calls = await openFix(page, { extraRooms: [wir, study] });
+  const rows = page.locator("#job-fix-form tr[data-room]");
+  await expect(rows.nth(0)).toHaveAttribute("data-room", "r-wir");
+  await expect(rows.nth(1)).toHaveAttribute("data-room", "r-study");
+  await expect(page.locator('tr[data-room="r-wir"]')).toContainText("Needs a use");
+  await expect(page.locator('tr[data-room="r-study"]')).toContainText("Needs an area");
+  const other = page.locator("details[data-fix-other-rooms]");
+  await expect(other.locator("summary")).toHaveText("Other rooms (3)");
+  await expect(other).not.toHaveAttribute("open", "");
+  await expect(living(page)).toBeHidden();
+  // Save still sends every changed row, folded or not.
+  await page.locator('tr[data-room="r-wir"] [data-field="use"]').selectOption("bedroom");
+  await other.locator("summary").click();
+  await living(page).locator('[data-field="area_m2"]').fill("31.5");
+  await other.locator("summary").click();
+  await page.locator("#job-fix-save").click();
+  await expect.poll(() => calls.saves.length).toBe(1);
+  expect(calls.saves[0].rooms).toEqual([{ room_id: "r-wir", use: "bedroom" }, { room_id: "r-living", area_m2: 31.5 }]);
+});
+
+test("with nothing to answer every room is shown as before", async ({ page }) => {
+  await openFix(page);
+  await expect(page.locator("details[data-fix-other-rooms]")).toHaveCount(0);
+  await expect(living(page)).toBeVisible();
 });

@@ -7,6 +7,13 @@ import { getJson, sendJson } from "./api.js";
 const MAX_FAILED_CHECKS = 3;
 export async function runCalculation(projectId, phase, reviewer, onWait = () => {}) {
   let job = await sendJson("/api/job-calculation", { project_id: projectId, phase, reviewer });
+  // The server hands back a run already going instead of starting one (job_runner): it read the inputs as they were.
+  // A building load that is already current is also answered "deduplicated", with status done (calculation_service.
+  // start): nothing is running then, so only a reused run still queued or running counts.
+  const deduplicated = Boolean(job.deduplicated) && ["queued", "running"].includes(job.status);
+  // That run's own phase: polling can later see another run (a finished full run hands off to an automatic building
+  // load refresh, job_runner maybe_start_phase1), so keep the one the server first answered with.
+  const reusedPhase = deduplicated ? job.phase : undefined;
   const started = Date.now();
   let failedChecks = 0;
   while (["queued", "running"].includes(job.status)) {
@@ -21,7 +28,7 @@ export async function runCalculation(projectId, phase, reviewer, onWait = () => 
     }
   }
   if (job.status !== "done") throw new Error(job.error || "The load didn't update.");
-  return job;
+  return { ...job, deduplicated, reusedPhase };
 }
 
 // A finished calculation's worker is still saving the view the pages read for a few seconds, and until it has, the
@@ -37,13 +44,14 @@ export async function waitForFreshView(projectId) {
     } catch {
       // A failed check says nothing about the figures: not known yet, so ask again (it counts toward the limit).
     }
-    if (summary && !summary.view_updating) return true;
+    // The summary itself (truthy), so a caller can also see whether the load is out of date again.
+    if (summary && !summary.view_updating) return summary;
     if (attempt < FRESH_WAIT.tries) await new Promise((resolve) => setTimeout(resolve, FRESH_WAIT.ms));
   }
   return false;
 }
 
-// runCalculation, then wait for the fresh view. Resolves true when the new figures are readable, false when the wait ran out.
+// runCalculation, then wait for the fresh view. Resolves the fresh summary (truthy) when the new figures are readable, false when the wait ran out.
 export async function runCalculationAndWait(projectId, phase, reviewer, onWait) {
   await runCalculation(projectId, phase, reviewer, onWait);
   return waitForFreshView(projectId);

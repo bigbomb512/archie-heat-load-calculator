@@ -4,7 +4,7 @@ Each item says what it is, what kind of gap it is, and which tab fixes it:
 - placeholder  a generic value waiting for the licensed source (AIRAH DA09 weather and appliance data);
 - typical      a typical value used because the drawings and answers don't give one (room densities, ratings);
 - assumed      a method chosen by default (e.g. kitchen exhaust replaced through the conditioned space);
-- to_find      an item on the What-we-need-to-find list without an answer, or a finding still to review;
+- to_find      an item on the What-we-need-to-find list without an answer, or an open finding that would set an input;
 - not_set      an input the calculation needs that nobody has set (site address, what is above the tenancy).
 Read-only: it gathers from the result and the answer files and changes nothing.
 """
@@ -13,6 +13,8 @@ import json
 from pathlib import Path
 
 
+# Findings whose acceptance applies room areas or outlines to the calculation (skill_workflow_service.decide).
+AREA_FINDINGS = {"scanned_printed_areas", "room_boundaries_areas"}
 ORDER = {"to_find": 0, "not_set": 1, "assumed": 2, "typical": 3, "placeholder": 4}
 # The calculation uses a room's own value only from these origins; anything else falls back to the room type's typical
 # value (ai.ai_preliminary._resolved_internal_value), so it is listed as typical.
@@ -41,8 +43,12 @@ def _item(kind, topic, text, tab, detail=""):
 
 
 def _typed_at_start(project, root):
-    """The user typed the site address on the check screen (a job that went through Start, with a confirmed address):
-    they confirmed it themselves. Only this line reads it; the calculation's site basis is unchanged."""
+    """The user confirmed the site address themselves: typed on the check screen (a job that went through Start, with a
+    confirmed address), or confirmed on Review ("Confirm site", job_setup.json). Only this line reads it; the
+    calculation's site basis is unchanged."""
+    setup = _read(root / "job_setup.json", {})
+    if isinstance(setup, dict) and setup.get("address_confirmed") is True and str(setup.get("address") or "").strip():
+        return True
     if "start_status" not in project:
         return False
     return bool(str(_read(root / "site_location_resolution.json", {}).get("confirmed_address") or "").strip())
@@ -59,15 +65,15 @@ def gather(web, project):
         items.append(_item("placeholder", "Weather", "Generic Australian design day, not specific to this site (AIRAH DA09 pending).", "project"))
     elif (basis.get("design_day") or {}).get("origin") == "design_temperature_table_ai_picked_location":
         day = basis["design_day"]
-        items.append(_item("assumed", "Weather", f"Design days for {day.get('location', '')}, picked by the AI from the "
-                                                 "site details; choose the location on the Project tab to confirm it.",
-                           "project", day.get("label", "")))
+        items.append({**_item("assumed", "Weather", f"Design days for {day.get('location', '')}, picked by the AI from the "
+                                                    "site details; choose the location on the Project tab to confirm it.",
+                              "project", day.get("label", "")), "location": day.get("location", "")})
     elif (basis.get("design_day") or {}).get("origin") == "design_temperature_table_nearest_location":
         day = basis["design_day"]
-        items.append(_item("assumed", "Weather", f"Design days for {day.get('location', '')}, the nearest listed location "
+        items.append({**_item("assumed", "Weather", f"Design days for {day.get('location', '')}, the nearest listed location "
                                                  f"({day.get('distance_km', 0):g} km), from the AIRAH Technical Handbook (2007)"
                                                  + ("; it is far from the site, so check it suits." if day.get("far_from_site") else "."),
-                           "project", day.get("label", "")))
+                           "project", day.get("label", "")), "location": day.get("location", "")})
     months = (basis.get("design_day") or {}).get("months") or {}
     if months and not months.get("calculated"):
         items.append(_item("assumed", "Seasons", "Only the summer design day is calculated: no monthly temperatures are "
@@ -189,10 +195,17 @@ def gather(web, project):
     for row in open_needs:
         items.append(_item("to_find", row["value"].get("target", ""), f"{str(row['value'].get('field', '')).replace('_', ' ')}: "
                                                                       f"{row['value'].get('why', '')}", "drawings", row["value"].get("where_to_look", "")))
-    open_findings = [row for row in review.get("findings", []) if row.get("subskill_id") != "information_needs"
+    # Only a finding whose acceptance sets an input is still to find: people, lights, equipment
+    # (finding_inputs_service), or room areas and outlines (skill_workflow_service.decide applies these on accepting).
+    # Sheet identities, revision records, naming notes and site clues change no load (user, 16 Dec 2026), so they stay
+    # in the Read page's detail.
+    from backend import finding_inputs_service
+    open_findings = [row for row in review.get("findings", [])
+                     if (finding_inputs_service.applies(row) or row.get("subskill_id") in AREA_FINDINGS)
                      and row.get("status") not in {"accepted", "rejected"}]
     if open_findings:
-        items.append(_item("to_find", "PDF review", f"{len(open_findings)} finding(s) from the drawings are still to review; they aren't in the number.", "drawings"))
+        items.append(_item("to_find", "PDF review", f"{len(open_findings)} finding(s) from the drawings could set people, lights, "
+                                                    "equipment or room areas; they aren't in the number until accepted.", "drawings"))
 
     # What is above the tenancy.
     try:

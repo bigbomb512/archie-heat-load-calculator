@@ -62,7 +62,12 @@ class CoverageTests(unittest.TestCase):
         self.assertEqual(cells()["site"]["text"], "Sydney design day")
         self.assertEqual(cells(todos=[{"kind": "weather"}])["site"]["tone"], "warn")
         self.assertEqual(cells({**ANSWER, "state": "building_only"})["people"]["tone"], "stop")
-        self.assertEqual(cells(typical=True)["people"]["text"], "Typical values, not checked")
+        # PR D decision, 18 Dec 2026: for a house, typical people and equipment values are the method, not a gap, so
+        # the tile no longer reads as an open item that nothing on the page can close. Other buildings still check them.
+        self.assertEqual(cells(typical=True)["people"]["text"], "Typical values")
+        self.assertEqual(cells(typical=True)["people"]["tone"], "ok")
+        self.assertEqual(cells(typical=True, dwelling=False)["people"]["text"], "Typical values, not checked")
+        self.assertEqual(cells(typical=True, dwelling=False)["people"]["tone"], "todo")
         self.assertEqual(cells()["people"]["tone"], "ok")
 
 

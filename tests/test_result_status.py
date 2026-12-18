@@ -64,6 +64,40 @@ class GatherTests(unittest.TestCase):
         self.assertIn(("typical", "Windows"), texts)
         self.assertEqual({row["topic"] for row in items if row["kind"] == "placeholder"} - {"Equipment"}, {"Weather", "Sun"})
 
+    def test_findings_that_set_no_input_are_not_to_find(self):
+        # The sample house (16 Dec 2026): sheet identities, revision records, naming notes and site clues. None of
+        # them changes the load, so none is on the to-find list; they stay in the AI detail on the Read page.
+        def rows(subskill, field, count):
+            return [{"id": f"{subskill}:{field}:{index}", "subskill_id": subskill, "field": field, "status": "proposed"}
+                    for index in range(count)]
+        findings = (rows("page_inventory", "sheet_identity", 9) + rows("revision_history", "revision", 10)
+                    + rows("room_identity_use", "naming_note", 7) + rows("site_clue_extraction", "site", 3))
+        result = self._gather_with_findings(findings)
+        self.assertFalse([row for row in result["items"] if row["topic"] == "PDF review"])
+
+    def test_an_open_finding_that_sets_an_input_is_still_to_find(self):
+        findings = [{"id": "occupancy_seating:occupancy:0", "subskill_id": "occupancy_seating", "field": "occupancy", "status": "proposed"},
+                    {"id": "occupancy_seating:occupancy:1", "subskill_id": "occupancy_seating", "field": "occupancy", "status": "accepted"},
+                    {"id": "page_inventory:sheet_identity:0", "subskill_id": "page_inventory", "field": "sheet_identity", "status": "proposed"}]
+        items = [row for row in self._gather_with_findings(findings)["items"] if row["topic"] == "PDF review"]
+        self.assertEqual(len(items), 1)
+        self.assertIn("1 finding(s)", items[0]["text"])
+
+    def test_open_area_and_outline_findings_are_still_to_find(self):
+        # Accepting these applies room areas or outlines (skill_workflow_service.decide), so they change the load.
+        findings = [{"id": "scanned_printed_areas:pages:0", "subskill_id": "scanned_printed_areas", "field": "pages", "status": "proposed"},
+                    {"id": "room_boundaries_areas:rooms:0", "subskill_id": "room_boundaries_areas", "field": "rooms", "status": "proposed"},
+                    {"id": "room_boundaries_areas:rooms:1", "subskill_id": "room_boundaries_areas", "field": "rooms", "status": "accepted"}]
+        items = [row for row in self._gather_with_findings(findings)["items"] if row["topic"] == "PDF review"]
+        self.assertEqual(len(items), 1)
+        self.assertIn("2 finding(s)", items[0]["text"])
+
+    def _gather_with_findings(self, findings):
+        with tempfile.TemporaryDirectory() as folder, \
+                patch.object(skill_workflow_service, "get", return_value={"answers": {}, "findings": findings}), \
+                patch.object(job_service, "job_setup", return_value={"above": "roof"}):
+            return status.gather(None, {"id": "j", "review_dir": folder})
+
     def test_a_room_topped_up_to_its_equipment_allowance_is_listed_as_typical(self):
         with tempfile.TemporaryDirectory() as folder, patch.object(skill_workflow_service, "get", return_value={}), \
                 patch.object(job_service, "job_setup", return_value={"above": "roof"}):
@@ -148,8 +182,10 @@ class TypedSiteAddressTests(unittest.TestCase):
     """An address typed on the check screen is the user's own confirmation: no "isn't confirmed" line for it. The
     calculation's own site basis (design_conditions_basis) is left as it is."""
 
-    def site_lines(self, project, confirmed_address):
+    def site_lines(self, project, confirmed_address, setup=None):
         with tempfile.TemporaryDirectory() as folder:
+            if setup is not None:
+                write(folder, "job_setup.json", setup)
             write(folder, "hourly_ai_preliminary_load_report.json", {"design_conditions_basis": {
                 "site": {"confirmed": False, "address": confirmed_address, "basis": "", "label": "Site location not confirmed"}}})
             if confirmed_address:
@@ -163,6 +199,15 @@ class TypedSiteAddressTests(unittest.TestCase):
 
     def test_address_left_to_archie_still_needs_confirming(self):
         self.assertEqual(self.site_lines({"start_status": "started"}, ""), ["The site address isn't confirmed."])
+
+    def test_address_confirmed_on_review_needs_no_confirming(self):
+        # Review's "Confirm site" (PR D): an older job too. The mark is in job_setup.json, which no load reads.
+        self.assertEqual(self.site_lines({}, "", setup={"address": "27 Kurrajong Close, Pennant Hills NSW 2120",
+                                                         "address_confirmed": True}), [])
+
+    def test_a_blank_address_is_never_confirmed(self):
+        self.assertEqual(self.site_lines({}, "", setup={"address": "", "address_confirmed": True}),
+                         ["The site address isn't confirmed."])
 
     def test_older_job_is_unchanged(self):
         # A job from before the check screen keeps the line until its site is located, as it always did.

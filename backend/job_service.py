@@ -98,6 +98,12 @@ def save_job_setup(project, data):
     for key, limit in (("name", 160), ("address", 300)):
         if key in data:
             updated[key] = " ".join(str(data.get(key) or "").split())[:limit]
+    # "Confirm site" on Review marks the address as the user's own; a different address needs confirming again. Only
+    # the review list reads the mark (result_status_service): the calculation's site basis is unchanged.
+    if data.get("address_confirmed") is True:
+        updated["address_confirmed"] = bool(updated.get("address"))
+    elif "address" in data and updated.get("address") != current.get("address"):
+        updated["address_confirmed"] = False
     if "building_type" in data:
         value = str(data.get("building_type") or "")
         if value and value not in BUILDING_TYPES:
