@@ -18,7 +18,7 @@ class SimplifyRoomsTests(unittest.TestCase):
         rows, counts = simplify_rooms([record("BED 1", L_SHAPE), record("Garage", L_SHAPE)], {"bed 1"})
         self.assertAlmostEqual(Polygon(rows[0]["points_image_px"]).area, 300, places=4)
         self.assertAlmostEqual(Polygon(rows[1]["points_image_px"]).area, 400, places=4)
-        self.assertEqual(counts, {"squared": 1, "rough": 1, "unchanged": 0, "overlapping": 2})   # same place, same page
+        self.assertEqual(counts, {"squared": 1, "rough": 1, "unchanged": 0, "overlapping": 0})   # overlapped as traced already
         self.assertEqual(rows[0]["calibration"], {"x": 1})
         self.assertEqual(rows[0]["trace_id"], "t-BED 1")
 
@@ -86,6 +86,13 @@ class SimplifyRoomsTests(unittest.TestCase):
         rows, counts = simplify_rooms([record("BED 1", L_SHAPE), record("Garage", L_SHAPE)], {"bed 1"}, others="keep")
         self.assertEqual(rows[1]["points_image_px"], L_SHAPE)
         self.assertEqual((counts["squared"], counts["rough"], counts["unchanged"]), (1, 0, 1))
+
+    def test_an_overlap_already_traced_is_not_counted(self):
+        # A WIR traced inside its bedroom overlaps before and after; only overlaps the boxes make count.
+        bed = [[0, 0], [40, 0], [40, 40], [0, 40]]
+        wir = [[0, 0], [10, 0], [10, 10], [0, 10]]
+        _, counts = simplify_rooms([record("Bed", bed, page=1), record("Wir", wir, page=1)], {"bed", "wir"})
+        self.assertEqual(counts["overlapping"], 0)
 
     def test_a_room_without_an_area_is_kept(self):
         rows, counts = simplify_rooms([record("Hall", [[0, 0], [5, 5]])], {"hall"})

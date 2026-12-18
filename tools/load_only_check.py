@@ -78,26 +78,25 @@ def _nearest_edge(old_points, index, new_points):
     return min(range(len(new_points)), key=score)
 
 
-def _overlapping(rows):
-    """How many boxed rooms cover more than 5% of another room on the same page (the smaller room's area)."""
+def _overlap_pairs(rows):
+    """Pairs (i, j) of rooms on the same page where one covers more than 5% of the other (the smaller's area)."""
     shapes = []
-    for row in rows:
+    for index, row in enumerate(rows):
         ring = row.get("points_image_px") or []
         shape = Polygon(ring).buffer(0) if len(ring) >= 3 else None
         if shape is not None and shape.area > 0:
-            shapes.append((row.get("page"), shape))
-    hits = set()
-    for i, (page, shape) in enumerate(shapes):
-        for j in range(i + 1, len(shapes)):
-            other_page, other = shapes[j]
+            shapes.append((index, row.get("page"), shape))
+    pairs = set()
+    for n, (i, page, shape) in enumerate(shapes):
+        for j, other_page, other in shapes[n + 1:]:
             if page == other_page and shape.intersection(other).area > 0.05 * min(shape.area, other.area):
-                hits.update((i, j))
-    return len(hits)
+                pairs.add((i, j))
+    return pairs
 
 
 def simplify_rooms(records, cooled, others="rough"):
     """(new records, counts): cooled rooms (by room id, or by name) squared, others rough; a trace without an area is
-    kept as saved. others="keep" leaves every room that isn't cooled exactly as traced. Counts also how many rooms now overlap another, which a squared L can do to the room in its notch."""
+    kept as saved. others="keep" leaves every room that isn't cooled exactly as traced. Counts also how many rooms overlap another that didn't before, which a squared L can do to the room in its notch."""
     cooled_names = {_key(value) for value in cooled}
     rows, counts = [], {"squared": 0, "rough": 0, "unchanged": 0}
     for row in records:
@@ -122,7 +121,9 @@ def simplify_rooms(records, cooled, others="rough"):
                                    if isinstance(opening, dict) and type(opening.get("edge_index")) is int else opening
                                    for opening in row["openings"]]
         rows.append(simpler)
-    counts["overlapping"] = _overlapping(rows)
+    # Only overlaps the boxes made: a WIR traced inside its bedroom overlapped before.
+    new_pairs = _overlap_pairs(rows) - _overlap_pairs(records)
+    counts["overlapping"] = len({index for pair in new_pairs for index in pair})
     return rows, counts
 
 
