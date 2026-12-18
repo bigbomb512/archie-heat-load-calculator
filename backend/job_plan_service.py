@@ -377,10 +377,12 @@ def _get(web, project):
 
 def _tidy_outlines(outlines):
     """Squares up the drawn outlines page by page (plan_tidy: display only; traces, areas and the load keep the traced
-    points). Each page uses its traces' median scale."""
+    points). Each page uses its traces' median scale. A room narrower than 600 mm everywhere (no point inside it 300 mm
+    from its edge: the sample house's Alfresco strip) is a sliver, drawn as its numbered marker only."""
     from backend import plan_tidy
     by_page = {}
     for outline in outlines:
+        outline["sliver"] = False
         by_page.setdefault(outline["page"], []).append(outline)
     for rows in by_page.values():
         scales = sorted(number for number in (_number(row.pop("_mm_per_px", None)) for row in rows) if number)
@@ -391,6 +393,10 @@ def _tidy_outlines(outlines):
         for row, tidy in zip(rows, tidied):
             row["points"] = [[round(x, 2), round(y, 2)] for x, y in tidy["points"]]
             row["label_point"] = _label_point(row["points"])
+            try:
+                row["sliver"] = Polygon(row["points"]).buffer(-300 / scales[len(scales) // 2]).is_empty
+            except (ValueError, TypeError):
+                pass
     for outline in outlines:
         outline.pop("_mm_per_px", None)
 

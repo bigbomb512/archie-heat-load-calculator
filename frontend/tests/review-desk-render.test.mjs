@@ -293,3 +293,26 @@ test("a room is drawn not cooled from its state, so the person's Cool it wins ov
     assert.ok(!classes("bed").includes("not-cooled"));
   }
 });
+test("plan draws the drawing beneath rooms, with a toggle, when the page's render matches the traces", () => {
+  const page = { ...plan.pages[0], preview_url: "/api/artifact?project_id=j&artifact=a&b", preview_width_px: 2977, preview_height_px: 2105, preview_matches_vector_coordinates: true };
+  const html = renderPage(plan, page, { desk: true });
+  const svg = html.slice(html.indexOf("<svg"));
+  assert.match(svg, /<image class="job-plan-drawing" href="\/api\/artifact\?project_id=j&amp;artifact=a&amp;b" x="0" y="0" width="2977" height="2105" preserveAspectRatio="none"/);
+  assert.ok(svg.indexOf("job-plan-drawing") < svg.indexOf("job-plan-walls"), "the drawing comes before the walls and rooms");
+  assert.match(html, /<figure class="job-plan-page has-drawing"/);
+  assert.match(html, /<label class="job-plan-drawing-toggle"><input type="checkbox" data-plan-drawing-toggle checked> Show the drawing<\/label>/);
+});
+test("plan has no drawing or toggle without a matching render", () => {
+  for (const page of [plan.pages[0], { ...plan.pages[0], preview_url: "/x.png", preview_width_px: 10, preview_height_px: 10, preview_matches_vector_coordinates: false }]) {
+    const html = renderPage(plan, page, { desk: true });
+    assert.doesNotMatch(html, /job-plan-drawing|has-drawing/);
+  }
+});
+test("a sliver room is drawn as its numbered marker only, and still counted", () => {
+  const strip = { room_id: "strip", name: "Alfresco", page: 1, trace_id: "trace-strip", points: [[30, 0], [330, 0], [330, 4], [30, 4]], label_point: [180, 2], state: "done", line_style: "solid", sliver: true };
+  const withStrip = { ...plan, rooms: [...plan.rooms, { room_id: "strip", name: "Alfresco", display_name: "Alfresco", level: "Ground", area_m2: 1.2, has_outline: true }], outlines: [...plan.outlines, strip] };
+  const html = renderPage(withStrip, plan.pages[0], { desk: true });
+  assert.doesNotMatch(html, /points="30,0 330,0 330,4 30,4"/);
+  assert.match(html, /data-plan-key="1"><b class="job-plan-key-num" aria-hidden="true">1<\/b>Alfresco/);
+  assert.match(html, /2 rooms · 17\.2 m²/);
+});

@@ -64,6 +64,16 @@ class JobPlanServiceTests(unittest.TestCase):
         self.assertTrue(all(a[0] == b[0] or a[1] == b[1] for a, b in zip(drawn, drawn[1:])), drawn)
         self.assertEqual(trace["points_image_px"], wobbly)
 
+    def test_a_room_narrower_than_600_mm_everywhere_is_a_sliver(self):
+        # The sample house's Alfresco: a strip a few hundred millimetres deep is drawn as its numbered marker only.
+        candidates = [{"key": key, "label": key.title(), "include": True, "status": "calculated"} for key in ("strip", "bed")]
+        scale = {"status": "agreed", "mm_per_px": 10}
+        traces = [_trace("strip", "Strip", "agreed", points_image_px=[[0, 0], [500, 0], [500, 50], [0, 50]], calibration=scale),
+                  _trace("bed", "Bed", "agreed", points_image_px=[[0, 100], [400, 100], [400, 400], [0, 400]], calibration=scale)]
+        result, _ = self.plan(candidates, traces)
+        slivers = {row["room_id"]: row["sliver"] for row in result["outlines"]}
+        self.assertEqual(slivers, {"strip": True, "bed": False})
+
     def test_area_basis_labels_area_only_estimates_and_remainders(self):
         candidates = [{"key": "a", "label": "A", "include": True, "status": "calculated"},
                       {"key": "b", "label": "B", "include": True, "status": "calculated"},
@@ -272,6 +282,28 @@ class CachedFreshnessTests(unittest.TestCase):
             self.assertNotEqual(before, job_files.signature(root, [str(pdf)]))
             self.assertIn(str(root / "runs" / "p.json"), {row[0] for row in before})
 
+
+
+class JobPlanRouteTests(unittest.TestCase):
+    """/api/job-plan is open to viewers; the drawing's render is an editor-only file (/api/artifact), so a viewer's plan
+    carries no drawing rather than a broken image (first-run plan, Task 5.2)."""
+
+    def call(self, role):
+        from backend import web_app
+        payload = {"pages": [{"page": 1, "preview_url": "/api/artifact?project_id=p1&artifact=s.png",
+                              "preview_matches_vector_coordinates": True}], "outlines": []}
+        request = SimpleNamespace(path="/api/job-plan?project_id=p1", _identity=lambda: None)
+        with patch.object(web_app, "project_by_id", return_value={"id": "p1", "review_dir": "/nowhere"}), \
+                patch.object(web_app.security, "require_project_role", return_value=role), \
+                patch.object(job_plan_service, "get", return_value=payload):
+            return web_app.api_job_plan(request)
+
+    def test_viewer_gets_no_drawing(self):
+        self.assertEqual([row["preview_url"] for row in self.call("viewer")["pages"]], [""])
+
+    def test_editor_gets_the_drawing(self):
+        self.assertEqual([row["preview_url"] for row in self.call("editor")["pages"]],
+                         ["/api/artifact?project_id=p1&artifact=s.png"])
 
 
 class PlanWindowSpanTests(unittest.TestCase):
