@@ -168,6 +168,29 @@ class UsualMinutesReviewTests(unittest.TestCase):
             minutes = read_timeline.usual_minutes(root, count=9)
             self.assertIn(minutes, range(3, 31))
 
+    def test_an_unreadable_folder_leaves_the_others(self):
+        # Codex re-check: a folder that can't be entered made the whole history fall back to 5.
+        import os
+        from backend import read_timeline
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.job(root, "ok", 2, 2, 9)
+            locked = self.job(root, "locked", 3, 3, 1)
+            os.chmod(locked, 0)
+            try:
+                self.assertEqual(read_timeline.usual_minutes(root), 9)
+            finally:
+                os.chmod(locked, 0o755)
+
+    def test_a_filesystem_error_while_listing_never_escapes(self):
+        from unittest.mock import patch
+        from backend import read_timeline
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.job(root, "ok", 2, 2, 9)
+            with patch.object(Path, "glob", side_effect=OSError(5, "Input/output error")):
+                self.assertIn(read_timeline.usual_minutes(root), (5, 9))
+
     def test_the_cache_notices_a_later_stage(self):
         from backend import read_timeline
         with tempfile.TemporaryDirectory() as tmp:

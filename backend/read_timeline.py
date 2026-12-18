@@ -151,7 +151,11 @@ def _status(path):
 def _signature(folder):
     """Every file a read is measured from, with its change time: any new stage or AI call changes it."""
     rows = []
-    for path in [*folder.glob("*_job.json"), folder / "ai_usage.jsonl"]:
+    try:
+        paths = [*folder.glob("*_job.json"), folder / "ai_usage.jsonl"]
+    except OSError:
+        return folder.name, ()
+    for path in paths:
         try:
             rows.append((path.name, path.stat().st_mtime_ns, path.stat().st_size))
         except OSError:
@@ -160,13 +164,25 @@ def _signature(folder):
 
 
 def usual_minutes(review_root, count=5):
+    try:
+        return _usual_minutes(review_root, count)
+    except Exception:            # the last line of defence: the two endpoints must answer whatever a folder holds
+        return USUAL_FALLBACK_MIN
+
+
+def _usual_minutes(review_root, count):
     """"Usually about N minutes" (first-run plan, Task 6.5): the median of the last `count` finished reads in
     `review_root` (the new job and the tracing both done; "last" by when the read ran), measured as timeline() does,
     rounded up to whole minutes; USUAL_FALLBACK_MIN without any. A folder that can't be read or measured is left out:
     the check screen and Read page ask for this on every poll and must never fail because of one job. Worked out again
     only when a job's files change."""
+    def is_job(entry):
+        try:
+            return (entry / "new_job_job.json").is_file()
+        except OSError:          # a folder that can't be entered is left out, not the whole history
+            return False
     try:
-        folders = [entry for entry in Path(review_root).iterdir() if (entry / "new_job_job.json").is_file()]
+        folders = [entry for entry in Path(review_root).iterdir() if is_job(entry)]
     except OSError:
         return USUAL_FALLBACK_MIN
     signature = tuple(sorted(_signature(folder) for folder in folders))
