@@ -1,7 +1,8 @@
 import { expect, test } from "@playwright/test";
 import { mockDesk, openDesk, summary, plan, projectId } from "./review-desk-fixtures.mjs";
 
-// PR D (Phase 4): the site address and weather location are answered on the review list itself.
+// PR D (Phase 4): the site address and weather location are answered on the review list itself. Since 19 Dec 2026 a
+// confirmed site is kept on the page with the other answers until Apply changes, which saves it and updates the load.
 const siteTodo = (action) => ({ id: "site", kind: "site", severity: "check", title: "Confirm the site", step: "details", room: null, impact: null,
   detail: "Archie found these on the drawings. Change them if they're wrong, then confirm.", actions: [action] });
 const both = siteTodo({ type: "site", label: "Confirm site", phase: "full", address: "27 Kurrajong Close, Pennant Hills NSW 2120", weather: "Sydney", weather_locations: ["Melbourne", "Sydney"] });
@@ -28,10 +29,11 @@ test("address confirmed from the review list", async ({ page }) => {
   await expect(page.locator('[data-input="weather"]')).toHaveValue("Sydney");
   await page.locator('[data-input="address"]').fill("29 Kurrajong Close, Pennant Hills NSW 2120");
   await page.getByRole("button", { name: "Confirm site", exact: true }).click();
+  await page.getByRole("button", { name: "Apply changes" }).click();
   await expect.poll(() => setups.length).toBe(1);
   expect(setups[0]).toEqual({ project_id: projectId, address: "29 Kurrajong Close, Pennant Hills NSW 2120", address_confirmed: true,
                               weather_location: "Sydney", edited_by: "To-do list" });
-  // Saving the site changes the weather input, so the confirm updates the load straight away (one request).
+  // Saving the site changes the weather input, so Apply updates the load straight away (one request).
   await expect.poll(() => calculations.length).toBe(1);
   expect(calculations[0]).toMatchObject({ project_id: projectId, phase: "full" });
   await expect(page.getByText("Confirm the site", { exact: true })).toHaveCount(0);
@@ -43,6 +45,7 @@ test("weather confirmed from the review list", async ({ page }) => {
   await expect(page.locator('[data-input="address"]')).toHaveCount(0);
   await page.locator('[data-input="weather"]').selectOption("Melbourne");
   await page.getByRole("button", { name: "Confirm the weather", exact: true }).click();
+  await page.getByRole("button", { name: "Apply changes" }).click();
   await expect.poll(() => setups.length).toBe(1);
   expect(setups[0]).toEqual({ project_id: projectId, weather_location: "Melbourne", edited_by: "To-do list" });
 });
@@ -66,7 +69,8 @@ test("a failed save starts no calculation and keeps the typed address", async ({
   await openDesk(page);
   await page.locator('[data-input="address"]').fill("29 Kurrajong Close");
   await page.getByRole("button", { name: "Confirm site", exact: true }).click();
-  await expect(page.locator("article [data-todo-message]")).toHaveText("Choose a weather location from the list.");
+  await page.getByRole("button", { name: "Apply changes" }).click();
+  await expect(page.locator("[data-apply-note]")).toHaveText("Choose a weather location from the list.");
   await expect(page.locator('[data-input="address"]')).toHaveValue("29 Kurrajong Close");
   expect(calculations).toEqual([]);
 });
@@ -97,6 +101,7 @@ test("a confirm answered with a run already going updates the load once more", a
   await openDesk(page);
   await page.locator('[data-input="weather"]').selectOption("Melbourne");
   await page.getByRole("button", { name: "Confirm the weather", exact: true }).click();
+  await page.getByRole("button", { name: "Apply changes" }).click();
   await expect.poll(() => calculations.length).toBe(2);
   expect(calculations.map(row => row.phase)).toEqual(["full", "full"]);
   await expect(page.getByText("Saved, and the load is up to date.")).toBeVisible();
@@ -114,6 +119,7 @@ test("the update after a reused full run is a full update, even from a building-
   await openDesk(page);
   await page.locator('[data-input="weather"]').selectOption("Melbourne");
   await page.getByRole("button", { name: "Confirm the weather", exact: true }).click();
+  await page.getByRole("button", { name: "Apply changes" }).click();
   await expect.poll(() => calculations.length).toBe(2);
   expect(calculations.map(row => row.phase)).toEqual(["phase1_base_room", "full"]);
 });
@@ -130,6 +136,7 @@ test("the reused run's full phase is kept even when polling then sees a building
   await openDesk(page);
   await page.locator('[data-input="weather"]').selectOption("Melbourne");
   await page.getByRole("button", { name: "Confirm the weather", exact: true }).click();
+  await page.getByRole("button", { name: "Apply changes" }).click();
   await expect.poll(() => calculations.length, { timeout: 15000 }).toBe(2);
   expect(calculations.map(row => row.phase)).toEqual(["phase1_base_room", "full"]);
 });
@@ -144,6 +151,7 @@ async function confirmWithReplies(page, phase, replies, fullLoad = phase === "fu
   await openDesk(page);
   await page.locator('[data-input="weather"]').selectOption("Melbourne");
   await page.getByRole("button", { name: "Confirm the weather", exact: true }).click();
+  await page.getByRole("button", { name: "Apply changes" }).click();
   return calculations;
 }
 

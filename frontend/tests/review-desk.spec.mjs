@@ -62,7 +62,9 @@ test("a failed answer keeps its inputs and does not start a calculation", async 
   await openDesk(page);
   await page.locator('[data-input="area"]').fill("12.5");
   await page.getByRole("button", { name: "Save area", exact: true }).click();
-  await expect(page.locator("article [data-todo-message]")).toHaveText("Could not save the room.");
+  // Answers are kept until Apply changes (19 Dec 2026): the refusal comes back when they are applied.
+  await page.getByRole("button", { name: "Apply changes" }).click();
+  await expect(page.locator("[data-apply-note]")).toHaveText("Could not save the room.");
   await expect(page.locator('[data-input="area"]')).toHaveValue("12.5");
   await expect(page.locator("[data-save-bar]")).toBeVisible();
   expect(posts).toEqual([]);
@@ -174,11 +176,16 @@ test("a fresh summary keeps a cached question's dirty answer and save error", as
   await expect(page.locator("[data-desk-pane] [data-todo]")).toHaveCount(1);
   await page.locator('[data-input="area"]').fill("12.5");
   await page.getByRole("button", { name: "Save area", exact: true }).click();
-  await expect(page.locator("article [data-todo-message]")).toHaveText("Could not save the room.");
+  // Answers are kept until Apply changes (19 Dec 2026): the kept answer survives the fresh summary, and so does the
+  // refusal once it is applied.
+  await expect(page.locator("article [data-todo-message]")).toHaveText("Changed, not applied yet.");
   release();
   await expect(page.locator('[data-filter="site"]')).toContainText("Fresh site evidence");
   await expect(page.locator('[data-input="area"]')).toHaveValue("12.5");
-  await expect(page.locator("article [data-todo-message]")).toHaveText("Could not save the room.");
+  await expect(page.locator("article [data-todo-message]")).toHaveText("Changed, not applied yet.");
+  await page.getByRole("button", { name: "Apply changes" }).click();
+  await expect(page.locator("[data-apply-note]")).toHaveText("Could not save the room.");
+  await expect(page.locator('[data-input="area"]')).toHaveValue("12.5");
 });
 test("the source keeps an actual scale warning from the drawing evidence", async ({ page }) => {
   await mockDesk(page, { currentPlan: { ...plan, pages: [{ ...plan.pages[0], calibration_warning: "No printed dimension was found to check this scale." }, plan.pages[1]] } });

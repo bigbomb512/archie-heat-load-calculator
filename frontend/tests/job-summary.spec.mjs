@@ -56,6 +56,12 @@ async function open(page, data = summary(), step = "results") {
     posts.push({ url: "/api/quick-fix", body: route.request().postDataJSON() });
     return route.fulfill({ json: { applied: ["Balcony: not cooled."] } });
   });
+  // Apply changes updates the load once (19 Dec 2026).
+  await page.route("**/api/job-status?**", (route) => route.fulfill({ json: plan.status }));
+  await page.route("**/api/job-calculation**", (route) => {
+    if (route.request().method() === "POST") posts.push({ url: "/api/job-calculation", body: route.request().postDataJSON() });
+    return route.fulfill({ json: { status: "done", phase: "full" } });
+  });
   await page.route("**/api/drawing-tasks", (route) => {
     posts.push({ url: "/api/drawing-tasks", body: route.request().postDataJSON() });
     return route.fulfill({ json: { status: "running" } });
@@ -170,26 +176,29 @@ test("fixes save through the quick-fix endpoint with the room's id", async ({ pa
   await expect(area.locator("[data-todo-message]")).toHaveText("Type the area in m² first.");
   await area.locator('[data-input="area"]').fill("12.5");
   await area.locator('[data-action="area"]').click();
-  await expect(page.locator("[data-summary-flash]")).toContainText("Saved.");
+  await page.getByRole("button", { name: "Apply changes" }).click();
+  await expect(page.locator("[data-summary-flash]")).toContainText("Saved, and the load is up to date.");
   expect(posts[0]).toEqual({ url: "/api/quick-fix", body: { project_id: projectId, rooms: [{ room_id: "room-use:unassigned-level:bedroom-1", area_m2: 12.5 }], reviewer: "To-do list" } });
 });
 
 test("not cooled, rename and retry send the right requests", async ({ page }) => {
+  // Since 19 Dec 2026 answers are kept until Apply changes, which sends them in one request; Try again isn't an answer
+  // and still goes at once.
   const posts = await open(page);
   await page.locator("[data-todo-toggle]").click();
   await page.locator('[data-todo="outdoor:bal"] [data-action="cooled"]').click();
-  await expect.poll(() => posts.length).toBe(1);
-  expect(posts[0].body.rooms).toEqual([{ room_id: "room-use:ground-floor:balcony", cooled: false }]);
-  // After a save the step is drawn again with what was saved (the list stays open).
-  await expect(page.locator("[data-summary-flash]")).toContainText("Saved. Balcony: not cooled.");
-  await expect(page.locator("[data-todo-list]")).toBeVisible();
   const master = page.locator('[data-todo="size:master"]');
   await master.locator("summary", { hasText: "Rename" }).click();
   await master.locator('[data-input="name"]').fill("Ensuite");
   await master.locator('[data-action="rename"]').click();
+  expect(posts).toEqual([]);
+  await page.getByRole("button", { name: "Apply changes" }).click();
   await expect.poll(() => posts.length).toBe(2);
-  expect(posts[1].body.rooms).toEqual([{ room_id: "room-use:first-floor:master-bedroom", name: "Ensuite" }]);
-  await expect(page.locator("[data-summary-flash]")).toBeVisible();
+  expect(posts[0].body.rooms).toEqual([{ room_id: "room-use:ground-floor:balcony", cooled: false }, { room_id: "room-use:first-floor:master-bedroom", name: "Ensuite" }]);
+  expect(posts[1].url).toBe("/api/job-calculation");
+  // After a save the step is drawn again with what was saved (the list stays open).
+  await expect(page.locator("[data-summary-flash]")).toContainText("Balcony: not cooled.");
+  await expect(page.locator("[data-todo-list]")).toBeVisible();
   await expect(page.locator('[data-todo="size:master"] details[open]')).toHaveCount(0);
   await page.locator('[data-todo="tasks"] [data-action="retry"]').click();
   await expect.poll(() => posts.length).toBe(3);
@@ -211,7 +220,8 @@ test("split pieces join from the list through the join endpoint", async ({ page 
   await open(page, data);
   await page.locator("[data-todo-toggle]").click();
   await page.locator('[data-action="join"]').click();
-  await expect(page.locator("[data-summary-flash]")).toContainText("Joined. Ensuite (3 pieces) is one room.");
+  await page.getByRole("button", { name: "Apply changes" }).click();
+  await expect(page.locator("[data-summary-flash]")).toContainText("Ensuite (3 pieces) is one room.");
   expect(posts[0]).toEqual({ project_id: projectId, action: "join", room_ids: ["e", "e1", "e2"], name: "Ensuite", reviewer: "To-do list" });
 });
 
