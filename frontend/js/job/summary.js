@@ -244,6 +244,7 @@ export async function act(button, summary, projectId, host) {
   if (change || setup || join) {
     // Kept on the page until Apply changes (user, 19 Dec 2026): no request, and no load update, per answer.
     keptFor(projectId).set(`${todo.id}|${type}`, { todoId: todo.id, change, setup, join, phase: action.phase, inputs: typedInputs(item) });
+    if (message) message.textContent = "Changed, not applied yet.";
     showKept(projectId);
     return;
   }
@@ -292,7 +293,7 @@ function typedInputs(item) {
 // Marks each card with a kept answer, puts its typed value back after the page is drawn again, and redraws the bar.
 function showKept(projectId) {
   for (const entry of keptFor(projectId).values()) {
-    document.querySelectorAll(`[data-todo="${CSS.escape(entry.todoId)}"]`).forEach(card => {
+    document.querySelectorAll(`[data-todo="${String(entry.todoId).replace(/["\\]/g, "\\$&")}"]`).forEach(card => {
       card.dataset.kept = "";
       for (const [name, value] of Object.entries(entry.inputs || {})) {
         const input = card.querySelector(`[data-input="${name}"]`);
@@ -406,7 +407,7 @@ async function applyKept(projectId) {
   refreshPage();
 }
 
-function discardKept(projectId) {
+export function discardKept(projectId) {
   kept.delete(projectId);
   refreshPage();
 }

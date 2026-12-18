@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { route } from "../js/job/api.js";
 import { renderPage } from "../js/job/plan.js";
 import { renderFrame, stageForStep } from "../js/job/frame.js";
-import { summaryHtml, act, getSummaryFilter, setSummaryFilter } from "../js/job/summary.js";
+import { summaryHtml, act, discardKept, getSummaryFilter, setSummaryFilter } from "../js/job/summary.js";
 import { roomDetails, roomTable } from "../js/job/rooms.js";
 import { plan, projectId, summary, areaTodo, updateTodo } from "./review-desk-fixtures.mjs";
 
@@ -73,25 +73,29 @@ test("room cards retain editable values and show their surface evidence and stat
   assert.match(html, /data-edit-area/);
   assert.match(roomTable([plan.rooms[2]]), /Untraced room[\s\S]+unknown[\s\S]+unknown/);
 });
-test("an area answer posts its room identity without starting a calculation", async () => {
+// Since 19 Dec 2026 an answer is kept on the page until Apply changes (review-apply-changes.spec.mjs covers what
+// Apply sends, and a refusal there): pressing the card's button sends nothing and starts no calculation.
+test("an area answer is kept, sending nothing and starting no calculation", async () => {
   const requests = [];
   globalThis.fetch = async (url, options) => { requests.push([url, JSON.parse(options.body)]); return { ok: true, json: async () => ({ applied: ["Area saved."] }) }; };
   const message = { textContent: "" };
   const item = { querySelector: selector => selector === '[data-input="area"]' ? { value: "12.5" } : message };
   const button = { dataset: { todoId: "area-bed", action: "area" }, closest: () => item, disabled: false };
   await act(button, summary(), projectId, { querySelectorAll: () => [button] });
-  assert.deepEqual(requests, [["/api/quick-fix", { project_id: projectId, rooms: [{ room_id: "bed", area_m2: 12.5 }], reviewer: "To-do list" }]]);
-  assert.match(message.textContent, /Saved\./);
+  assert.deepEqual(requests, []);
+  assert.equal(message.textContent, "Changed, not applied yet.");
+  discardKept(projectId);
 });
-test("failed actions preserve input, enable retry and retain the backend error", async () => {
+test("a kept answer keeps its input and leaves the button usable", async () => {
   const input = { value: "12.5" };
   const message = { textContent: "", setAttribute: () => {} };
   globalThis.fetch = async () => ({ ok: false, json: async () => ({ error: "Could not save." }) });
   const button = { dataset: { todoId: "area-bed", action: "area" }, closest: () => ({ querySelector: selector => selector === '[data-input="area"]' ? input : message }), disabled: false };
   await act(button, summary(), projectId, { querySelectorAll: () => [button] });
-  assert.equal(message.textContent, "Could not save.");
+  assert.equal(message.textContent, "Changed, not applied yet.");
   assert.equal(button.disabled, false);
   assert.equal(input.value, "12.5");
+  discardKept(projectId);
 });
 test("filters survive a stage change and reject unknown storage values", () => {
   const values = new Map();
