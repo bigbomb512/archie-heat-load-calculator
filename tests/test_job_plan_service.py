@@ -52,6 +52,18 @@ class JobPlanServiceTests(unittest.TestCase):
         styles = {row["room_id"]: row["line_style"] for row in result["outlines"]}
         self.assertEqual(styles, {"shop": "solid", "bar": "solid", "store": "dashed", "office": "solid"})
 
+    def test_plan_draws_tidied_outlines_and_leaves_the_traces_alone(self):
+        # First-run plan, Task 5.1: the drawing is squared up; the stored trace (and so the area and load) is not.
+        wobbly = [[0, 0], [400, 0], [408, 300], [0, 300], [0, 0]]
+        candidates = [{"key": "bed", "label": "Bed", "include": True, "status": "calculated"}]
+        trace = _trace("bed", "Bed", "agreed", points_image_px=[list(point) for point in wobbly],
+                       calibration={"status": "agreed", "mm_per_px": 10})
+        result, _ = self.plan(candidates, [trace])
+        drawn = result["outlines"][0]["points"]
+        self.assertEqual(len(drawn), len(wobbly))
+        self.assertTrue(all(a[0] == b[0] or a[1] == b[1] for a, b in zip(drawn, drawn[1:])), drawn)
+        self.assertEqual(trace["points_image_px"], wobbly)
+
     def test_area_basis_labels_area_only_estimates_and_remainders(self):
         candidates = [{"key": "a", "label": "A", "include": True, "status": "calculated"},
                       {"key": "b", "label": "B", "include": True, "status": "calculated"},

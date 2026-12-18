@@ -323,7 +323,8 @@ def _get(web, project):
                          "page": page_number, "points": points, "label_point": _label_point(points),
                          "line_style": AREA_BASIS[basis][1], "area_basis": basis,
                          "kind": room["kind"], "state": room["state"], "source": source,
-                         "trace_id": trace.get("trace_id")})
+                         "trace_id": trace.get("trace_id"), "_mm_per_px": calibration.get("mm_per_px")})
+    _tidy_outlines(outlines)
 
     outlined = {row["room_id"] for row in outlines}
     # Names given on the quick-fix screen are shown in place of the drawing's label ("name" stays the label: it is the
@@ -372,6 +373,26 @@ def _get(web, project):
             "phase1_current": phase1_current,
             "phase1_report": base,
             "final_report": final}
+
+
+def _tidy_outlines(outlines):
+    """Squares up the drawn outlines page by page (plan_tidy: display only; traces, areas and the load keep the traced
+    points). Each page uses its traces' median scale."""
+    from backend import plan_tidy
+    by_page = {}
+    for outline in outlines:
+        by_page.setdefault(outline["page"], []).append(outline)
+    for rows in by_page.values():
+        scales = sorted(number for number in (_number(row.pop("_mm_per_px", None)) for row in rows) if number)
+        if not scales:
+            continue
+        tidied = plan_tidy.tidy_floor([{"id": index, "points": row["points"]} for index, row in enumerate(rows)],
+                                      scales[len(scales) // 2])
+        for row, tidy in zip(rows, tidied):
+            row["points"] = [[round(x, 2), round(y, 2)] for x, y in tidy["points"]]
+            row["label_point"] = _label_point(row["points"])
+    for outline in outlines:
+        outline.pop("_mm_per_px", None)
 
 
 def _rooms_not_on_plan(project):
