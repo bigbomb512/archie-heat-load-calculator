@@ -408,6 +408,10 @@ Today: drawing tasks start after page reading (pass 1) and the equipment reading
 - [ ] **Step 2: Failing test** `test_skills_start_once_room_names_are_known` (call order with fakes).
 - [ ] **Step 3: Implement; run; commit.**
 
+**Outcome (18 Dec 2026): Tasks 6.2 and 6.3 dropped, by the user's decision.**
+- **6.2:** choosing the pages to trace (`_p0_page_selection`) depends on page reading. Page reading supplies the page types and the main plan of each level, and it rules out plan insets on elevation sheets; past wrong-page fixes rely on it (Casa Nova, house set 18). Tracing earlier would bring those mistakes back. Tracing doesn't use the equipment reading, but that reading only takes time on jobs with equipment schedules, so overlapping with it saves nothing on a typical house.
+- **6.3:** the names-and-site group (`room_identity_use`) reads the room list and geometry that tracing produces (`room_use_resolution.json`, `geometry_resolution.json`). Started during tracing, it would miss rooms or rerun when tracing finishes, at the cost of another paid call.
+
 ### Task 6.4: Less thinking on corner picks (needs a paid test run: ask the user first)
 
 - [ ] **Step 1:** With the user's OK (about US$0.05), run `tools/compare_vision_models.py` on the saved corner questions of the demo job and Casa Nova at the current setting and at a lower reasoning setting for `OUTLINES`; compare picked corners against the current answers.
