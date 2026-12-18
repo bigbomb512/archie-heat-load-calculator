@@ -324,3 +324,15 @@ test("a soft ask never hides an unfinished sibling: its control wins and the rea
   assert.equal(check.label, "Check and resume");
   assert.deepEqual(check.retry, { endpoint: "/api/skill-workflow", action: "resume", scope: "phase1_envelope" });
 });
+
+test("header says this computer's usual read time, and 5 minutes without one", () => {
+  const data = load("rooms-working-derived-from-demo-job");
+  data.rooms.started_at = "2026-12-16T10:00:00+11:00";
+  const now = Date.parse("2026-12-16T10:03:30+11:00");
+  data.newJob = { ...(data.newJob || {}), usual_minutes: 9 };
+  assert.match(readHeader(data, now).line, / · usually about 9 minutes\. /);
+  data.newJob.usual_minutes = 1;
+  assert.match(readHeader(data, now).line, / · usually about 1 minute\. /);
+  data.newJob.usual_minutes = "x";
+  assert.match(readHeader(data, now).line, / · usually about 5 minutes\. /);
+});

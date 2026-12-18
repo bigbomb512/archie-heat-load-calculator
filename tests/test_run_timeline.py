@@ -77,3 +77,44 @@ class RunTimelineTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class UsualMinutesTests(unittest.TestCase):
+    """The check screen and Read page say "Usually about N minutes": the median of the last 5 finished reads on this
+    computer, rounded up; 5 without any (first-run plan, Task 6.5)."""
+
+    def job(self, root, name, day, seconds, tracing="done"):
+        folder = root / name
+        folder.mkdir()
+        start = f"2026-12-{day:02d}T10:00:00+11:00"
+        write(folder, "new_job_job.json", {"status": "done", "started_at": start, "seconds": 5})
+        write(folder, "drawing_tasks_job.json", {"status": tracing, "started_at": start, "seconds": seconds})
+
+    def test_median_of_the_last_five_finished_reads_rounded_up(self):
+        from backend import read_timeline
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.job(root, "oldest", 1, 3600)                    # sixth newest: left out
+            for day, seconds in ((2, 60), (3, 120), (4, 600), (5, 241), (6, 300)):
+                self.job(root, f"job{day}", day, seconds)
+            self.job(root, "still-tracing", 7, 30, tracing="running")
+            self.assertEqual(read_timeline.usual_minutes(root), 5)   # median 241 s -> 5 min
+
+    def test_no_finished_reads_says_five(self):
+        from backend import read_timeline
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertEqual(read_timeline.usual_minutes(Path(tmp)), 5)
+            self.assertEqual(read_timeline.usual_minutes(Path(tmp) / "missing"), 5)
+
+    def test_both_screens_get_the_number(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from backend import job_start_service, new_job_service, read_timeline, web_app
+        request = SimpleNamespace(path="/api/x?project_id=p1", _identity=lambda: None)
+        with patch.object(web_app, "project_by_id", return_value={"id": "p1", "review_dir": "/nowhere"}), \
+                patch.object(web_app.security, "require_project_role", return_value="editor"), \
+                patch.object(read_timeline, "usual_minutes", return_value=9), \
+                patch.object(job_start_service, "check", return_value={"state": "ready", "pages": []}), \
+                patch.object(new_job_service, "status", return_value={"status": "running"}):
+            self.assertEqual(web_app.api_job_check(request)["usual_minutes"], 9)
+            self.assertEqual(web_app.api_new_job_status(request)["usual_minutes"], 9)

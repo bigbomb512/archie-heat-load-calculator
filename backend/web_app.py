@@ -2819,8 +2819,9 @@ def api_new_job_status(request):
     query = parse_qs(urlparse(request.path).query)
     project = project_by_id(query.get("project_id", [""])[0])
     security.require_project_role(project, request._identity(), "viewer")
-    from backend import new_job_service
-    return new_job_service.status(sys.modules[__name__], project)
+    from backend import new_job_service, read_timeline
+    # "Usually about N minutes" on the Read page: this computer's own recent reads (first-run plan, Task 6.5).
+    return {**new_job_service.status(sys.modules[__name__], project), "usual_minutes": read_timeline.usual_minutes(WEB_REVIEW)}
 
 
 def api_start_new_job(request):
@@ -2842,7 +2843,8 @@ def api_job_check(request):
     if security.ROLE_RANK.get(role, 0) < security.ROLE_RANK["editor"]:
         # Page previews are editor-only (/api/page-thumbnail), so a viewer gets none rather than broken images.
         result["pages"] = [{**row, "thumbnail": ""} for row in result["pages"]]
-    return {"project_id": project["id"], **result}
+    from backend import read_timeline
+    return {"project_id": project["id"], **result, "usual_minutes": read_timeline.usual_minutes(WEB_REVIEW)}
 
 
 def api_job_start(request):

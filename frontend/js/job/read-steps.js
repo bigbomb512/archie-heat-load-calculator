@@ -35,6 +35,11 @@ export const pageReadingProblem = (data) =>
 
 const SAFE = "Nothing is lost; Archie carries on from where it stopped.";
 const plural = (count, one, many = `${one}s`) => `${count} ${count === 1 ? one : many}`;
+// "about N minutes": this computer's usual read (the server's usual_minutes, first-run plan Task 6.5); 5 without one.
+export function usualRead(value) {
+  const count = Number(value);
+  return `about ${plural(Number.isInteger(count) && count > 0 ? count : 5, "minute")}`;
+}
 
 // "done" | "now" | "wait" | "stopped" for one stage payload ("action" is decided by needsYou below).
 function partState(data, kind) {
@@ -315,7 +320,7 @@ export function readHeader(data, now = Date.now()) {
     const ago = first === null ? "" : Math.floor(Math.max(0, now - first) / 60000);
     const started = first === null ? "Started a moment ago" : ago < 1 ? "Started less than a minute ago" : `Started ${plural(ago, "minute")} ago`;
     return { state: "running", title: "Archie is reading the drawings",
-      line: `${started} · usually about 5 minutes. You can close this page; it keeps going.` };
+      line: `${started} · usually ${usualRead(data.newJob?.usual_minutes)}. You can close this page; it keeps going.` };
   }
   if (stopped) return { state: "stopped", title: "Archie stopped", line: stopped.line };
   if (steps.some((step) => step.state === "action" && !step.soft)) {
