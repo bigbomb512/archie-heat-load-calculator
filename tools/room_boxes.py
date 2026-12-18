@@ -13,8 +13,10 @@ def _polygon(points):
     return polygon if polygon.area > 0 else None
 
 
-def _ring(polygon):
-    return [[float(x), float(y)] for x, y in list(polygon.exterior.coords)[:-1]]
+def _ring(polygon, like):
+    """The box's corners; closed (first corner repeated) when the trace it replaces was, as saved traces are."""
+    corners = [[float(x), float(y)] for x, y in list(polygon.exterior.coords)[:-1]]
+    return corners + [corners[0]] if len(like) > 1 and list(like[0]) == list(like[-1]) else corners
 
 
 def squared_box(points):
@@ -25,7 +27,7 @@ def squared_box(points):
         return points
     rectangle = polygon.minimum_rotated_rectangle
     factor = (polygon.area / rectangle.area) ** 0.5
-    return _ring(affinity.scale(rectangle, factor, factor, origin=rectangle.centroid))
+    return _ring(affinity.scale(rectangle, factor, factor, origin=rectangle.centroid), points)
 
 
 def rough_box(points):
@@ -34,4 +36,4 @@ def rough_box(points):
     if polygon is None:
         return points
     x1, y1, x2, y2 = polygon.bounds
-    return [[x1, y1], [x2, y1], [x2, y2], [x1, y2]]
+    return _ring(Polygon([(x1, y1), (x2, y1), (x2, y2), (x1, y2)]), points)

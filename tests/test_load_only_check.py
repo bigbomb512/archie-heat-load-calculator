@@ -1,0 +1,79 @@
+import unittest
+
+from shapely.geometry import Polygon
+
+from tools.load_only_check import compare, simplify_rooms
+
+L_SHAPE = [[0, 0], [20, 0], [20, 10], [10, 10], [10, 20], [0, 20]]
+
+
+def record(label, points, edges=None, **extra):
+    return {"trace_id": f"t-{label}", "room_label": label, "points_image_px": points, "calibration": {"x": 1},
+            "edges": edges if edges is not None else [{"index": i, "boundary": "unknown"} for i in range(len(points))],
+            **extra}
+
+
+class SimplifyRoomsTests(unittest.TestCase):
+    def test_cooled_rooms_are_squared_and_others_rough(self):
+        rows, counts = simplify_rooms([record("BED 1", L_SHAPE), record("Garage", L_SHAPE)], {"bed 1"})
+        self.assertAlmostEqual(Polygon(rows[0]["points_image_px"]).area, 300, places=4)
+        self.assertAlmostEqual(Polygon(rows[1]["points_image_px"]).area, 400, places=4)
+        self.assertEqual(counts, {"squared": 1, "rough": 1, "unchanged": 0})
+        self.assertEqual(rows[0]["calibration"], {"x": 1})
+        self.assertEqual(rows[0]["trace_id"], "t-BED 1")
+
+    def test_an_outside_wall_stays_outside(self):
+        square = [[0, 0], [10, 0], [10, 10], [0, 10]]
+        edges = [{"index": 0, "boundary": "external"}, {"index": 1, "boundary": "internal"},
+                 {"index": 2, "boundary": "internal"}, {"index": 3, "boundary": "internal"}]
+        rows, _ = simplify_rooms([record("Bed", square, edges)], set())
+        new = rows[0]["points_image_px"]
+        for i, edge in enumerate(rows[0]["edges"]):
+            (x1, y1), (x2, y2) = new[i], new[(i + 1) % len(new)]
+            bottom = abs(y1) < 1e-6 and abs(y2) < 1e-6
+            self.assertEqual(edge["boundary"], "external" if bottom else "internal")
+            self.assertEqual(edge["index"], i)
+
+    def test_a_closed_trace_keeps_one_edge_per_side(self):
+        square = [[0, 0], [10, 0], [10, 10], [0, 10], [0, 0]]
+        edges = [{"index": 0, "boundary": "external"}] + [{"index": i, "boundary": "internal"} for i in (1, 2, 3)]
+        rows, _ = simplify_rooms([record("Bed", square, edges)], {"bed"})
+        self.assertEqual(len(rows[0]["points_image_px"]), 5)
+        self.assertEqual([edge["boundary"] for edge in rows[0]["edges"]].count("external"), 1)
+        self.assertEqual(len(rows[0]["edges"]), 4)
+        self.assertEqual(rows[0]["snapped_line_ids"], [None] * 5)   # one per vertex, as the app requires
+
+    def test_a_room_without_an_area_is_kept(self):
+        rows, counts = simplify_rooms([record("Hall", [[0, 0], [5, 5]])], {"hall"})
+        self.assertEqual(rows[0]["points_image_px"], [[0, 0], [5, 5]])
+        self.assertEqual(counts["unchanged"], 1)
+
+    def test_each_part_of_a_room_is_boxed(self):
+        parts = [record("Wir", L_SHAPE, part_index=1, part_count=2),
+                 record("Wir", [[30, 0], [40, 0], [40, 10], [30, 10]], part_index=2, part_count=2)]
+        rows, counts = simplify_rooms(parts, {"wir"})
+        self.assertEqual(counts["squared"], 2)
+        self.assertAlmostEqual(sum(Polygon(r["points_image_px"]).area for r in rows), 400, places=4)
+
+
+class CompareTests(unittest.TestCase):
+    def test_a_drop_is_flagged_and_big_room_moves_listed(self):
+        saved = {"total_kw": 10.0, "rooms": {"Bed": {"a": 1.0, "b": 1.0}, "Living": {"a": 2.0}}}
+        load_only = {"total_kw": 9.5, "rooms": {"Bed": {"a": 1.2, "b": 1.2}, "Living": {"a": 2.2}}}
+        result = compare(saved, load_only)
+        self.assertTrue(result["dropped"])
+        self.assertEqual(result["change_pct"], -5.0)
+        self.assertEqual(result["change_kw"], -0.5)
+        self.assertEqual([row["name"] for row in result["rooms_moved"]], ["Bed"])
+        self.assertEqual(result["rooms_moved"][0]["change_pct"], 20.0)
+
+    def test_a_rise_is_not_a_drop(self):
+        self.assertFalse(compare({"total_kw": 10, "rooms": {}}, {"total_kw": 10.4, "rooms": {}})["dropped"])
+
+    def test_a_job_that_failed_is_skipped_with_its_reason(self):
+        result = compare({"error": "ValueError: no rooms"}, {"total_kw": 5, "rooms": {}})
+        self.assertEqual(result, {"skipped": "as saved: ValueError: no rooms"})
+
+
+if __name__ == "__main__":
+    unittest.main()

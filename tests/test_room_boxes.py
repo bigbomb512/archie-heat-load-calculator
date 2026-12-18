@@ -34,6 +34,13 @@ class RoomBoxTests(unittest.TestCase):
         self.assertAlmostEqual(Polygon(rough_box(L_SHAPE)).area, 4)
         self.assertEqual(Polygon(rough_box(L_SHAPE)).bounds, (0, 0, 2, 2))
 
+    def test_a_closed_trace_stays_closed(self):
+        closed = L_SHAPE + [L_SHAPE[0]]
+        for box in (squared_box(closed), rough_box(closed)):
+            self.assertEqual(len(box), 5)
+            self.assertEqual(box[0], box[-1])
+        self.assertEqual(len(squared_box(L_SHAPE)), 4)
+
     def test_too_few_points_stay_as_they_are(self):
         self.assertEqual(squared_box([[0, 0], [1, 1]]), [[0, 0], [1, 1]])
         self.assertEqual(rough_box([[0, 0], [1, 0], [2, 0]]), [[0, 0], [1, 0], [2, 0]])
