@@ -1610,6 +1610,46 @@ def outline_printed_label(points, room, labels, page_names):
     return room, f"Outline for {room} contains printed label(s) {', '.join(sorted(inside))}, but not its own; review the room name."
 
 
+def _printed_name_kind(name):
+    """("room", display name) or ("marker", word) for a name printed_room_names knows, else ("", "")."""
+    from ai import printed_room_names
+    known = printed_room_names._PHRASES.get(printed_room_names._compact(name))
+    return (known[0], known[1]) if known else ("", "")
+
+
+def names_from_printed_labels(names, areas, labels):
+    """The room-naming answer, with an area named after a room printed elsewhere given the one name printed inside it.
+
+    names: {area index: name}; areas: the enclosed areas; labels: [(name, (x, y))] where room names are printed. A
+    label belongs to the smallest area holding it, as in assign_labels. An area's name changes only when that area
+    holds exactly one printed name, the AI's name is printed on the plan but none of its labels is in this area, and
+    no other area holding that label was given it. Sample house, 18 Dec 2026: the box holding STUDY was named Family,
+    and the Study's outline was then thrown away as "the same space as Family" seven times and left out of the load.
+    Returns (names, notes)."""
+    held = defaultdict(list)
+    for name, point in labels:
+        spot = Point(point)
+        containing = [index for index, area in enumerate(areas) if area.contains(spot)]
+        if containing:
+            held[min(containing, key=lambda index: areas[index].area)].append(name)
+    printed = {str(name).casefold() for name, _point in labels}
+    named_holder = {str(names[index]).casefold() for index in held if index in names
+                    if str(names[index]).casefold() in {str(name).casefold() for name in held[index]}}
+    result, notes = dict(names), []
+    for index, name in names.items():
+        inside = {str(label).casefold(): label for label in held.get(index, [])}
+        if (name == NOT_A_ROOM or len(inside) != 1 or str(name).casefold() in inside
+                or str(name).casefold() not in printed):
+            continue
+        key, label = next(iter(inside.items()))
+        kind, meaning = _printed_name_kind(label)
+        if key in named_holder or kind == "marker" or (meaning and meaning == _printed_name_kind(name)[1]):
+            continue   # a void, lift or stair isn't a room to name; "Wir" for "Walk in robe" is the same room
+        result[index] = label
+        notes.append(f"Area {index + 1}: named {label}, the name printed inside it, not {name}, which is printed elsewhere.")
+    return result, notes
+
+
 REPEATED_OUTLINE_OVERLAP = 0.5
 
 
