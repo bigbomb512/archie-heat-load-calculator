@@ -5,22 +5,19 @@
 
 For each saved job, on a copy (never the job itself) with AI calls made to raise, every plan page that has accepted room
 traces is replayed through today's local wall step, exactly as autonomous_tasks_service._p0_followup_packets runs it:
-the saved wall styles, completed; the walls and enclosed spaces (_p0_walls_areas); the printed room names
-(_p0_label_points). Each traced room is then classified:
+the saved wall styles, completed, then the walls and enclosed spaces (_p0_walls_areas). Each traced room is matched to
+the spaces by shape (naming the spaces is the AI's part):
 
-    agrees              its printed name sits in a space that matches its accepted outline (overlap >= 90%, area
-                        within 5%)
-    differs             its name sits in a space of its own, but the space doesn't match
-    space_shared        its space also holds another room's name (an open plan the local step didn't split)
-    name_not_in_space   its name is printed, but in no enclosed space
-    no_name_on_plan     no printed name was found for it on the page
+    agrees         the spaces lying mostly inside it match its accepted outline (overlap >= 90%, area within 5%)
+    differs        spaces cover most of it, but their shape doesn't match
+    space_shared   one space covers it and a neighbour too (an open plan the walls don't split)
+    not_enclosed   the spaces cover less than half of it
 
 Pages the local step can't run on (scanned, no wall styles, no scale) are listed with the reason.
 """
 
 import argparse
 import json
-import re
 import subprocess
 import sys
 import tempfile
@@ -35,13 +32,7 @@ from shapely.ops import unary_union
 AGREE_IOU = 0.90
 AGREE_AREA = 0.05
 MAIN_OUTPUT = Path.home() / "Documents" / "GitHub" / "archie-heat-load-calculator" / "output"
-RESULTS = ("agrees", "differs", "space_shared", "name_not_in_space", "no_name_on_plan")
-
-
-def name_key(name):
-    """"Bed 2", "BED 2" and "B E D 2" alike; the app's "(1)" for a repeated name dropped ("Wir (1)" is "WIR")."""
-    text = re.sub(r"\s*\(\d+\)\s*$", "", str(name or ""))
-    return re.sub(r"[^a-z0-9]", "", text.lower())
+RESULTS = ("agrees", "differs", "space_shared", "not_enclosed")
 
 
 def _polygon(points):
@@ -55,50 +46,45 @@ def _polygon(points):
     return shape if shape.area > 0 else None
 
 
-def classify(rooms, spaces, labels):
-    """rooms: [{"name", "outline"}] (a room traced in parts appears once per part); spaces: [ring]; labels:
-    [(name, (x, y))]. Returns {room name: {"result", "iou", "area_ratio"}}."""
+def classify(rooms, spaces):
+    """rooms: [{"name", "outline"}] (a room traced in parts appears once per part); spaces: [ring], the local step's.
+    Returns {room name: {"result", "iou", "area_ratio"}}, matching by shape alone: naming the spaces is the AI's part."""
     shapes = [shape for shape in (_polygon(ring) for ring in spaces) if shape is not None]
-    # Each printed name goes to the smallest space holding it, as room_outline.assign_labels does.
-    holders = defaultdict(set)
-    home = []
-    for name, point in labels:
-        inside = [index for index, shape in enumerate(shapes) if shape.contains(Point(point))]
-        index = min(inside, key=lambda i: shapes[i].area) if inside else None
-        home.append((name_key(name), index))
-        if index is not None:
-            holders[index].add(name_key(name))
     outlines = defaultdict(list)
     for room in rooms:
         shape = _polygon(room.get("outline"))
         if shape is not None:
             outlines[room["name"]].append(shape)
+    traced_rooms = {name: unary_union(parts) for name, parts in outlines.items()}
+    everything = unary_union(shapes) if shapes else None
     result = {}
-    for name, parts in outlines.items():
-        key = name_key(name)
-        printed = [index for label_key, index in home if label_key == key]
+    for name, traced in traced_rooms.items():
         row = {"iou": None, "area_ratio": None}
-        if not printed:
-            row["result"] = "no_name_on_plan"
-        elif all(index is None for index in printed):
-            row["result"] = "name_not_in_space"
+        covered = everything.intersection(traced).area / traced.area if everything is not None else 0.0
+        if covered < 0.5:
+            row["result"] = "not_enclosed"
+            result[name] = row
+            continue
+        # The room's own spaces: those lying mostly inside it (a room split by a wall the plan draws, such as a WIR's).
+        own = [shape for shape in shapes if shape.intersection(traced).area > 0.5 * shape.area]
+        if own:
+            local = unary_union(own)
+            kind = None
         else:
-            held = {index for index in printed if index is not None}
-            if any(holders[index] - {key} for index in held):
-                row["result"] = "space_shared"
-            else:
-                traced, local = unary_union(parts), unary_union([shapes[index] for index in held])
-                union = traced.union(local).area
-                row["iou"] = round(traced.intersection(local).area / union, 4) if union else 0.0
-                row["area_ratio"] = round(local.area / traced.area, 4)
-                row["result"] = "agrees" if row["iou"] >= AGREE_IOU and abs(row["area_ratio"] - 1) <= AGREE_AREA \
-                    else "differs"
+            local = max(shapes, key=lambda shape: shape.intersection(traced).area)
+            others = [other for key, other in traced_rooms.items() if key != name]
+            kind = "space_shared" if any(local.intersection(other).area >= 0.2 * other.area for other in others) else None
+        union = traced.union(local).area
+        row["iou"] = round(traced.intersection(local).area / union, 4) if union else 0.0
+        row["area_ratio"] = round(local.area / traced.area, 4)
+        row["result"] = kind or ("agrees" if row["iou"] >= AGREE_IOU and abs(row["area_ratio"] - 1) <= AGREE_AREA
+                                 else "differs")
         result[name] = row
     return result
 
 
 def replay_page(root, page):
-    """{"spaces", "labels"} from today's local wall step on one page of a job copy, or {"skipped": reason}."""
+    """{"spaces"} from today's local wall step on one page of a job copy, or {"skipped": reason}."""
     from backend import autonomous_tasks_service as tasks
     root = Path(root)
     try:
@@ -114,11 +100,9 @@ def replay_page(root, page):
             return {"skipped": "no wall styles"}
         wall_style_ids, _added = tasks._completed_wall_styles(root, page, context, calibration, wall_style_ids)
         _walls, areas, _segments = tasks._p0_walls_areas(root, page, context, calibration, wall_style_ids, False)
-        labels = tasks._p0_label_points(root, page, context)
     except Exception as error:          # the page is reported; the job's other pages still run
         return {"skipped": f"{type(error).__name__}: {error}"[:300]}
-    return {"spaces": [[list(point) for point in area.exterior.coords] for area in areas],
-            "labels": [(name, (float(x), float(y))) for name, (x, y) in labels]}
+    return {"spaces": [[list(point) for point in area.exterior.coords] for area in areas]}
 
 
 def _copy(source, into):
@@ -161,7 +145,7 @@ def check_job(job_id, output):
                                              "outline": row.get("points_image_px")})
         for page, rooms in sorted(by_page.items()):
             replay = replay_page(root, page)
-            pages[page] = replay if "skipped" in replay else {"rooms": classify(rooms, replay["spaces"], replay["labels"]),
+            pages[page] = replay if "skipped" in replay else {"rooms": classify(rooms, replay["spaces"]),
                                                               "spaces": len(replay["spaces"])}
     if _snapshot(source) != before:
         raise RuntimeError(f"The saved job {job_id} changed during the check")
