@@ -112,6 +112,22 @@ def _overlap_pairs(rows):
     return pairs
 
 
+def _signed_area(points):
+    ring = _open_ring(points)
+    return sum(ring[i][0] * ring[(i + 1) % len(ring)][1] - ring[(i + 1) % len(ring)][0] * ring[i][1]
+               for i in range(len(ring))) / 2
+
+
+def _wound_like(points, like):
+    """`points` wound the same way as `like`: the app reads a trace wound the other way as having no area
+    (ai/geometry_resolution.py, polygon_area), and every saved trace is wound its way."""
+    if len(points) < 3 or len(like) < 3 or _signed_area(points) * _signed_area(like) >= 0:
+        return points
+    closed = len(points) > 1 and list(points[0]) == list(points[-1])
+    ring = list(reversed(_open_ring(points)))
+    return ring + [ring[0]] if closed else ring
+
+
 def _cut_back(box, cooled_area, like):
     """`box` less `cooled_area`: its largest remaining piece, closed as `like` is; `like` itself when nothing is left."""
     rest = Polygon(box).buffer(0).difference(cooled_area)
@@ -157,6 +173,8 @@ def simplify_rooms(records, cooled, others="rough", cooled_shape="square"):
             new = rough_box(points)
             if others == "rough-clipped" and new is not points and cooled_areas.get(row.get("page")):
                 new = _cut_back(new, unary_union(cooled_areas[row.get("page")]), points)
+        if new is not points:
+            new = _wound_like(new, points)
         if new is points:
             counts["unchanged"] += 1
             rows.append(dict(row))

@@ -183,6 +183,20 @@ class SimplifyRoomsTests(unittest.TestCase):
         self.assertEqual(counts["overlapping"], 0)
         self.assertEqual(len(rows[1]["edges"]), len(rows[1]["points_image_px"]))   # an open ring: one edge per corner
 
+    def test_every_new_outline_is_wound_as_the_trace_was(self):
+        # The app reads a trace wound the other way as having no area (sample house: BATH, ENS, WC, Garage...).
+        def signed(points):
+            ring = points[:-1] if points[0] == points[-1] else points
+            return sum(ring[i][0] * ring[(i + 1) % len(ring)][1] - ring[(i + 1) % len(ring)][0] * ring[i][1]
+                       for i in range(len(ring)))
+        bed = [[10, 10], [20, 10], [20, 20], [10, 20], [10, 10]]
+        for points in (L_SHAPE + [L_SHAPE[0]], list(reversed(L_SHAPE + [L_SHAPE[0]]))):
+            for others, shape in (("rough-clipped", "keep"), ("rough", "square")):
+                rows, _ = simplify_rooms([record("Bed", bed, page=1), record("Garage", points, page=1)], {"bed"},
+                                         others=others, cooled_shape=shape)
+                for row, before in zip(rows, (bed, points)):
+                    self.assertGreater(signed(row["points_image_px"]) * signed(before), 0, (others, shape, row["room_label"]))
+
     def test_a_room_without_an_area_is_kept(self):
         rows, counts = simplify_rooms([record("Hall", [[0, 0], [5, 5]])], {"hall"})
         self.assertEqual(rows[0]["points_image_px"], [[0, 0], [5, 5]])
