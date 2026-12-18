@@ -13,6 +13,24 @@
 `.superpowers/brainstorm/33570-1797420434/content/read-page-plan.png` (Read page, three states),
 `.superpowers/brainstorm/33570-1797420434/content/review-1-desk.png`, `review-2-fix-rooms-windows.png`, `review-3-job-details.png` (current Review pages).
 
+## Status (18 Dec 2026)
+
+| Phase | PR | State |
+|---|---|---|
+| 0: set-up, mockups deleted | — | Done (`.superpowers` deleted 18 Dec with the user's OK) |
+| 1: Start button, check screen, upload (A) | #102 | Merged 17 Dec |
+| 2: Read page (B) | #103 | Merged 17 Dec |
+| 3: six pilot bugs (C) | #104 | Merged 17 Dec |
+| 4: Review page asks only what changes the load (D) | #105 | Merged 18 Dec |
+| 5: clean plan drawing (E) | #106 | Merged 18 Dec (the architect's drawing shows under the plan by default) |
+| 6.1, 6.5: timeline tool, "Usually about N minutes" (F) | #107 | Merged 18 Dec; the paid fresh-run check of 6.5 is not done (optional, about US$0.08) |
+| 6.2, 6.3: earlier tracing, earlier names-and-site | #110 | Dropped (reasons under Phase 6) |
+| 6.4: less thinking on corner picks | #111 | Replay tool merged; setting left alone by the user's decision, not run |
+| 7: trace only what the load needs | #108, #112 | Measured with free checks on 8 drawing sets; nothing changed in the app. Cooled rooms need their real outlines. Uncooled rooms as area-matched boxes, cut back from cooled rooms, keep the load on 7 of 8 sets (132 Old South Head Rd +0.6%); the 26 Jun set is −2.4%, cause not pinned down. Building it needs a design with the user (cooling must be known before tracing) |
+| 8: wall-network tracing | #109 | Stopped after measuring (outcome in `2026-12-18-wall-network.md`) |
+
+The tasks' checkboxes below were left as written; this table is the record of what shipped.
+
 ---
 
 ## Decisions already made (16 Dec 2026, with the user)
