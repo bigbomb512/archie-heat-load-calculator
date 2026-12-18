@@ -18,7 +18,7 @@ class SimplifyRoomsTests(unittest.TestCase):
         rows, counts = simplify_rooms([record("BED 1", L_SHAPE), record("Garage", L_SHAPE)], {"bed 1"})
         self.assertAlmostEqual(Polygon(rows[0]["points_image_px"]).area, 300, places=4)
         self.assertAlmostEqual(Polygon(rows[1]["points_image_px"]).area, 400, places=4)
-        self.assertEqual(counts, {"squared": 1, "rough": 1, "unchanged": 0})
+        self.assertEqual(counts, {"squared": 1, "rough": 1, "unchanged": 0, "overlapping": 2})   # same place, same page
         self.assertEqual(rows[0]["calibration"], {"x": 1})
         self.assertEqual(rows[0]["trace_id"], "t-BED 1")
 
@@ -56,6 +56,31 @@ class SimplifyRoomsTests(unittest.TestCase):
         for key in row["edge_sources"]:
             self.assertNotEqual(boundaries[int(key)], "unknown")
         self.assertEqual(set(row["edge_sources"]), {str(i) for i, b in boundaries.items() if b != "unknown"})
+
+    def test_a_window_stays_on_its_wall(self):
+        # The L's edge 4 (y = 20, the top of its upright) becomes the box's top: edge 2 of 4.
+        rows, _ = simplify_rooms([record("Shop", L_SHAPE, openings=[{"opening_id": "w1", "edge_index": 4, "width_m": 1.0}])],
+                                 set())
+        row = rows[0]
+        index = row["openings"][0]["edge_index"]
+        points = row["points_image_px"]
+        (_, y1), (_, y2) = points[index], points[(index + 1) % len(points)]
+        self.assertAlmostEqual(y1, 20)
+        self.assertAlmostEqual(y2, 20)
+        self.assertEqual(row["openings"][0]["width_m"], 1.0)
+
+    def test_cooled_rooms_are_matched_by_id(self):
+        rows, counts = simplify_rooms([record("Living", L_SHAPE, room_id="room-use:ground:living")],
+                                      {"room-use:ground:living"})
+        self.assertEqual(counts["squared"], 1)
+
+    def test_boxes_that_cover_a_neighbour_are_counted(self):
+        # A squared L covers part of the room in its notch.
+        notch = [[10, 10], [20, 10], [20, 20], [10, 20]]
+        _, counts = simplify_rooms([record("Shop", L_SHAPE, page=1), record("Bar", notch, page=1)], {"shop", "bar"})
+        self.assertEqual(counts["overlapping"], 2)
+        _, counts = simplify_rooms([record("Shop", L_SHAPE, page=1), record("Bar", notch, page=2)], {"shop", "bar"})
+        self.assertEqual(counts["overlapping"], 0)
 
     def test_a_room_without_an_area_is_kept(self):
         rows, counts = simplify_rooms([record("Hall", [[0, 0], [5, 5]])], {"hall"})

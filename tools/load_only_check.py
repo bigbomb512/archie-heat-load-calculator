@@ -6,7 +6,8 @@
 For each saved job, on two copies (never the job itself), with AI calls made to raise:
 - as saved: the model is rebuilt from the saved answers and the full load calculated;
 - load only: the same, after each traced room is replaced by a simpler shape (tools/room_boxes.py): a squared box of
-  the same area for a room the as-saved load cools, its plain bounding box for any other. The app's own window step
+  the same area for a room the as-saved load cools (by its id in the confirmed room list), its plain bounding box for
+  any other. Windows saved on a trace move to the box edge that replaced their wall. The app's own window step
   places the windows again on the new walls.
 Prints both totals, the change, any drop (on the contractor's rule, oversizing beats undersizing), and every cooled room
 whose load moves more than 15%.
@@ -22,6 +23,8 @@ import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from shapely.geometry import Polygon
 
 from tools.room_boxes import rough_box, squared_box
 
@@ -60,13 +63,46 @@ def _carried_edges(old_points, old_edges, new_points):
     return edges
 
 
-def simplify_rooms(records, cooled_labels):
-    """(new records, counts): cooled rooms squared, others rough; a trace without an area is kept as saved."""
-    cooled = {_key(label) for label in cooled_labels}
+def _nearest_edge(old_points, index, new_points):
+    """The new edge that runs the same way nearest to old edge `index` (a window moves onto it)."""
+    def open_ring(points):
+        return points[:-1] if len(points) > 1 and list(points[0]) == list(points[-1]) else points
+    old_points, new_points = open_ring(old_points), open_ring(new_points)
+    a, b = old_points[index % len(old_points)], old_points[(index + 1) % len(old_points)]
+    middle, heading = ((a[0] + b[0]) / 2, (a[1] + b[1]) / 2), _direction(a, b)
+
+    def score(i):
+        p, q = new_points[i], new_points[(i + 1) % len(new_points)]
+        turn = abs(_direction(p, q) - heading)
+        return (min(turn, math.pi - turn) > math.radians(20), math.dist(middle, ((p[0] + q[0]) / 2, (p[1] + q[1]) / 2)))
+    return min(range(len(new_points)), key=score)
+
+
+def _overlapping(rows):
+    """How many boxed rooms cover more than 5% of another room on the same page (the smaller room's area)."""
+    shapes = []
+    for row in rows:
+        ring = row.get("points_image_px") or []
+        shape = Polygon(ring).buffer(0) if len(ring) >= 3 else None
+        if shape is not None and shape.area > 0:
+            shapes.append((row.get("page"), shape))
+    hits = set()
+    for i, (page, shape) in enumerate(shapes):
+        for j in range(i + 1, len(shapes)):
+            other_page, other = shapes[j]
+            if page == other_page and shape.intersection(other).area > 0.05 * min(shape.area, other.area):
+                hits.update((i, j))
+    return len(hits)
+
+
+def simplify_rooms(records, cooled):
+    """(new records, counts): cooled rooms (by room id, or by name) squared, others rough; a trace without an area is
+    kept as saved. Counts also how many rooms now overlap another, which a squared L can do to the room in its notch."""
+    cooled_names = {_key(value) for value in cooled}
     rows, counts = [], {"squared": 0, "rough": 0, "unchanged": 0}
     for row in records:
         points = row.get("points_image_px") or []
-        kind = "squared" if _key(row.get("room_label")) in cooled else "rough"
+        kind = "squared" if row.get("room_id") in cooled or _key(row.get("room_label")) in cooled_names else "rough"
         new = (squared_box if kind == "squared" else rough_box)(points)
         if new is points:
             counts["unchanged"] += 1
@@ -81,7 +117,12 @@ def simplify_rooms(records, cooled_labels):
             old_sources = row["edge_sources"]
             simpler["edge_sources"] = {str(e["index"]): old_sources[str(e["from"])] for e in carried
                                        if e["boundary"] != "unknown" and str(e["from"]) in old_sources}
+        if isinstance(row.get("openings"), list):
+            simpler["openings"] = [{**opening, "edge_index": _nearest_edge(points, opening["edge_index"], new)}
+                                   if isinstance(opening, dict) and type(opening.get("edge_index")) is int else opening
+                                   for opening in row["openings"]]
         rows.append(simpler)
+    counts["overlapping"] = _overlapping(rows)
     return rows, counts
 
 
@@ -151,6 +192,7 @@ def worker(job_dir, project_file, out_file, cooled_file=None):
         rows = calculation_service._rows(scope, quick_fix_service.cooled_choices(root))
         model._confirm_room_scope(paths, {"reviewer": "Load-only check", "rows": rows,
                                           "candidate_fingerprint": scope.get("candidate_fingerprint", "")})
+        result["cooled_ids"] = sorted(str(row["key"]) for row in rows if row.get("include") and row.get("key"))
         result.update(_report_summary(model._calculate(web, project, scope="full")))
     except BaseException as error:          # a job that can't be calculated is itself a finding
         result["error"] = f"{type(error).__name__}: {error}"[:400]
@@ -182,7 +224,7 @@ def check(job_id, output):
         work = Path(tmp)
         as_saved = _run(job_id, output, work, "as_saved")
         cooled = work / "cooled.json"
-        cooled.write_text(json.dumps(sorted(as_saved.get("rooms") or {})), encoding="utf-8")
+        cooled.write_text(json.dumps(as_saved.get("cooled_ids") or sorted(as_saved.get("rooms") or {})), encoding="utf-8")
         load_only = _run(job_id, output, work, "load_only", cooled) if not as_saved.get("error") else {}
     if _snapshot(source) != before:
         raise RuntimeError(f"The saved job {job_id} changed during the check")
