@@ -166,6 +166,12 @@ class SimplifyRoomsTests(unittest.TestCase):
         self.assertIn("skipped", result)
         self.assertEqual(result["rooms_left_out"], ["living"])
 
+    def test_cooled_rooms_can_be_kept_as_traced(self):
+        rows, counts = simplify_rooms([record("BED 1", L_SHAPE), record("Garage", L_SHAPE)], {"bed 1"}, cooled_shape="keep")
+        self.assertEqual(rows[0]["points_image_px"], L_SHAPE)
+        self.assertAlmostEqual(Polygon(rows[1]["points_image_px"]).area, 400, places=4)
+        self.assertEqual((counts["squared"], counts["rough"], counts["unchanged"]), (0, 1, 1))
+
     def test_a_room_without_an_area_is_kept(self):
         rows, counts = simplify_rooms([record("Hall", [[0, 0], [5, 5]])], {"hall"})
         self.assertEqual(rows[0]["points_image_px"], [[0, 0], [5, 5]])
