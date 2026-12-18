@@ -301,3 +301,10 @@ test("a trailing slash on the check route still polls and follows Start", async 
   await startButton(page).click();
   await expect(page).toHaveURL(new RegExp(`#/job/${projectId}/drawings$`));
 });
+
+test("the time hint uses this computer's usual read time", async ({ page }) => {
+  // web_app.api_job_check adds usual_minutes (read_timeline.usual_minutes: median of the last 5 finished reads).
+  await mock(page, { checks: [{ ...ready, usual_minutes: 9 }] });
+  await page.goto(`/?preview=1#/job/${projectId}/check`);
+  await expect(page.locator(".job-check-hint")).toHaveText("Usually about 9 minutes. You can close this page; Archie keeps going.");
+});

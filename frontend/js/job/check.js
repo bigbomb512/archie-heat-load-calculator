@@ -1,4 +1,5 @@
 import { getJson, sendJson, navigate, escapeHtml, route } from "./api.js";
+import { usualRead } from "./read-steps.js";
 
 // The check screen between upload and reading: the pages Archie found (click one to skip it), an optional typed site
 // address, and the Start button. Nothing goes to the AI until Start.
@@ -58,7 +59,7 @@ function readyMarkup(data) {
       </fieldset>
       <button type="button" class="job-button job-check-start" data-check-start>Start reading</button>
       <p class="job-check-error" data-check-error role="alert"></p>
-      <p class="job-check-hint">Usually about 5 minutes. You can close this page; Archie keeps going.</p>
+      <p class="job-check-hint">Usually ${escapeHtml(usualRead(data.usual_minutes))}. You can close this page; Archie keeps going.</p>
     </aside>
   </div>`;
 }
