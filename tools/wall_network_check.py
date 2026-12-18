@@ -64,7 +64,7 @@ def _walls(rooms, mm_per_px):
             # Both ends of every face within the limit of every other: no chaining, and no faces that splay apart.
             faces = [o for row in group[6] for o in row] + list(g_ends)
             # Every face in a wall within the limit of every other, not just of the moving middle (no chaining).
-            if max(faces) - min(faces) <= gap and g_start <= group[2][1] + snap and g_end >= group[2][0] - snap:
+            if max(faces) - min(faces) <= gap + 1e-6 and g_start <= group[2][1] + snap and g_end >= group[2][0] - snap:
                 group[2] = [min(group[2][0], g_start), max(group[2][1], g_end)]
                 group[3].add(room_id)
                 group[5].add(_side(centres.get(room_id), group[0], g_offset))
@@ -117,11 +117,9 @@ def network(rooms, mm_per_px):
     for index, space in enumerate(spaces):
         holders[index] = [room_id for room_id, shape in own.items() if shape.intersection(space).area >= 0.5 * space.area]
     for room_id, shape in shapes.items():
-        # A piece of the room: a space holding 5% of it, or a space lying mostly (80%) inside it, so a room cut into
-        # many small pieces is split, while a neighbour's space that just overlaps its edge isn't a piece.
-        parts = sorted((index for index, space in enumerate(spaces)
-                        if shape.intersection(space).area >= 0.05 * shape.area
-                        or shape.intersection(space).area >= 0.8 * space.area),
+        # A piece of the room: a space lying at least half inside it. A room cut into many small pieces is split; a
+        # neighbour's space that only overlaps its edge isn't a piece of it.
+        parts = sorted((index for index, space in enumerate(spaces) if shape.intersection(space).area >= 0.5 * space.area),
                        key=lambda index: -shape.intersection(spaces[index]).area)
         if not parts:
             outcome["missing"].append(room_id)
@@ -167,8 +165,10 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if args.json:
         target = args.json.resolve()
-        if "web_review" in target.parts or any(target == job.resolve() or job.resolve() in target.parents for job in args.jobs):
-            parser.error("--json must not be inside a saved job or the saved jobs' folder")
+        # Not inside the saved jobs' output folder at all (web_review, and web_projects.json beside it).
+        roots = {job.resolve().parent.parent if job.resolve().parent.name == "web_review" else job.resolve() for job in args.jobs}
+        if "web_review" in target.parts or any(target == root or root in target.parents for root in roots):
+            parser.error("--json must not be inside the saved jobs' output folder")
     everything = {}
     for folder in args.jobs:
         try:

@@ -1,3 +1,4 @@
+import math
 import unittest
 
 from tools import wall_network_check
@@ -69,6 +70,25 @@ class WallNetworkTests(unittest.TestCase):
     def test_the_json_file_may_not_go_into_a_job(self):
         with self.assertRaises(SystemExit):
             wall_network_check.main(["/tmp/out/web_review/JOB", "--json", "/tmp/out/web_review/JOB/reviewer_room_geometry.json"])
+
+    def test_the_json_file_may_not_go_next_to_the_jobs(self):
+        # Codex: web_projects.json sits beside web_review and passed the guard.
+        with self.assertRaises(SystemExit):
+            wall_network_check.main(["/tmp/out/web_review/JOB", "--json", "/tmp/out/web_projects.json"])
+
+    def test_narrow_overlapping_neighbours_are_the_wrong_size_not_split(self):
+        result = network([{"id": "a", "points": box(0, 0, 150, 400)},
+                          {"id": "b", "points": box(134, 0, 284, 400)}], MM_PER_PX)
+        self.assertEqual(result["split"], 0)
+        self.assertEqual(result["wrong_size"], 2)
+
+    def test_exactly_the_limit_apart_still_merges_when_turned(self):
+        def turned(points, degrees=10):
+            a = math.radians(degrees)
+            return [[x * math.cos(a) - y * math.sin(a), x * math.sin(a) + y * math.cos(a)] for x, y in points]
+        result = network([{"id": "a", "points": turned(box(0, 0, 300, 400))},
+                          {"id": "b", "points": turned(box(320, 0, 620, 400))}], MM_PER_PX)
+        self.assertEqual(result["shared_walls"], 1)
 
     def test_same_named_rooms_are_both_counted(self):
         report = page_report([{"trace_id": "t1", "room_label": "Bedroom", "part_index": 1, "calibration": {"mm_per_px": 10},
