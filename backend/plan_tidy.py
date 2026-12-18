@@ -38,14 +38,14 @@ def tidy_floor(rooms, mm_per_px):
     shared = _tidy(open_shapes, theta, mm_per_px, keep, with_neighbours=True)
     alone = _tidy(open_shapes, theta, mm_per_px, keep, with_neighbours=False)
     out = []
-    for row, original, shut, *choices in zip(rooms, shapes, closed, shared, alone):
+    for row, original, shut, kept_edges, *choices in zip(rooms, shapes, closed, keep, shared, alone):
         tidied = original
         if len(original) >= 3:
             for points in choices:
                 candidate = [_rotate(point, theta) for point in points]
                 if shut:
                     candidate.append(list(candidate[0]))
-                if _acceptable(original, candidate):
+                if _acceptable(original, candidate, kept_edges):
                     tidied = candidate
                     break
         out.append({**row, "points": tidied})
@@ -267,7 +267,12 @@ def _take_out_steps(points, kinds, short, keep=frozenset()):
             first, second = runs[run_of[before]], runs[run_of[after]]
             longer, move = (first, second) if sum(map(length, first)) >= sum(map(length, second)) else (second, first)
             value = points[_run_vertices(points, longer)[0]][axis]
-            for vertex in _run_vertices(points, move):
+            moved = _run_vertices(points, move)
+            # Moving the run changes the length of every edge it joins: never one that holds a window.
+            touched = {e for vertex in moved for e in ((vertex - 1) % n, vertex)} - set(move)
+            if touched & keep:
+                continue
+            for vertex in moved:
                 points[vertex][axis] = value
     for vertex in range(n):
         before, after = (vertex - 1) % n, vertex
@@ -285,9 +290,13 @@ def _signed_area(points):
     return sum(a[0] * b[1] - b[0] * a[1] for a, b in zip(points, points[1:] + points[:1])) / 2
 
 
-def _acceptable(original, tidied):
+def _acceptable(original, tidied, window_edges=()):
     before, after = abs(_signed_area(original)), abs(_signed_area(tidied))
     if before <= 0 or abs(after - before) / before > MAX_AREA_CHANGE:
+        return False
+    # A window's edge keeps at least half its length, whichever step moved it.
+    edge = lambda points, i: math.dist(points[i], points[(i + 1) % len(points)])
+    if any(0 <= i < len(original) and edge(tidied, i) < edge(original, i) / 2 for i in window_edges):
         return False
     from shapely.geometry import Polygon
     # A tidy that makes a valid outline cross itself is undone.
