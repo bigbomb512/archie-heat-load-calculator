@@ -135,3 +135,54 @@ class UsualMinutesTests(unittest.TestCase):
                 patch.object(new_job_service, "status", return_value={"status": "running"}):
             self.assertEqual(web_app.api_job_check(request)["usual_minutes"], 9)
             self.assertEqual(web_app.api_new_job_status(request)["usual_minutes"], 9)
+
+
+class UsualMinutesReviewTests(unittest.TestCase):
+    """Codex review, 18 Dec 2026: one bad job folder must never break the two endpoints, the cache must notice any
+    change to a read, and "last" means the read that ran last, not the job uploaded last."""
+
+    def job(self, root, name, upload_day, read_day, minutes):
+        folder = root / name
+        folder.mkdir()
+        start = f"2026-12-{read_day:02d}T10:00:00+11:00"
+        write(folder, "new_job_job.json", {"status": "done", "started_at": f"2026-12-{upload_day:02d}T09:00:00+11:00", "seconds": 5})
+        write(folder, "page_inventory_job.json", {"status": "done", "started_at": start, "seconds": 30})
+        write(folder, "drawing_tasks_job.json", {"status": "done", "started_at": start, "seconds": minutes * 60})
+        return folder
+
+    def test_a_corrupt_folder_is_skipped(self):
+        from backend import read_timeline
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for day in (2, 3, 4):
+                self.job(root, f"ok{day}", day, day, 3)
+            bad = self.job(root, "bad-cost", 5, 5, 30)
+            (bad / "ai_usage.jsonl").write_text(json.dumps({"at": "2026-12-05T10:00:00+11:00", "seconds": 60, "cost_usd": "unknown"}))
+            huge = self.job(root, "huge", 6, 6, 30)
+            write(huge, "page_preparation_job.json", {"started_at": "2026-12-06T10:00:00+11:00", "seconds": 1e300})
+            (huge / "ai_usage.jsonl").write_text('{"at": "2026-12-06T10:00:00+11:00", "seconds": NaN}\n')
+            raw = self.job(root, "bad-bytes", 7, 7, 30)
+            (raw / "ai_usage.jsonl").write_bytes(b"\xff\xfe{not text")
+            # Each odd folder is measured where its files allow it (a bad cost counts as none; a bad duration, line or
+            # byte is skipped) or left out; none of them raises.
+            minutes = read_timeline.usual_minutes(root, count=9)
+            self.assertIn(minutes, range(3, 31))
+
+    def test_the_cache_notices_a_later_stage(self):
+        from backend import read_timeline
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            folder = self.job(root, "one", 2, 2, 2)
+            self.assertEqual(read_timeline.usual_minutes(root), 2)  # page reading and tracing from 10:00, tracing to 10:02
+            write(folder, "phase1_supervisor_job.json", {"status": "done", "started_at": "2026-12-02T10:02:00+11:00", "seconds": 420})
+            self.assertEqual(read_timeline.usual_minutes(root), 9)  # the check ends at 10:09
+
+    def test_last_means_the_reads_that_ran_last(self):
+        from backend import read_timeline
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.job(root, "uploaded-first-read-last", 1, 18, 20)
+            for day, minutes in zip((2, 3, 4, 5, 6), (1, 1, 1, 10, 10)):
+                self.job(root, f"job{day}", day, day, minutes)
+            # The last five reads to run: 20, 10, 10, 1, 1 minutes -> median 10.
+            self.assertEqual(read_timeline.usual_minutes(root), 10)

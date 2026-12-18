@@ -18,6 +18,22 @@ SLACK_S = 2.0
 QUIET_S = 600.0  # a lull this long ends the read: what follows is later work (a load worked out again by hand)
 
 
+MAX_SECONDS = 7 * 24 * 3600   # a duration past a week is a corrupt value, not a read
+
+
+def _seconds(value):
+    return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) \
+        and 0 <= value <= MAX_SECONDS else None
+
+
+def _cost(value):
+    try:
+        cost = float(value or 0)
+    except (TypeError, ValueError):
+        return 0.0
+    return cost if math.isfinite(cost) and cost >= 0 else 0.0
+
+
 def _time(value):
     try:
         moment = datetime.fromisoformat(str(value))
@@ -37,8 +53,8 @@ def _stages(root):
             continue
         start = _time(data.get("started_at") or data.get("queued_at"))
         end = _time(data.get("finished_at") or data.get("completed_at"))
-        if start and end is None and isinstance(data.get("seconds"), (int, float)):
-            end = start + timedelta(seconds=float(data["seconds"]))
+        if start and end is None and _seconds(data.get("seconds")) is not None:
+            end = start + timedelta(seconds=_seconds(data["seconds"]))
         if start and end and end >= start:
             rows.append({"kind": "stage", "name": path.name[:-len("_job.json")], "label": data.get("step_label", ""),
                          "start": start, "end": end, "status": data.get("status", "")})
@@ -48,7 +64,7 @@ def _stages(root):
 def _calls(root):
     rows = []
     try:
-        lines = (root / "ai_usage.jsonl").read_text(encoding="utf-8").splitlines()
+        lines = (root / "ai_usage.jsonl").read_text(encoding="utf-8", errors="replace").splitlines()
     except OSError:
         return rows
     for line in lines:
@@ -57,14 +73,14 @@ def _calls(root):
         except ValueError:
             continue
         start = _time(entry.get("at")) if isinstance(entry, dict) else None
-        seconds = entry.get("seconds") if start else None
-        if not isinstance(seconds, (int, float)) or seconds < 0:
+        seconds = _seconds(entry.get("seconds")) if start else None
+        if seconds is None:
             continue
         rows.append({"kind": "call", "name": str(entry.get("purpose") or "?"), "model": entry.get("model", ""),
-                     "start": start, "end": start + timedelta(seconds=float(seconds)), "ok": entry.get("ok", True),
+                     "start": start, "end": start + timedelta(seconds=seconds), "ok": entry.get("ok", True),
                      "output_tokens": entry.get("output_tokens") or 0,
                      "reasoning_tokens": entry.get("reasoning_output_tokens") or 0,
-                     "cost_usd": float(entry.get("cost_usd") or 0)})
+                     "cost_usd": _cost(entry.get("cost_usd"))})
     return rows
 
 
@@ -94,7 +110,7 @@ def timeline(root):
         begin = min(starts)
         items = [row for row in items if row["end"] > begin]
     if not items:
-        return {"stages": [], "calls": [], "critical_path": [], "later": [], "total_s": 0, "cost_usd": 0.0}
+        return {"started_at": "", "stages": [], "calls": [], "critical_path": [], "later": [], "total_s": 0, "cost_usd": 0.0}
     read, later, reach = [], [], None
     for row in items:
         if reach is not None and (later or (row["start"] - reach).total_seconds() > QUIET_S):
@@ -111,7 +127,8 @@ def timeline(root):
                           "end_s": round((row["end"] - zero).total_seconds(), 1),
                           "seconds": round((row["end"] - row["start"]).total_seconds(), 1)}
     by_start = lambda rows: sorted(rows, key=lambda row: (row["start"], row["end"]))
-    return {"stages": [offset(row) for row in by_start(stages)],
+    return {"started_at": zero.isoformat(timespec="seconds"),
+            "stages": [offset(row) for row in by_start(stages)],
             "calls": [offset(row) for row in by_start(calls)],
             "critical_path": [offset(row) for row in _critical_path(items)],
             "later": [offset(row) for row in by_start(later)],
@@ -131,28 +148,44 @@ def _status(path):
     return data if isinstance(data, dict) else {}
 
 
+def _signature(folder):
+    """Every file a read is measured from, with its change time: any new stage or AI call changes it."""
+    rows = []
+    for path in [*folder.glob("*_job.json"), folder / "ai_usage.jsonl"]:
+        try:
+            rows.append((path.name, path.stat().st_mtime_ns, path.stat().st_size))
+        except OSError:
+            continue
+    return folder.name, tuple(sorted(rows))
+
+
 def usual_minutes(review_root, count=5):
     """"Usually about N minutes" (first-run plan, Task 6.5): the median of the last `count` finished reads in
-    `review_root` (the new job and the tracing both done), measured as timeline() does, rounded up to whole minutes;
-    USUAL_FALLBACK_MIN without any. Worked out again only when a job's status files change."""
+    `review_root` (the new job and the tracing both done; "last" by when the read ran), measured as timeline() does,
+    rounded up to whole minutes; USUAL_FALLBACK_MIN without any. A folder that can't be read or measured is left out:
+    the check screen and Read page ask for this on every poll and must never fail because of one job. Worked out again
+    only when a job's files change."""
     try:
         folders = [entry for entry in Path(review_root).iterdir() if (entry / "new_job_job.json").is_file()]
     except OSError:
         return USUAL_FALLBACK_MIN
-    stamp = lambda path: path.stat().st_mtime_ns if path.is_file() else 0
-    signature = tuple(sorted((folder.name, stamp(folder / "new_job_job.json"), stamp(folder / "drawing_tasks_job.json"))
-                             for folder in folders))
+    signature = tuple(sorted(_signature(folder) for folder in folders))
     key = str(Path(review_root).resolve())
     if _USUAL_CACHE.get(key, (None,))[0] == signature:
         return _USUAL_CACHE[key][1]
-    finished = []
+    reads = []
     for folder in folders:
-        new_job = _status(folder / "new_job_job.json")
-        started = _time(new_job.get("started_at"))
-        if started and new_job.get("status") == "done" and _status(folder / "drawing_tasks_job.json").get("status") == "done":
-            finished.append((started, folder))
-    seconds = sorted(total for total in (timeline(folder)["total_s"] for _, folder in
-                                         sorted(finished, key=lambda row: row[0], reverse=True)[:count]) if total > 0)
+        try:
+            if _status(folder / "new_job_job.json").get("status") != "done" or \
+                    _status(folder / "drawing_tasks_job.json").get("status") != "done":
+                continue
+            measured = timeline(folder)
+            began = _time(measured["started_at"])
+        except Exception:
+            continue
+        if began and measured["total_s"] > 0:
+            reads.append((began, measured["total_s"]))
+    seconds = sorted(total for _, total in sorted(reads, reverse=True)[:count])
     if not seconds:
         minutes = USUAL_FALLBACK_MIN
     else:
