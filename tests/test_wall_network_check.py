@@ -36,6 +36,22 @@ class WallNetworkTests(unittest.TestCase):
         self.assertEqual(result["shared_walls"], 0)
         self.assertEqual(result["reproduced"], 2)
 
+    def test_walls_never_chain_past_the_limit(self):
+        # Codex: faces at x = 300, 315, 322 joined into one wall though 300 and 322 are 220 mm apart.
+        result = network([{"id": "a", "points": box(0, 0, 300, 600)}, {"id": "b", "points": box(315, 0, 615, 300)},
+                          {"id": "c", "points": box(322, 300, 622, 600)}], MM_PER_PX)
+        for line in result["walls"]:
+            (x1, y1), (x2, y2) = line
+            if abs(x1 - x2) < 1e-6 and 290 < x1 < 330:
+                self.assertTrue(abs(y2 - y1) < 700)
+        groups = [line for line in result["walls"] if abs(line[0][0] - line[1][0]) < 1e-6 and 290 < line[0][0] < 330]
+        self.assertGreaterEqual(len(groups), 2)
+
+    def test_a_room_cut_into_many_small_pieces_is_split(self):
+        rooms = [{"id": "big", "points": box(0, 0, 2100, 600)}] + \
+            [{"id": f"strip{i}", "points": box(100 * i, 0, 100 * i + 100, 600)} for i in range(21)]
+        self.assertIn("big", network(rooms, MM_PER_PX)["rooms"]["split"])
+
     def test_same_named_rooms_are_both_counted(self):
         report = page_report([{"trace_id": "t1", "room_label": "Bedroom", "part_index": 1, "calibration": {"mm_per_px": 10},
                                "points_image_px": box(0, 0, 300, 400)},

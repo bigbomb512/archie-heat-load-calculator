@@ -135,6 +135,22 @@ class SimplifyRoomsTests(unittest.TestCase):
                                                            {"label": "no key", "include": True}]),
                          {"a": True, "b": False})
 
+    def test_a_window_beats_a_no_glazing_mark_on_the_same_wall(self):
+        closed = [[0, 0], [500, 0], [1000, 0], [1000, 100], [0, 100], [0, 0]]
+        row = record("Bed", closed, [{"index": i, "boundary": "external"} for i in range(5)], openings_none_edges=[0],
+                     openings=[{"opening_id": "w", "edge_index": 1, "width_m": 1.0}])
+        new = simplify_rooms([row], {"bed"})[0][0]
+        self.assertNotIn(new["openings"][0]["edge_index"], new["openings_none_edges"])
+
+    def test_the_json_file_may_not_go_into_saved_jobs(self):
+        with self.assertRaises(SystemExit):
+            load_only_check.main(["--output", "/tmp/out", "--json", "/tmp/out/web_review/JOB/reviewer_room_geometry.json"])
+
+    def test_a_room_the_app_left_out_is_named(self):
+        result = compare({"total_kw": 10, "rooms": {}, "choices": {"living": True, "bed": True, "garage": False}},
+                         {"total_kw": 9, "rooms": {}, "choices": {"living": False, "bed": True, "garage": False}})
+        self.assertEqual(result["rooms_left_out"], ["living"])
+
     def test_a_room_without_an_area_is_kept(self):
         rows, counts = simplify_rooms([record("Hall", [[0, 0], [5, 5]])], {"hall"})
         self.assertEqual(rows[0]["points_image_px"], [[0, 0], [5, 5]])

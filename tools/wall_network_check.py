@@ -59,7 +59,9 @@ def _walls(rooms, mm_per_px):
             gx, gy = math.cos(group[0]), math.sin(group[0])
             g_offset = -gy * a[0] + gx * a[1]
             g_start, g_end = sorted((gx * a[0] + gy * a[1], gx * b[0] + gy * b[1]))
-            if abs(g_offset - group[1]) <= gap and g_start <= group[2][1] + snap and g_end >= group[2][0] - snap:
+            faces = [o for o, _ in group[4]] + [g_offset]
+            # Every face in a wall within the limit of every other, not just of the moving middle (no chaining).
+            if max(faces) - min(faces) <= gap and g_start <= group[2][1] + snap and g_end >= group[2][0] - snap:
                 group[2] = [min(group[2][0], g_start), max(group[2][1], g_end)]
                 group[3].add(room_id)
                 group[5].add(_side(centres.get(room_id), group[0], g_offset))
@@ -110,7 +112,10 @@ def network(rooms, mm_per_px):
     for index, space in enumerate(spaces):
         holders[index] = [room_id for room_id, shape in own.items() if shape.intersection(space).area >= 0.5 * space.area]
     for room_id, shape in shapes.items():
-        parts = sorted((index for index, space in enumerate(spaces) if shape.intersection(space).area >= 0.05 * shape.area),
+        # A piece counts when it holds 5% of the room or a space's worth of floor (MIN_SPACE_M2), so a room cut into
+        # many small pieces is split, not missing.
+        parts = sorted((index for index, space in enumerate(spaces)
+                        if shape.intersection(space).area >= min(0.05 * shape.area, MIN_SPACE_M2 * px2_per_m2)),
                        key=lambda index: -shape.intersection(spaces[index]).area)
         if not parts:
             outcome["missing"].append(room_id)

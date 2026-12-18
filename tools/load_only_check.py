@@ -138,6 +138,10 @@ def simplify_rooms(records, cooled, others="rough"):
             simpler["openings"] = [{**opening, "edge_index": _nearest_edge(points, opening["edge_index"], new)}
                                    if isinstance(opening, dict) and type(opening.get("edge_index")) is int else opening
                                    for opening in row["openings"]]
+            if "openings_none_edges" in simpler:
+                # Two old walls can land on one box edge: a window there beats "no glass" (a bigger load, never smaller).
+                glazed = {opening.get("edge_index") for opening in simpler["openings"] if isinstance(opening, dict)}
+                simpler["openings_none_edges"] = [index for index in simpler["openings_none_edges"] if index not in glazed]
         rows.append(simpler)
     # Only overlaps the boxes made: a WIR traced inside its bedroom overlapped before.
     new_pairs = _overlap_pairs(rows) - _overlap_pairs(records)
@@ -160,7 +164,10 @@ def compare(as_saved, load_only):
         if before > 0 and abs(after - before) / before * 100 > ROOM_MOVE_PCT:
             moved.append({"name": name, "saved_kw": round(before, 2), "load_only_kw": round(after, 2),
                           "change_pct": round((after - before) / before * 100, 1)})
-    return {"kw_saved": round(saved, 2), "kw_load_only": round(simple, 2), "change_kw": round(simple - saved, 2),
+    before = as_saved.get("choices") or {}
+    after = load_only.get("choices") or {}
+    left_out = sorted(key for key, include in before.items() if include and not after.get(key, False))
+    return {"rooms_left_out": left_out, "kw_saved": round(saved, 2), "kw_load_only": round(simple, 2), "change_kw": round(simple - saved, 2),
             "change_pct": round((simple - saved) / saved * 100, 1) if saved else None,
             "dropped": simple < saved, "rooms_moved": moved}
 
@@ -273,6 +280,8 @@ def _print(row):
     flag = "  DROP" if row["dropped"] else ""
     print(f"{row['job'][:48]:48}  {row['kw_saved']:6.2f} kW -> {row['kw_load_only']:6.2f} kW "
           f"({row['change_kw']:+.2f} kW, {row['change_pct']:+.1f}%){flag}   shapes {row['shapes']}")
+    if row.get("rooms_left_out"):
+        print(f"    the app left out (a box now overlaps a neighbour): {', '.join(row['rooms_left_out'])}")
     for room in row["rooms_moved"]:
         print(f"    {room['name']}: {room['saved_kw']} -> {room['load_only_kw']} kW ({room['change_pct']:+.1f}%)")
 
@@ -290,6 +299,8 @@ def main(argv=None):
     parser.add_argument("--others", choices=("rough", "keep"), default="rough",
                         help="rooms that aren't cooled: a rough box (default) or kept as traced")
     args = parser.parse_args(argv)
+    if args.json and (args.json.resolve() == args.output.resolve() or args.output.resolve() in args.json.resolve().parents):
+        parser.error("--json must not be inside the saved jobs' folder")
     if args.worker:
         worker(args.job_dir, args.project, args.result, args.cooled, args.others)
         return 0
