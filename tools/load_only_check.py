@@ -24,7 +24,10 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from collections import defaultdict
+
 from shapely.geometry import Polygon
+from shapely.ops import unary_union
 
 from tools.room_boxes import rough_box, squared_box
 
@@ -109,17 +112,51 @@ def _overlap_pairs(rows):
     return pairs
 
 
+def _cut_back(box, cooled_area, like):
+    """`box` less `cooled_area`: its largest remaining piece, closed as `like` is; `like` itself when nothing is left."""
+    rest = Polygon(box).buffer(0).difference(cooled_area)
+    pieces = [rest] if rest.geom_type == "Polygon" else [g for g in getattr(rest, "geoms", []) if g.geom_type == "Polygon"]
+    pieces = [piece.simplify(0) for piece in pieces if piece.area > 0]
+    if not pieces:
+        return like
+    biggest = max(pieces, key=lambda piece: piece.area)
+    corners = [[float(x), float(y)] for x, y in list(biggest.exterior.coords)[:-1]]
+    return corners + [corners[0]] if len(like) > 1 and list(like[0]) == list(like[-1]) else corners
+
+
 def simplify_rooms(records, cooled, others="rough", cooled_shape="square"):
     """(new records, counts): cooled rooms (by room id, or by name) squared, others rough; a trace without an area is
     kept as saved. others="keep" leaves every room that isn't cooled exactly as traced; cooled_shape="keep" leaves every
     cooled room exactly as traced. Counts also how many rooms overlap another that didn't before, which a squared L can do to the room in its notch."""
     cooled_names = {_key(value) for value in cooled}
     rows, counts = [], {"squared": 0, "rough": 0, "unchanged": 0}
+
+    def is_cooled(row):
+        return row.get("room_id") in cooled or _key(row.get("room_label")) in cooled_names
+
+    def cooled_outline(row):
+        points = row.get("points_image_px") or []
+        return points if cooled_shape == "keep" else squared_box(points)
+    # others="rough-clipped": a rough box cut back wherever it would cover a cooled room on its page, so the app never
+    # has to drop the cooled room for an overlap.
+    cooled_areas = defaultdict(list)
+    if others == "rough-clipped":
+        for row in records:
+            ring = cooled_outline(row) if is_cooled(row) else []
+            if len(ring) >= 3 and Polygon(ring).buffer(0).area > 0:
+                cooled_areas[row.get("page")].append(Polygon(ring).buffer(0))
     for row in records:
         points = row.get("points_image_px") or []
-        kind = "squared" if row.get("room_id") in cooled or _key(row.get("room_label")) in cooled_names else "rough"
+        kind = "squared" if is_cooled(row) else "rough"
         kept = (kind == "rough" and others == "keep") or (kind == "squared" and cooled_shape == "keep")
-        new = points if kept else (squared_box if kind == "squared" else rough_box)(points)
+        if kept:
+            new = points
+        elif kind == "squared":
+            new = squared_box(points)
+        else:
+            new = rough_box(points)
+            if others == "rough-clipped" and new is not points and cooled_areas.get(row.get("page")):
+                new = _cut_back(new, unary_union(cooled_areas[row.get("page")]), points)
         if new is points:
             counts["unchanged"] += 1
             rows.append(dict(row))
@@ -308,8 +345,8 @@ def main(argv=None):
     parser.add_argument("--project", help=argparse.SUPPRESS)
     parser.add_argument("--result", help=argparse.SUPPRESS)
     parser.add_argument("--cooled", help=argparse.SUPPRESS)
-    parser.add_argument("--others", choices=("rough", "keep"), default="rough",
-                        help="rooms that aren't cooled: a rough box (default) or kept as traced")
+    parser.add_argument("--others", choices=("rough", "rough-clipped", "keep"), default="rough",
+                        help="rooms that aren't cooled: a rough box (default), one cut back from cooled rooms, or kept")
     parser.add_argument("--cooled-shape", choices=("square", "keep"), default="square",
                         help="cooled rooms: a squared box (default) or kept as traced")
     args = parser.parse_args(argv)

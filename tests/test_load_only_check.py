@@ -172,6 +172,17 @@ class SimplifyRoomsTests(unittest.TestCase):
         self.assertAlmostEqual(Polygon(rows[1]["points_image_px"]).area, 400, places=4)
         self.assertEqual((counts["squared"], counts["rough"], counts["unchanged"]), (0, 1, 1))
 
+    def test_a_rough_box_is_cut_back_from_cooled_rooms(self):
+        # A garage L wraps a cooled bedroom in its notch: its rough box must not cover the bedroom.
+        bed = [[10, 10], [20, 10], [20, 20], [10, 20]]
+        rows, counts = simplify_rooms([record("Bed", bed, page=1), record("Garage", L_SHAPE, page=1)], {"bed"},
+                                      others="rough-clipped", cooled_shape="keep")
+        garage = Polygon(rows[1]["points_image_px"])
+        self.assertLess(garage.intersection(Polygon(bed)).area, 1e-6)
+        self.assertAlmostEqual(garage.area, 300, places=4)
+        self.assertEqual(counts["overlapping"], 0)
+        self.assertEqual(len(rows[1]["edges"]), len(rows[1]["points_image_px"]))   # an open ring: one edge per corner
+
     def test_a_room_without_an_area_is_kept(self):
         rows, counts = simplify_rooms([record("Hall", [[0, 0], [5, 5]])], {"hall"})
         self.assertEqual(rows[0]["points_image_px"], [[0, 0], [5, 5]])
