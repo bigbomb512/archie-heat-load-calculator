@@ -1,8 +1,9 @@
 """Where a job's read spent its time (first-run plan, Phase 6, Task 6.1); printed by tools/run_timeline.py.
 
 Prints each stage (the folder's *_job.json files) and every AI call (ai_usage.jsonl: start offset, seconds, purpose,
-model, output and reasoning tokens, cost), then the total and the critical path. Read-only. The read ends at the first
-quiet gap of over 10 minutes; anything after it is listed as later work and not counted.
+model, output and reasoning tokens, cost), then the total and the critical path. Read-only. The read starts with page
+reading or the first AI call (not at upload: the check screen waits for Start) and ends at the first quiet gap of over
+10 minutes; anything after it is listed as later work and not counted.
 
 The critical path walks back from the last thing to finish: each step is whatever finished latest before it started
 (2 s of slack for timestamps kept to the second); a tie goes to the later start, the more specific of the two. Gaps
@@ -86,6 +87,12 @@ def timeline(root):
     root = Path(root)
     stages, calls = _stages(root), _calls(root)
     items = sorted(stages + calls, key=lambda row: row["start"])
+    # The read starts with page reading or the first AI call: since the check screen (PR A) the upload's free local
+    # read can sit any length of time before Start. Work that finished before then isn't part of the read.
+    starts = [row["start"] for row in items if row["kind"] == "call" or row["name"] == "page_inventory"]
+    if starts:
+        begin = min(starts)
+        items = [row for row in items if row["end"] > begin]
     if not items:
         return {"stages": [], "calls": [], "critical_path": [], "later": [], "total_s": 0, "cost_usd": 0.0}
     read, later, reach = [], [], None
@@ -98,7 +105,7 @@ def timeline(root):
     stages = [row for row in read if row["kind"] == "stage"]
     calls = [row for row in read if row["kind"] == "call"]
     items = read
-    zero = min(row["start"] for row in items)
+    zero = min(starts) if starts else min(row["start"] for row in items)
     offset = lambda row: {**{key: value for key, value in row.items() if key not in ("start", "end")},
                           "start_s": round((row["start"] - zero).total_seconds(), 1),
                           "end_s": round((row["end"] - zero).total_seconds(), 1),

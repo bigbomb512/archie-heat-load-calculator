@@ -40,8 +40,8 @@ class RunTimelineTests(unittest.TestCase):
     def test_stages_in_order_and_the_total(self):
         data = run_timeline.timeline(self.root)
         self.assertEqual([row["name"] for row in data["stages"]], ["new_job", "page_inventory", "drawing_tasks"])
-        self.assertEqual(data["total_s"], 212.0)  # 21:47:48 to 21:51:20
-        self.assertEqual(data["stages"][2]["start_s"], 58.0)
+        self.assertEqual(data["total_s"], 206.0)  # page reading at 21:47:54 to 21:51:20
+        self.assertEqual(data["stages"][2]["start_s"], 52.0)
         self.assertEqual(len(data["calls"]), 3)
         self.assertAlmostEqual(data["cost_usd"], 0.0085)
 
@@ -57,16 +57,33 @@ class RunTimelineTests(unittest.TestCase):
         with contextlib.redirect_stdout(out):
             self.assertEqual(run_timeline.main([str(self.root)]), 0)
         text = out.getvalue()
-        self.assertIn("Total 3 min 32 s", text)
+        self.assertIn("Total 3 min 26 s", text)
         self.assertIn("pass1", text)
         self.assertLess(text.index("new_job"), text.index("page_inventory"))
+
+    def test_the_read_starts_at_start_not_at_upload(self):
+        # Since the check screen (PR A), the upload's free local read can sit for any time before Start; the read's
+        # clock starts with page reading or the first AI call.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write(root, "new_job_job.json", {"started_at": "2026-12-17T10:00:00+11:00", "seconds": 8})
+            write(root, "page_preparation_job.json", {"started_at": "2026-12-17T10:00:02+11:00", "seconds": 15})
+            write(root, "page_inventory_job.json", {"started_at": "2026-12-17T10:30:00+11:00", "seconds": 45})
+            (root / "ai_usage.jsonl").write_text(json.dumps(usage("2026-12-17T10:30:02+11:00", 40, "pass1")) + "\n")
+            data = run_timeline.timeline(root)
+            self.assertEqual(data["total_s"], 45.0)
+            self.assertEqual([row["name"] for row in data["stages"]], ["page_inventory"])
+            # Started 5 minutes after upload: the wait still isn't counted.
+            write(root, "page_inventory_job.json", {"started_at": "2026-12-17T10:05:00+11:00", "seconds": 45})
+            (root / "ai_usage.jsonl").write_text(json.dumps(usage("2026-12-17T10:05:02+11:00", 40, "pass1")) + "\n")
+            self.assertEqual(run_timeline.timeline(root)["total_s"], 45.0)
 
     def test_work_after_a_long_quiet_gap_is_not_part_of_the_read(self):
         # The demo job's load was worked out again by hand nine hours later; the read ends at the first 10-minute lull.
         write(self.root, "calculation_job.json", {"step_label": "Calculating", "started_at": "2026-12-08T06:00:00+11:00",
                                                   "finished_at": "2026-12-08T06:00:23+11:00"})
         data = run_timeline.timeline(self.root)
-        self.assertEqual(data["total_s"], 212.0)
+        self.assertEqual(data["total_s"], 206.0)
         self.assertEqual([row["name"] for row in data["later"]], ["calculation"])
         self.assertNotIn("calculation", [row["name"] for row in data["stages"] + data["critical_path"]])
 
