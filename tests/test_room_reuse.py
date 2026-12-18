@@ -4,6 +4,8 @@ User, 19 Dec 2026: a contractor fixing a few values shouldn't wait for every roo
 
 import copy
 import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
@@ -65,6 +67,43 @@ class RoomReuseTests(unittest.TestCase):
         self.assertGreater(counter.count, 0)
         self.assertLessEqual(counter.count, days)   # the Office alone, once per design day
 
+    def test_other_rooms_entries_in_the_shared_lists_dont_make_a_room_look_changed(self):
+        # Turramurra, 19 Dec 2026: one room's edit renamed and reordered entries for other rooms in the schedule
+        # library and the preliminary policy's surface list, and every room was worked out again.
+        store = hourly_loads.RoomStore()
+        input_set = _input_set()
+        ai_preliminary.calculate(copy.deepcopy(input_set), room_store=store)
+        moved = copy.deepcopy(input_set)
+        library = moved["material"]["schedule_library"]
+        extra = copy.deepcopy(library["schedules"][0])
+        extra["schedule_id"] = "equipment-zone-another-room-source-1"
+        library["schedules"].insert(0, extra)
+        policy = moved["material"]["preliminary_policy"]
+        policy["surface_ids"] = ["ai-preliminary-surface-another-room", *reversed(policy.get("surface_ids", []))]
+        fresh = ai_preliminary.calculate(copy.deepcopy(moved))
+        counter = CountingRooms()
+        with patch.object(hourly_loads, "calculate_room_hours", counter):
+            reused = ai_preliminary.calculate(copy.deepcopy(moved), room_store=store)
+        _same(self, fresh, reused)
+        self.assertEqual(counter.count, 0)
+
+    def test_a_change_to_a_rooms_own_schedule_reworks_it(self):
+        store = hourly_loads.RoomStore()
+        input_set = _input_set()
+        ai_preliminary.calculate(copy.deepcopy(input_set), room_store=store)
+        changed = copy.deepcopy(input_set)
+        room = changed["material"]["hourly_load_model"]["rooms"][0]
+        people = room["schedule_assignments"]["people"]
+        schedule = next(row for row in changed["material"]["schedule_library"]["schedules"] if row["schedule_id"] == people)
+        for profile in schedule["day_profiles"].values():
+            profile["values"] = [min(1.0, value + 0.1) for value in profile["values"]]
+        fresh = ai_preliminary.calculate(copy.deepcopy(changed))
+        counter = CountingRooms()
+        with patch.object(hourly_loads, "calculate_room_hours", counter):
+            reused = ai_preliminary.calculate(copy.deepcopy(changed), room_store=store)
+        _same(self, fresh, reused)
+        self.assertGreater(counter.count, 0)
+
     def test_a_reused_room_cannot_be_changed_by_what_the_report_does_with_it(self):
         store = hourly_loads.RoomStore()
         input_set = _input_set()
@@ -109,6 +148,30 @@ class RoomReuseTests(unittest.TestCase):
                        "unapproved_components": [{"component_type": "transfer_air", "calculation_status": "not_assessed"}]}
         self.assertFalse(hourly_loads._reusable_rooms([room, plain]))
         self.assertEqual(hourly_loads._reusable_rooms([plain, transfer, placeholder]), {"b", "d"})
+
+
+class SavedFileTests(unittest.TestCase):
+    def test_the_job_folders_zip_round_trips_and_a_damaged_one_reworks_every_room(self):
+        from backend import ai_preliminary_service as service
+        with TemporaryDirectory() as folder:
+            paths = {"root": Path(folder)}
+            store = service._room_hours_store(paths, "full")
+            ai_preliminary.calculate(_input_set(), room_store=store)
+            service._save_room_hours_store(paths, "full", store)
+            self.assertTrue((Path(folder) / "room_hours_full.zip").exists())
+            self.assertFalse(list(Path(folder).glob("*.json")))   # not part of the job's saved state
+            again = service._room_hours_store(paths, "full")
+            counter = CountingRooms()
+            with patch.object(hourly_loads, "calculate_room_hours", counter):
+                ai_preliminary.calculate(_input_set(), room_store=again)
+            again.file.close()
+            self.assertEqual(counter.count, 0)
+            (Path(folder) / "room_hours_full.zip").write_bytes(b"not a zip")
+            damaged = service._room_hours_store(paths, "full")
+            counter = CountingRooms()
+            with patch.object(hourly_loads, "calculate_room_hours", counter):
+                ai_preliminary.calculate(_input_set(), room_store=damaged)
+            self.assertGreater(counter.count, 0)
 
 
 if __name__ == "__main__":

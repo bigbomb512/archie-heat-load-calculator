@@ -786,20 +786,22 @@ def hourly_model_summary(model, requirements=None):
 
 class RoomStore:
     """Rooms' hours on a design day, saved by the fingerprint of everything their maths reads (calculate_scenario).
-    Held as JSON text, so a reused result is always a fresh copy. saved() holds only the current run's rooms: begin()
-    starts a run, keeping the earlier results to reuse."""
+    Held as JSON text, so a reused result is always a fresh copy. `saved` is any lookup with get(key) -> text (a dict,
+    or the job folder's saved file read on demand). saved() holds only the current run's rooms: begin() starts a run,
+    keeping the earlier results to reuse."""
 
     def __init__(self, saved=None):
-        self._earlier = {str(key): value for key, value in (saved or {}).items() if isinstance(value, str)}
+        self._earlier = saved if saved is not None else {}
+        self._recent = {}
         self._used = {}
 
     def begin(self):
-        self._earlier.update(self._used)
+        self._recent.update(self._used)
         self._used = {}
 
     def get(self, key):
-        text = self._used.get(key, self._earlier.get(key))
-        if text is None:
+        text = self._used.get(key) or self._recent.get(key) or self._earlier.get(key)
+        if not isinstance(text, str):
             return None
         self._used[key] = text
         return json.loads(text)
@@ -807,7 +809,7 @@ class RoomStore:
     def put(self, key, result):
         """Saves the result; False (nothing saved) when it can't be written as JSON text."""
         try:
-            self._used[key] = json.dumps(result, allow_nan=False)
+            self._used[key] = json.dumps(result, allow_nan=False, separators=(",", ":"))
         except (TypeError, ValueError):
             return False
         return True
@@ -996,18 +998,27 @@ def calculate_scenario(requirements, library, model, scenario, infiltration_gate
         # A room whose inputs are exactly as last time takes its saved hours (user, 19 Dec 2026: a contractor fixing a
         # few values shouldn't wait for every room). Rooms linked to others are always worked out (_reusable_rooms).
         reusable = _reusable_rooms(model["rooms"])
-        # Rebuilding the inputs after an edit stamps the requirements and the schedule library with a new time, and the
-        # requirements list every room's zone. A room's maths reads neither (calculate_room_hours never reads the
-        # requirements; its own room and zone are in its key), so they don't make every room look changed.
-        shared = _fingerprint([_code_fingerprint(), _unstamped(requirements, "zones"), _unstamped(library), scenario, infiltration_gate, glazing_gate,
-                               shading_gate, dynamic_mass_gate, radiation_gate, radiation_source, coupling_gate,
-                               preliminary_policy, safety_factor_policy, moisture_gate])
+        # What a room's maths reads, and only that: rebuilding the inputs after one room's edit renames and reorders
+        # other rooms' entries in the shared lists, which mustn't make every room look changed (Turramurra, 19 Dec
+        # 2026: all 221 room-days were worked out again). calculate_room_hours never reads the requirements (its own
+        # room and zone are in the key, and the zones list is left out); from the schedule library it reads only the
+        # room's own profiles (resolved_profiles); from the preliminary policy only whether it is set and its mode,
+        # never its lists of every surface and opening. Time stamps aren't read.
+        shared = _fingerprint([_code_fingerprint(), _unstamped(requirements, "zones"), scenario, infiltration_gate,
+                               glazing_gate, shading_gate, dynamic_mass_gate, radiation_gate, radiation_source,
+                               coupling_gate, _unstamped(preliminary_policy, "surface_ids", "opening_ids"),
+                               bool(preliminary_policy), safety_factor_policy, moisture_gate])
         room_results = []
         for room in model["rooms"]:
             if room.get("room_id") not in reusable:
                 room_results.append(work_out(room))
                 continue
-            key = _fingerprint([shared, room, zones[room["zone_id"]]])
+            try:
+                profiles = resolved_profiles(library, scenario["day_type"], room)
+            except Exception:   # the room's own maths reports what is wrong; it just isn't reused
+                room_results.append(work_out(room))
+                continue
+            key = _fingerprint([shared, room, zones[room["zone_id"]], profiles])
             saved = room_store.get(key)
             if saved is None:
                 saved = work_out(room)

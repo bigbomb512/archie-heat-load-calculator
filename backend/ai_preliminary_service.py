@@ -3331,28 +3331,56 @@ def _assemble_inputs(web, project, source):
 
 
 def _room_hours_store_path(paths, scope):
-    # A .cache file, not .json: the job folder's JSON files are its saved state (job_files.signature).
-    return paths["root"] / f"room_hours_{scope}.cache"
+    # A zip, not .json: the job folder's JSON files are its saved state (job_files.signature). Compressed, a 16-room
+    # house's 221 room-days take about 19 MB instead of 255 MB (Turramurra, 19 Dec 2026).
+    return paths["root"] / f"room_hours_{scope}.zip"
+
+
+class _SavedRoomHours:
+    """The last calculation's room results, read from the job's zip only for the rooms asked for."""
+
+    def __init__(self, path):
+        import zipfile
+        try:
+            self._zip = zipfile.ZipFile(path) if path.exists() else None
+        except (OSError, zipfile.BadZipFile):
+            self._zip = None
+
+    def get(self, key):
+        if self._zip is None:
+            return None
+        try:
+            return self._zip.read(f"{key}.json").decode("utf-8")
+        except (KeyError, OSError, ValueError, UnicodeDecodeError):
+            return None
+
+    def close(self):
+        if self._zip is not None:
+            self._zip.close()
 
 
 def _room_hours_store(paths, scope):
     """Each room's hours from the last calculation, reused for rooms whose inputs haven't changed (ai/hourly_loads
     RoomStore). An unreadable file only means every room is worked out again."""
     from ai.hourly_loads import RoomStore
-    try:
-        saved = json.loads(_room_hours_store_path(paths, scope).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        saved = {}
-    return RoomStore(saved if isinstance(saved, dict) else {})
+    saved = _SavedRoomHours(_room_hours_store_path(paths, scope))
+    store = RoomStore(saved)
+    store.file = saved
+    return store
 
 
 def _save_room_hours_store(paths, scope, store):
+    import zipfile
     path = _room_hours_store_path(paths, scope)
     staged = path.with_name(path.name + ".tmp")
     try:
-        staged.write_text(json.dumps(store.saved()), encoding="utf-8")
+        with zipfile.ZipFile(staged, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=1) as archive:
+            for key, text in store.saved().items():
+                archive.writestr(f"{key}.json", text)
+        store.file.close()
         staged.replace(path)
     except OSError:
+        store.file.close()
         staged.unlink(missing_ok=True)
 
 
@@ -3457,8 +3485,11 @@ def _calculate_load(web, project, scope, persist):
     policy_artifact = _read(paths["safety_factor_resolution"], safety_factor_resolution.empty_safety_factor_resolution())
     policy = safety_factor_resolution.policy_for(policy_artifact, "cooling", preliminary=True)
     store = _room_hours_store(paths, scope)
-    report = ai_preliminary.calculate(confirmed_set, safety_factor_policy=policy, scope=scope, room_store=store)
-    _save_room_hours_store(paths, scope, store)
+    try:
+        report = ai_preliminary.calculate(confirmed_set, safety_factor_policy=policy, scope=scope, room_store=store)
+        _save_room_hours_store(paths, scope, store)
+    finally:
+        store.file.close()
     _attach_house_window_coverage(paths, report)
     if scope != "phase1_base_room":
         report["equipment_source_hash"] = coverage["source_hash"]
