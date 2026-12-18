@@ -44,7 +44,7 @@ def _carried_edges(old_points, old_edges, new_points):
         return points[:-1] if len(points) > 1 and list(points[0]) == list(points[-1]) else points
     old_points, new_points = open_ring(old_points), open_ring(new_points)
     boundary = {edge.get("index"): edge.get("boundary", "unknown") for edge in old_edges or [] if isinstance(edge, dict)}
-    old = [(old_points[i], old_points[(i + 1) % len(old_points)], boundary.get(i, "unknown")) for i in range(len(old_points))]
+    old = [(old_points[i], old_points[(i + 1) % len(old_points)], boundary.get(i, "unknown"), i) for i in range(len(old_points))]
     edges = []
     for i in range(len(new_points)):
         a, b = new_points[i], new_points[(i + 1) % len(new_points)]
@@ -52,10 +52,11 @@ def _carried_edges(old_points, old_edges, new_points):
         heading = _direction(a, b)
 
         def score(row):
-            (p, q, _), turn = row, abs(_direction(row[0], row[1]) - heading)
+            (p, q, _, _), turn = row, abs(_direction(row[0], row[1]) - heading)
             turn = min(turn, math.pi - turn)
             return (turn > math.radians(20), math.dist(middle, ((p[0] + q[0]) / 2, (p[1] + q[1]) / 2)))
-        edges.append({"index": i, "boundary": min(old, key=score)[2] if old else "unknown"})
+        best = min(old, key=score) if old else None
+        edges.append({"index": i, "boundary": best[2] if best else "unknown", "from": best[3] if best else None})
     return edges
 
 
@@ -72,8 +73,15 @@ def simplify_rooms(records, cooled_labels):
             rows.append(dict(row))
             continue
         counts[kind] += 1
-        rows.append({**row, "points_image_px": new, "edges": _carried_edges(points, row.get("edges"), new),
-                     "snapped_line_ids": [None] * len(new), "note": f"load-only check: {kind} box"})
+        carried = _carried_edges(points, row.get("edges"), new)
+        simpler = {**row, "points_image_px": new, "edges": [{"index": e["index"], "boundary": e["boundary"]} for e in carried],
+                   "snapped_line_ids": [None] * len(new), "note": f"load-only check: {kind} box"}
+        if isinstance(row.get("edge_sources"), dict):
+            # Who decided each wall (reviewer or AI) moves with it, and only onto walls that are classified.
+            old_sources = row["edge_sources"]
+            simpler["edge_sources"] = {str(e["index"]): old_sources[str(e["from"])] for e in carried
+                                       if e["boundary"] != "unknown" and str(e["from"]) in old_sources}
+        rows.append(simpler)
     return rows, counts
 
 

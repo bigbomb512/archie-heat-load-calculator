@@ -43,6 +43,20 @@ class SimplifyRoomsTests(unittest.TestCase):
         self.assertEqual(len(rows[0]["edges"]), 4)
         self.assertEqual(rows[0]["snapped_line_ids"], [None] * 5)   # one per vertex, as the app requires
 
+    def test_who_decided_each_wall_moves_with_it(self):
+        # A hexagon's six edges become four; edge_sources must name only the new, classified edges.
+        hexagon = [[0, 0], [10, 0], [20, 0], [20, 10], [10, 10], [0, 10]]
+        edges = [{"index": i, "boundary": b} for i, b in
+                 enumerate(["external", "external", "internal", "unknown", "unknown", "internal"])]
+        rows, _ = simplify_rooms([record("Bed", hexagon, edges, edge_sources={"0": "reviewer", "1": "ai_determined",
+                                                                               "2": "ai_determined", "5": "reviewer"})], set())
+        row = rows[0]
+        boundaries = {edge["index"]: edge["boundary"] for edge in row["edges"]}
+        self.assertTrue(row["edge_sources"])
+        for key in row["edge_sources"]:
+            self.assertNotEqual(boundaries[int(key)], "unknown")
+        self.assertEqual(set(row["edge_sources"]), {str(i) for i, b in boundaries.items() if b != "unknown"})
+
     def test_a_room_without_an_area_is_kept(self):
         rows, counts = simplify_rooms([record("Hall", [[0, 0], [5, 5]])], {"hall"})
         self.assertEqual(rows[0]["points_image_px"], [[0, 0], [5, 5]])
