@@ -69,6 +69,17 @@ class RoomNamesLevelsTests(unittest.TestCase):
         self.assertIn(result["status"], {"applied", "below_accuracy_bar"})
         self.assertEqual(result["applied_value"]["skipped_areas"], [])
 
+    def test_an_area_named_after_a_label_printed_elsewhere_takes_the_one_inside(self):
+        # Sample house, 18 Dec 2026: the box holding STUDY was named Family, though FAMILY is printed elsewhere.
+        labels = [("Cellar", (100, 100)), ("Storage", (400, 100))]   # CELLAR in area 1, STORAGE in area 2
+        with patch.object(autonomous_tasks_service, "_p0_label_points", return_value=labels):
+            result = self.apply({0: "Storage", 1: "Storage"})
+        saved = json.loads((self.root / "reviewer_room_geometry.json").read_text())["records"]
+        by_area = {round(min(x for x, _y in row["points_image_px"])): row["room_label"] for row in saved}
+        self.assertEqual(by_area[0], "Cellar")
+        self.assertEqual(by_area[300], "Storage")
+        self.assertIn("printed inside it", " ".join(result["applied_value"]["renamed_from_printed_labels"]))
+
     def test_the_other_floors_room_is_untouched(self):
         before = (self.root / "room_use_resolution.json").read_bytes()
         self.apply({0: "Cellar", **{index: "Storage" for index in range(1, 10)}})

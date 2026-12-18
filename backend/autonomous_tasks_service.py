@@ -3931,6 +3931,12 @@ def _apply_p0_room_names(web, project, root, record, validated, *, defer=False):
     if (isinstance(shown, int) and shown != len(areas)) or any(not 0 <= int(index) < len(areas) for index in used):
         raise ValueError(f"The plan's enclosed areas changed after the question was asked ({shown} then, {len(areas)} "
                          "now); the question needs asking again.")
+    # An area named after a room printed elsewhere takes the one name printed inside it (sample house, 18 Dec 2026).
+    try:
+        labels = _p0_label_points(root, packet["page"], context)
+    except (OSError, ValueError, KeyError, TypeError):
+        labels = []
+    names, renamed = room_outline.names_from_printed_labels(names, areas, labels)
     from backend import house_windows_service
     if house_windows_service.is_dwelling(root):
         names, numbered_bedrooms = _number_repeated_house_bedrooms(
@@ -3984,7 +3990,9 @@ def _apply_p0_room_names(web, project, root, record, validated, *, defer=False):
         skipped_areas=skipped_areas)
     record.update({"status":_status_for_accuracy("ai_determined",record["accuracy"]), "source":"ai_determined",
         "applied_value":{"rooms":_p0_result_rooms(prepared), "skipped_areas": skipped_areas,
-                        "label":record["quality_label"]}, "validation":validated, "block_reason":""})
+                        "label":record["quality_label"],
+                        **({"renamed_from_printed_labels": renamed} if renamed else {})},
+        "validation":validated, "block_reason":""})
     return record
 
 
