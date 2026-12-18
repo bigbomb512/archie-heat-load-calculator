@@ -65,6 +65,12 @@ class PlanTidyTests(unittest.TestCase):
         out = by_id(plan_tidy.tidy_floor([{**room("r", step), "window_edges": {3}}], MM))["r"]
         self.assertTrue(close(out[3][1], 300) and close(out[4][1], 310), out)
 
+    def test_a_window_edge_stays_kept_after_another_step_is_taken_out(self):
+        # Codex, 18 Dec 2026: the first step taken out forgot which edges hold windows.
+        points = [(0, 0), (1000, 0), (1000, 300), (800, 300), (800, 310), (500, 310), (500, 300), (0, 300), (0, 0)]
+        out = by_id(plan_tidy.tidy_floor([{**room("r", points), "window_edges": {5}}], MM))["r"]
+        self.assertNotEqual(out[5], out[6], "the window's edge keeps its length")
+
     def test_large_area_change_keeps_original(self):
         # Closing a 140 mm gap would grow the 1 m x 1 m cupboard by 7%: it keeps its traced shape.
         cupboard = [(0, 0), (100, 0), (100, 100), (0, 100)]

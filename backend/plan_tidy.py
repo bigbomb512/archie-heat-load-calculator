@@ -265,8 +265,8 @@ def _take_out_steps(points, kinds, short, keep=frozenset()):
             if way_before * way_after <= 0:
                 continue
             first, second = runs[run_of[before]], runs[run_of[after]]
-            keep, move = (first, second) if sum(map(length, first)) >= sum(map(length, second)) else (second, first)
-            value = points[_run_vertices(points, keep)[0]][axis]
+            longer, move = (first, second) if sum(map(length, first)) >= sum(map(length, second)) else (second, first)
+            value = points[_run_vertices(points, longer)[0]][axis]
             for vertex in _run_vertices(points, move):
                 points[vertex][axis] = value
     for vertex in range(n):

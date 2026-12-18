@@ -316,3 +316,15 @@ test("a sliver room is drawn as its numbered marker only, and still counted", ()
   assert.match(html, /data-plan-key="1"><b class="job-plan-key-num" aria-hidden="true">1<\/b>Alfresco/);
   assert.match(html, /2 rooms · 17\.2 m²/);
 });
+test("with storage blocked, a re-drawn toggle follows the page's own choice", () => {
+  const page = { ...plan.pages[0], preview_url: "/x.png", preview_width_px: 10, preview_height_px: 10, preview_matches_vector_coordinates: true };
+  const saved = { document: globalThis.document, storage: Object.getOwnPropertyDescriptor(globalThis, "localStorage") };
+  globalThis.document = { ...saved.document, documentElement: { dataset: { planDrawing: "off" } } };
+  Object.defineProperty(globalThis, "localStorage", { configurable: true, get() { throw new Error("SecurityError"); } });
+  try {
+    assert.match(renderPage(plan, page, { desk: true }), /<input type="checkbox" data-plan-drawing-toggle> Show the drawing/);
+  } finally {
+    globalThis.document = saved.document;
+    if (saved.storage) Object.defineProperty(globalThis, "localStorage", saved.storage); else delete globalThis.localStorage;
+  }
+});

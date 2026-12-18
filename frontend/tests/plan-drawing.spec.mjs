@@ -22,3 +22,13 @@ test("toggle hides the drawing and the choice is remembered", async ({ page }) =
   await page.locator(".job-desk-drawing [data-plan-drawing-toggle]").first().check();
   await expect(page.locator(".job-desk-drawing .job-plan-drawing").first()).toBeVisible();
 });
+
+test("the Read page shows the toggle for its drawing", async ({ page }) => {
+  await mockDesk(page, { currentPlan: withDrawing });
+  await page.route("**/api/artifact?**", (route) => route.fulfill({ contentType: "image/png", body: Buffer.from(PIXEL, "base64") }));
+  await openDesk(page, "drawings");
+  const shown = page.locator(".job-read-drawing .job-plan-page:not([hidden])").first();
+  await expect(shown.locator(".job-plan-drawing")).toBeVisible();
+  await expect(shown.locator("[data-plan-drawing-toggle]")).toBeVisible();
+  await expect(shown.locator(".job-plan-level")).toBeHidden();
+});

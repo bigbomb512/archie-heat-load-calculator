@@ -237,6 +237,9 @@ function labelsOverlap(a, b, fontSize) {
 // for every plan at once, and remembered in this browser.
 const DRAWING_KEY = "archie.plan.drawing";
 function drawingShown() {
+  // The page's own choice first: with storage blocked it is the only record of an unticked box.
+  const current = globalThis.document?.documentElement?.dataset?.planDrawing;
+  if (current) return current !== "off";
   try { return globalThis.localStorage?.getItem(DRAWING_KEY) !== "off"; } catch { return true; }
 }
 function showDrawing(shown) {
@@ -245,7 +248,9 @@ function showDrawing(shown) {
   document.querySelectorAll("[data-plan-drawing-toggle]").forEach((box) => { box.checked = shown; });
 }
 if (typeof document !== "undefined" && document.documentElement && typeof document.addEventListener === "function") {
-  document.documentElement.dataset.planDrawing = drawingShown() ? "on" : "off";
+  let stored = true;
+  try { stored = globalThis.localStorage?.getItem(DRAWING_KEY) !== "off"; } catch { /* blocked: shown */ }
+  document.documentElement.dataset.planDrawing = stored ? "on" : "off";
   document.addEventListener("change", (event) => {
     if (event.target?.matches?.("[data-plan-drawing-toggle]")) showDrawing(event.target.checked);
   });
