@@ -1,5 +1,6 @@
 import math
 import unittest
+from pathlib import Path
 
 from tools import wall_network_check
 from tools.wall_network_check import network, page_report
@@ -75,6 +76,19 @@ class WallNetworkTests(unittest.TestCase):
         # Codex: web_projects.json sits beside web_review and passed the guard.
         with self.assertRaises(SystemExit):
             wall_network_check.main(["/tmp/out/web_review/JOB", "--json", "/tmp/out/web_projects.json"])
+
+    def test_a_linked_jobs_folder_is_still_protected(self):
+        # Codex: with web_review a link elsewhere, resolving the job lost the output folder around it.
+        import os
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            storage, out = Path(tmp, "storage"), Path(tmp, "out")
+            (storage / "JOB").mkdir(parents=True)
+            out.mkdir()
+            os.symlink(storage, out / "web_review")
+            with self.assertRaises(SystemExit):
+                wall_network_check.main([str(out / "web_review" / "JOB"), "--json", str(out / "web_projects.json")])
+            self.assertFalse((out / "web_projects.json").exists())
 
     def test_narrow_overlapping_neighbours_are_the_wrong_size_not_split(self):
         result = network([{"id": "a", "points": box(0, 0, 150, 400)},

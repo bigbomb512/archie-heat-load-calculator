@@ -164,10 +164,13 @@ def main(argv=None):
     parser.add_argument("--json", type=Path)
     args = parser.parse_args(argv)
     if args.json:
-        target = args.json.resolve()
-        # Not inside the saved jobs' output folder at all (web_review, and web_projects.json beside it).
-        roots = {job.resolve().parent.parent if job.resolve().parent.name == "web_review" else job.resolve() for job in args.jobs}
-        if "web_review" in target.parts or any(target == root or root in target.parents for root in roots):
+        # Not inside the saved jobs' output folder at all (web_review, and web_projects.json beside it), with paths
+        # taken both as written and with links followed: a linked web_review would otherwise hide its parent.
+        targets = {args.json.absolute(), args.json.resolve()}
+        jobs = {form for job in args.jobs for form in (job.absolute(), job.resolve())}
+        roots = {job.parent.parent if job.parent.name == "web_review" else job for job in jobs}
+        if any("web_review" in target.parts or any(target == root or root in target.parents for root in roots)
+               for target in targets):
             parser.error("--json must not be inside the saved jobs' output folder")
     everything = {}
     for folder in args.jobs:
