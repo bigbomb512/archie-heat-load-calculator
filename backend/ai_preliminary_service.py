@@ -3330,6 +3330,32 @@ def _assemble_inputs(web, project, source):
     return input_set
 
 
+def _room_hours_store_path(paths, scope):
+    # A .cache file, not .json: the job folder's JSON files are its saved state (job_files.signature).
+    return paths["root"] / f"room_hours_{scope}.cache"
+
+
+def _room_hours_store(paths, scope):
+    """Each room's hours from the last calculation, reused for rooms whose inputs haven't changed (ai/hourly_loads
+    RoomStore). An unreadable file only means every room is worked out again."""
+    from ai.hourly_loads import RoomStore
+    try:
+        saved = json.loads(_room_hours_store_path(paths, scope).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        saved = {}
+    return RoomStore(saved if isinstance(saved, dict) else {})
+
+
+def _save_room_hours_store(paths, scope, store):
+    path = _room_hours_store_path(paths, scope)
+    staged = path.with_name(path.name + ".tmp")
+    try:
+        staged.write_text(json.dumps(store.saved()), encoding="utf-8")
+        staged.replace(path)
+    except OSError:
+        staged.unlink(missing_ok=True)
+
+
 def _calculate(web, project, scope="full", persist=True):
     with _one_computation():
         return _calculate_load(web, project, scope, persist)
@@ -3430,7 +3456,9 @@ def _calculate_load(web, project, scope, persist):
             raise RoomScopeNotConfirmed(str(error)) from error
     policy_artifact = _read(paths["safety_factor_resolution"], safety_factor_resolution.empty_safety_factor_resolution())
     policy = safety_factor_resolution.policy_for(policy_artifact, "cooling", preliminary=True)
-    report = ai_preliminary.calculate(confirmed_set, safety_factor_policy=policy, scope=scope)
+    store = _room_hours_store(paths, scope)
+    report = ai_preliminary.calculate(confirmed_set, safety_factor_policy=policy, scope=scope, room_store=store)
+    _save_room_hours_store(paths, scope, store)
     _attach_house_window_coverage(paths, report)
     if scope != "phase1_base_room":
         report["equipment_source_hash"] = coverage["source_hash"]

@@ -2284,7 +2284,7 @@ def _phase1_surface_audit(report, material):
     return sorted(audit, key=reading_order)
 
 
-def calculate(input_set, safety_factor_policy=None, scope="full"):
+def calculate(input_set, safety_factor_policy=None, scope="full", room_store=None):
     if scope not in {"full", "phase1_base_room"}:
         raise ValueError("Calculation scope must be full or phase1_base_room.")
     if scope == "phase1_base_room":
@@ -2300,7 +2300,9 @@ def calculate(input_set, safety_factor_policy=None, scope="full"):
     cooling_days = [row["scenario_id"] for row in material["design_day_scenarios"].get("scenarios", [])
                     if row.get("scenario_id") == "ai_preliminary_cooling_day"
                     or str(row.get("scenario_id", "")).startswith("ai_preliminary_month_")] or ["ai_preliminary_cooling_day"]
-    report = calculate_hourly_load_report(material["requirements"], material["schedule_library"], material["design_day_scenarios"], material["hourly_load_model"], cooling_days, preliminary_policy=material.get("preliminary_policy"), safety_factor_policy=safety_factor_policy)
+    if room_store is not None:
+        room_store.begin()
+    report = calculate_hourly_load_report(material["requirements"], material["schedule_library"], material["design_day_scenarios"], material["hourly_load_model"], cooling_days, preliminary_policy=material.get("preliminary_policy"), safety_factor_policy=safety_factor_policy, room_store=room_store)
     fan = load_pack().get("fan_heat") if scope == "full" else None
     report["included_scope_peak"], fan_kw = _with_fan_heat(report.get("included_scope_peak") or {}, fan, report.get("safety_factor"))
     if fan_kw:
@@ -2315,7 +2317,7 @@ def calculate(input_set, safety_factor_policy=None, scope="full"):
     report["seasonal"] = _seasonal_summary(report, fan)
     humid = next((row for row in material["design_day_scenarios"].get("scenarios", []) if row.get("scenario_id") == "ai_preliminary_humid_day"), None) if scope == "full" else None
     if humid:
-        check = calculate_hourly_load_report(material["requirements"], material["schedule_library"], material["design_day_scenarios"], material["hourly_load_model"], ["ai_preliminary_humid_day"], preliminary_policy=material.get("preliminary_policy"), safety_factor_policy=safety_factor_policy)
+        check = calculate_hourly_load_report(material["requirements"], material["schedule_library"], material["design_day_scenarios"], material["hourly_load_model"], ["ai_preliminary_humid_day"], preliminary_policy=material.get("preliminary_policy"), safety_factor_policy=safety_factor_policy, room_store=room_store)
         peak, _fan = _with_fan_heat(check.get("included_scope_peak") or {}, fan, check.get("safety_factor"))
         report["humid_day_check"] = {"scenario_id": "ai_preliminary_humid_day", "title": humid.get("title", ""),
                                      "raw_total_kw": peak.get("raw_coincident_total_kw", peak.get("total_kw")),
