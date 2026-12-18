@@ -94,3 +94,26 @@ Steps:
 - [ ] On copies of the 8 jobs, put the local outline into each room Task 4 would accept, then recalculate. Reuse `tools/load_only_check.py`'s worker by running it from its branch's folder, or copy its worker pattern. The load must stay the same or go up.
 - [ ] Count, per job, the sketch and corner-pick calls the accepted rooms no longer need.
 - [ ] Smoke gate. Codex review of the branch. Push. Open the PR with the numbers. Don't merge.
+
+---
+
+## Outcome (18 Dec 2026): stopped after Task 2, by the user's decision
+
+Task 1 was built (`tools/local_trace_check.py`). Task 2 measured the 8 drawing sets, 146 traced rooms:
+
+| Local wall step vs accepted outline | Rooms |
+|---|---|
+| Matches (overlap ≥ 90%, area within 5%) | 44 (30%) |
+| Spaces found, shape off | 48 (33%); 37 of them overlap under 80% |
+| One space over two rooms | 6 (4%) |
+| Not enclosed | 48 (33%) |
+
+Why Phase 8 stopped:
+- **Every set fails for its own reason.** No common cause turned up that a few local fixes would cover.
+- **The accepted outlines are a weak judge.** Many are rough AI corner picks (Turramurra's are mostly rectangles; the sample house's Bed 2 and Bed 3 are skewed), so a correct local outline can score as off-shape. Proving a fix helps would mean checking rooms by eye.
+
+**One real bug found, not fixed (candidate for later):** walls drawn as a dark filled box under the whole building, with a white box painted on top, disappear. `room_outline.wall_geometry` drops any filled shape thicker than `MAX_FILLED_WALL_MM` (400 mm) as a floor fill. Keeping the part still showing once later filled shapes are taken away encloses every room on the sample house's ground floor. Of the 8 sets, only the sample house draws walls this way, so the fix waits for a real client drawing that needs it.
+
+Also seen: on the sample house's upper floor, the AI's wall choice includes the wardrobe joinery fill, which swallows the walk-in robe.
+
+Tasks 3–5 were not started.
