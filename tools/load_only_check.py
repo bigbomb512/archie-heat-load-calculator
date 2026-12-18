@@ -95,15 +95,15 @@ def _overlapping(rows):
     return len(hits)
 
 
-def simplify_rooms(records, cooled):
+def simplify_rooms(records, cooled, others="rough"):
     """(new records, counts): cooled rooms (by room id, or by name) squared, others rough; a trace without an area is
-    kept as saved. Counts also how many rooms now overlap another, which a squared L can do to the room in its notch."""
+    kept as saved. others="keep" leaves every room that isn't cooled exactly as traced. Counts also how many rooms now overlap another, which a squared L can do to the room in its notch."""
     cooled_names = {_key(value) for value in cooled}
     rows, counts = [], {"squared": 0, "rough": 0, "unchanged": 0}
     for row in records:
         points = row.get("points_image_px") or []
         kind = "squared" if row.get("room_id") in cooled or _key(row.get("room_label")) in cooled_names else "rough"
-        new = (squared_box if kind == "squared" else rough_box)(points)
+        new = points if kind == "rough" and others == "keep" else (squared_box if kind == "squared" else rough_box)(points)
         if new is points:
             counts["unchanged"] += 1
             rows.append(dict(row))
@@ -146,7 +146,7 @@ def compare(as_saved, load_only):
             "dropped": simple < saved, "rooms_moved": moved}
 
 
-def worker(job_dir, project_file, out_file, cooled_file=None):
+def worker(job_dir, project_file, out_file, cooled_file=None, others="rough"):
     """One calculation on one copy, in its own process (as tools/compare_job_versions.py does)."""
     from backend import ai_provider
 
@@ -181,7 +181,7 @@ def worker(job_dir, project_file, out_file, cooled_file=None):
             path = root / "reviewer_room_geometry.json"
             artifact = json.loads(path.read_text(encoding="utf-8"))
             artifact["records"], result["shapes"] = simplify_rooms(artifact.get("records") or [],
-                                                                   set(json.loads(Path(cooled_file).read_text())))
+                                                                   set(json.loads(Path(cooled_file).read_text())), others)
             path.write_text(json.dumps(artifact, indent=2), encoding="utf-8")
         # As the app's own calculation does first (calculation_service, model_and_calculate): windows on the rooms as
         # they are now, then the model rebuilt when its inputs are out of date.
@@ -203,21 +203,21 @@ def _snapshot(folder):
     return {str(path): path.stat().st_mtime_ns for path in folder.rglob("*") if path.is_file()}
 
 
-def _run(job_id, output, work, name, cooled_file=None):
+def _run(job_id, output, work, name, cooled_file=None, others="rough"):
     from tools.compare_job_versions import _copy_job
     into = work / name
     into.mkdir()
     job_dir, project_file = _copy_job(job_id, output, into)
     out_file = work / f"{name}.json"
     command = [sys.executable, __file__, "--worker", "--job-dir", str(job_dir), "--project", str(project_file),
-               "--result", str(out_file)] + (["--cooled", str(cooled_file)] if cooled_file else [])
+               "--result", str(out_file)] + (["--cooled", str(cooled_file), "--others", others] if cooled_file else [])
     done = subprocess.run(command, cwd=Path(__file__).resolve().parents[1], capture_output=True, text=True, timeout=3600)
     if done.returncode or not out_file.is_file():
         return {"crashed": done.stderr[-800:]}
     return json.loads(out_file.read_text(encoding="utf-8"))
 
 
-def check(job_id, output):
+def check(job_id, output, others="rough"):
     source = Path(output) / "web_review" / job_id
     before = _snapshot(source)
     with tempfile.TemporaryDirectory(prefix="load-only-") as tmp:
@@ -225,7 +225,7 @@ def check(job_id, output):
         as_saved = _run(job_id, output, work, "as_saved")
         cooled = work / "cooled.json"
         cooled.write_text(json.dumps(as_saved.get("cooled_ids") or sorted(as_saved.get("rooms") or {})), encoding="utf-8")
-        load_only = _run(job_id, output, work, "load_only", cooled) if not as_saved.get("error") else {}
+        load_only = _run(job_id, output, work, "load_only", cooled, others) if not as_saved.get("error") else {}
     if _snapshot(source) != before:
         raise RuntimeError(f"The saved job {job_id} changed during the check")
     return {"job": job_id, "shapes": load_only.get("shapes"), "saved_included": as_saved.get("included"),
@@ -253,14 +253,16 @@ def main(argv=None):
     parser.add_argument("--project", help=argparse.SUPPRESS)
     parser.add_argument("--result", help=argparse.SUPPRESS)
     parser.add_argument("--cooled", help=argparse.SUPPRESS)
+    parser.add_argument("--others", choices=("rough", "keep"), default="rough",
+                        help="rooms that aren't cooled: a rough box (default) or kept as traced")
     args = parser.parse_args(argv)
     if args.worker:
-        worker(args.job_dir, args.project, args.result, args.cooled)
+        worker(args.job_dir, args.project, args.result, args.cooled, args.others)
         return 0
     rows = []
     for job in args.jobs:
         try:
-            row = check(job, args.output)
+            row = check(job, args.output, args.others)
         except Exception as error:          # one job's failure never hides the others'
             row = {"job": job, "skipped": f"{type(error).__name__}: {error}"[:300]}
         rows.append(row)

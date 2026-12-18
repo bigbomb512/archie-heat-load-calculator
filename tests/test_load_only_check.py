@@ -82,6 +82,11 @@ class SimplifyRoomsTests(unittest.TestCase):
         _, counts = simplify_rooms([record("Shop", L_SHAPE, page=1), record("Bar", notch, page=2)], {"shop", "bar"})
         self.assertEqual(counts["overlapping"], 0)
 
+    def test_other_rooms_can_be_kept_as_traced(self):
+        rows, counts = simplify_rooms([record("BED 1", L_SHAPE), record("Garage", L_SHAPE)], {"bed 1"}, others="keep")
+        self.assertEqual(rows[1]["points_image_px"], L_SHAPE)
+        self.assertEqual((counts["squared"], counts["rough"], counts["unchanged"]), (1, 0, 1))
+
     def test_a_room_without_an_area_is_kept(self):
         rows, counts = simplify_rooms([record("Hall", [[0, 0], [5, 5]])], {"hall"})
         self.assertEqual(rows[0]["points_image_px"], [[0, 0], [5, 5]])
