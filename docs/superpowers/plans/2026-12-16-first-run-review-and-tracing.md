@@ -23,10 +23,10 @@
 | 3: six pilot bugs (C) | #104 | Merged 17 Dec |
 | 4: Review page asks only what changes the load (D) | #105 | Merged 18 Dec |
 | 5: clean plan drawing (E) | #106 | Merged 18 Dec (the architect's drawing shows under the plan by default) |
-| 6.1, 6.5: timeline tool, "Usually about N minutes" (F) | #107 | Merged 18 Dec; the paid fresh-run check of 6.5 is not done (optional, about US$0.08) |
+| 6.1, 6.5: timeline tool, "Usually about N minutes" (F) | #107 | Merged 18 Dec. Fresh paid run 18 Dec (main 05d07fc, sample plan): the estimate showed "Usually about 5 minutes"; the read took 8 min 57 s, 58 AI calls, US$0.096 (14 Dec: 4 min 50 s). Most of the extra time is Study's corners asked 7 times: each answer outlined the same space as Family and was rejected, and Study ended with no outline |
 | 6.2, 6.3: earlier tracing, earlier names-and-site | #110 | Dropped (reasons under Phase 6) |
 | 6.4: less thinking on corner picks | #111 | Replay tool merged; setting left alone by the user's decision, not run |
-| 7: trace only what the load needs | #108, #112 | Measured with free checks on 8 drawing sets; nothing changed in the app. Cooled rooms need their real outlines. Uncooled rooms as area-matched boxes, cut back from cooled rooms, keep the load on 7 of 8 sets (132 Old South Head Rd +0.6%); the 26 Jun set is −2.4%, cause not pinned down. Building it needs a design with the user (cooling must be known before tracing) |
+| 7: trace only what the load needs | #108, #112 | Measured with free checks on 8 drawing sets; nothing changed in the app. Cooled rooms need their real outlines. Uncooled rooms as area-matched boxes, cut back from cooled rooms, keep the load on 7 of 8 sets (132 Old South Head Rd +0.6%); the 26 Jun set is −2.4%, cause not pinned down. Not built, by the user's decision (18 Dec): on the sample house only 2 of 13 corner questions were for uncooled rooms (about 15% of corner picking), and rough neighbours can lower a cooled room's load (a robe over its size limit, a balcony box taking an outside wall's sun) |
 | 8: wall-network tracing | #109 | Stopped after measuring (outcome in `2026-12-18-wall-network.md`) |
 
 The tasks' checkboxes below were left as written; this table is the record of what shipped.
