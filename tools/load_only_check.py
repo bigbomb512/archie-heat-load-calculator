@@ -155,10 +155,11 @@ def simplify_rooms(records, cooled, others="rough", cooled_shape="square", in_us
     def cooled_outline(row):
         points = row.get("points_image_px") or []
         return points if cooled_shape == "keep" else squared_box(points)
-    # others="rough-clipped": a rough box cut back wherever it would cover a cooled room on its page, so the app never
+    # others="rough-clipped" / "square-clipped": a box cut back wherever it would cover a cooled room on its page, so the app never
     # has to drop the cooled room for an overlap.
     cooled_areas = defaultdict(list)
-    if others == "rough-clipped":
+    clipped = others in {"rough-clipped", "square-clipped"}
+    if clipped:
         for row in records:
             if in_use is not None and row.get("trace_id") not in in_use:
                 continue          # an out-of-date trace the app ignores: only traces in use cut a rough box back
@@ -174,8 +175,10 @@ def simplify_rooms(records, cooled, others="rough", cooled_shape="square", in_us
         elif kind == "squared":
             new = squared_box(points)
         else:
-            new = rough_box(points)
-            if others == "rough-clipped" and new is not points and cooled_areas.get(row.get("page")):
+            # "square-clipped": the room's own area as a box (squared_box), so it can't outgrow a size limit the app
+            # sets for its room type, as a bounding box can.
+            new = squared_box(points) if others == "square-clipped" else rough_box(points)
+            if clipped and new is not points and cooled_areas.get(row.get("page")):
                 new = _cut_back(new, unary_union(cooled_areas[row.get("page")]), points)
         if new is not points:
             new = _wound_like(new, points)
@@ -370,7 +373,7 @@ def main(argv=None):
     parser.add_argument("--project", help=argparse.SUPPRESS)
     parser.add_argument("--result", help=argparse.SUPPRESS)
     parser.add_argument("--cooled", help=argparse.SUPPRESS)
-    parser.add_argument("--others", choices=("rough", "rough-clipped", "keep"), default="rough",
+    parser.add_argument("--others", choices=("rough", "rough-clipped", "square-clipped", "keep"), default="rough",
                         help="rooms that aren't cooled: a rough box (default), one cut back from cooled rooms, or kept")
     parser.add_argument("--cooled-shape", choices=("square", "keep"), default="square",
                         help="cooled rooms: a squared box (default) or kept as traced")
