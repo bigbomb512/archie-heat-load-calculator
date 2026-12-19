@@ -68,3 +68,6 @@ answered (step 3).
   assessments and house-roof logic; equipment, stored heat and surface ids sit inside `ai_preliminary.assemble`
   (about 1,000 lines). Tasks 3–4 mean splitting a per-room part out of both, so a changed room can be rebuilt alone
   through the same code. Bigger than this plan assumed; needs a decision before going on.
+- Decision (19 Dec 2026, user): no per-room split. Measured first: the rule code is under 4 s of an update; the time
+  was in steps redoing unchanged work, fixed instead in #120 (first edit 39 s -> 14 s, same kW). Tasks 3-5 are dropped;
+  step 1 ships as the table alone (Tasks 1-2), and step 2 wires the screens to it.
