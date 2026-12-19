@@ -80,3 +80,14 @@ how the report shows corrected values.
   smaller than the glass on it. Clearing a field, or typing the drawn value, puts it back as drawn.
 - Not covered: house windows placed by room label without a wall (`assigned_without_wall`) have no saved window to
   type against. A join replaces the traces typed lengths are kept by, so they stop applying after a join.
+
+## Step 4, tidy (19 Dec 2026)
+The tidy as first written ("answer files read once into the table, then no longer written") assumed the table had
+become what the calculation reads (`values_to_model`). Step 1 shipped the table as a record written after each
+calculation instead (Tasks 3–5 dropped), so the answer files are still the calculation's inputs and stay. Checked over
+the 31 saved jobs: every file in them is still read by the code.
+
+What steps 2–3 left behind, removed: the one-at-a-time save routes for typed areas and ceiling heights
+(`/api/room-area-override`, `/api/room-height-override`). Nothing called them, and they changed a room without the
+Apply changes bar or a record of who made the change. Kept: `/api/room-use-resolution`, the general room-use API
+(read by its own tests and other screens).

@@ -581,7 +581,9 @@ class Handler(SimpleHTTPRequestHandler):
                 return self._send_security_error(error, 403)
             except Exception as error:
                 return self.send_json(product_error(error), 400)
-        if urlparse(self.path).path in {"/api/job-setup", "/api/room-area-override", "/api/room-height-override"}:
+        # Typed room areas and ceiling heights are saved through /api/quick-fix (the Apply changes bar, 19 Dec 2026);
+        # their one-at-a-time routes, /api/room-area-override and /api/room-height-override, were removed.
+        if urlparse(self.path).path == "/api/job-setup":
             try:
                 return self.send_json(api_save_job(self))
             except security.SecurityError as error:
@@ -2990,18 +2992,13 @@ def api_result_label(request):
 
 
 def api_save_job(request):
-    """Job setup (name, address, building type, what's above), typed room areas and ceiling heights."""
+    """Job setup (name, address, building type, what's above)."""
     data = read_json_body(request)
     project = project_by_id(data.get("project_id") or data.get("id", ""))
     ensure_review_dir(project)
     security.require_project_role(project, request._identity(), "editor")
-    if urlparse(request.path).path == "/api/job-setup":
-        job_service.save_job_setup(project, data)
-        job_service.apply_roof_answer(sys.modules[__name__], project)
-    elif urlparse(request.path).path == "/api/room-height-override":
-        job_service.save_height_override(project, data)
-    else:
-        job_service.save_area_override(project, data)
+    job_service.save_job_setup(project, data)
+    job_service.apply_roof_answer(sys.modules[__name__], project)
     return job_service.status(sys.modules[__name__], project)
 
 
