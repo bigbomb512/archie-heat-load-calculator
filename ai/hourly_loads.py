@@ -3,6 +3,10 @@
 """Evidence-first, engineer-entered hourly cooling design-day calculations."""
 
 from copy import deepcopy
+from functools import lru_cache
+import hashlib
+import json
+from pathlib import Path
 from datetime import datetime, timezone
 import re
 
@@ -780,7 +784,72 @@ def hourly_model_summary(model, requirements=None):
     })
 
 
-def calculate_hourly_load_report(requirements, schedule_library, scenarios, model, selected_scenario_ids, coverage=None, infiltration_gate=None, glazing_gate=None, shading_gate=None, dynamic_mass_gate=None, radiation_gate=None, radiation_source=None, coupling_gate=None, preliminary_policy=None, safety_factor_policy=None, moisture_gate=None):
+class RoomStore:
+    """Rooms' hours on a design day, saved by the fingerprint of everything their maths reads (calculate_scenario).
+    Held as JSON text, so a reused result is always a fresh copy. `saved` is any lookup with get(key) -> text (a dict,
+    or the job folder's saved file read on demand). saved() holds only the current run's rooms: begin() starts a run,
+    keeping the earlier results to reuse."""
+
+    def __init__(self, saved=None):
+        self._earlier = saved if saved is not None else {}
+        self._recent = {}
+        self._used = {}
+
+    def begin(self):
+        self._recent.update(self._used)
+        self._used = {}
+
+    def get(self, key):
+        text = self._used.get(key) or self._recent.get(key) or self._earlier.get(key)
+        if not isinstance(text, str):
+            return None
+        self._used[key] = text
+        return json.loads(text)
+
+    def put(self, key, result):
+        """Saves the result; False (nothing saved) when it can't be written as JSON text."""
+        try:
+            self._used[key] = json.dumps(result, allow_nan=False, separators=(",", ":"))
+        except (TypeError, ValueError):
+            return False
+        return True
+
+    def saved(self):
+        return dict(self._used)
+
+
+def _fingerprint(value):
+    return hashlib.sha256(json.dumps(value, sort_keys=True, default=repr).encode()).hexdigest()
+
+
+@lru_cache(maxsize=1)
+def _code_fingerprint():
+    """The calculation code and settings: after an app update every room is worked out again."""
+    root = Path(__file__).resolve().parents[1]
+    digest = hashlib.sha256()
+    for path in sorted([*(root / "ai").glob("*.py"), *(path for path in (root / "config").rglob("*") if path.is_file())]):
+        digest.update(str(path.relative_to(root)).encode())
+        digest.update(path.read_bytes())
+    return digest.hexdigest()
+
+
+def _unstamped(artifact, *also):
+    left_out = {"updated_at", *also}
+    return {key: value for key, value in artifact.items() if key not in left_out} if isinstance(artifact, dict) else artifact
+
+
+def _reusable_rooms(rooms):
+    """Room ids whose hours depend only on their own inputs. With dynamic room-to-room coupling anywhere, the coupled
+    rooms are solved together in order, so none is reused; a room taking transfer air reads its source room."""
+    if any((surface.get("room_coupling") or {}).get("enabled") for room in rooms
+           for surface in (room.get("cooling_load") or {}).get("envelope_surfaces", [])):
+        return set()
+    return {room.get("room_id") for room in rooms
+            if not any(item.get("component_type") == "transfer_air" and item.get("calculation_status") == "calculated"
+                       for item in room.get("unapproved_components", []))}
+
+
+def calculate_hourly_load_report(requirements, schedule_library, scenarios, model, selected_scenario_ids, coverage=None, infiltration_gate=None, glazing_gate=None, shading_gate=None, dynamic_mass_gate=None, radiation_gate=None, radiation_source=None, coupling_gate=None, preliminary_policy=None, safety_factor_policy=None, moisture_gate=None, room_store=None):
     requirements = requirements_snapshot(requirements)
     schedule_library = artifact_snapshot(schedule_library, validate_schedule_library)
     scenarios = artifact_snapshot(scenarios, validate_design_day_scenarios)
@@ -842,7 +911,7 @@ def calculate_hourly_load_report(requirements, schedule_library, scenarios, mode
         attach_readiness(report, model, requirements, coverage, moisture_gate=moisture_gate)
         return report
     for scenario in selected:
-        report["scenario_results"].append(calculate_scenario(requirements, schedule_library, model, scenario, infiltration_gate, glazing_gate, shading_gate, dynamic_mass_gate, radiation_gate, radiation_source, coupling_gate, preliminary_policy, safety_factor_policy, moisture_gate))
+        report["scenario_results"].append(calculate_scenario(requirements, schedule_library, model, scenario, infiltration_gate, glazing_gate, shading_gate, dynamic_mass_gate, radiation_gate, radiation_source, coupling_gate, preliminary_policy, safety_factor_policy, moisture_gate, room_store=room_store))
     all_rooms = [room for scenario in report["scenario_results"] for room in scenario["rooms"]]
     if not any(room["status"] != "blocked" for room in all_rooms):
         report["blocked_reasons"].append("No selected scenario produced a complete room result.")
@@ -888,7 +957,7 @@ def select_scenarios(scenarios, selected_ids):
     return [lookup[item] for item in selected_ids]
 
 
-def calculate_scenario(requirements, library, model, scenario, infiltration_gate, glazing_gate=None, shading_gate=None, dynamic_mass_gate=None, radiation_gate=None, radiation_source=None, coupling_gate=None, preliminary_policy=None, safety_factor_policy=None, moisture_gate=None):
+def calculate_scenario(requirements, library, model, scenario, infiltration_gate, glazing_gate=None, shading_gate=None, dynamic_mass_gate=None, radiation_gate=None, radiation_source=None, coupling_gate=None, preliminary_policy=None, safety_factor_policy=None, moisture_gate=None, room_store=None):
     result = {
         "scenario_id": scenario["scenario_id"], "title": scenario["title"], "mode": scenario["mode"],
         "representative_month": scenario["representative_month"], "day_type": scenario["day_type"],
@@ -915,13 +984,47 @@ def calculate_scenario(requirements, library, model, scenario, infiltration_gate
                     "owner": record["initial_owner_state_temperature_c"],
                     "adjacent": record["initial_adjacent_state_temperature_c"],
                 })
-    room_results = [calculate_room_hours(
-        requirements, library, scenario, room, zones[room["zone_id"]], infiltration_gate,
-        glazing_gate, shading_gate, dynamic_mass_gate, radiation_gate, radiation_source,
-        coupling_gate=coupling_gate, all_rooms=model["rooms"], coupling_states=coupling_states,
-        coupling_cache=coupling_cache, preliminary_policy=preliminary_policy, safety_factor_policy=safety_factor_policy,
-        moisture_gate=moisture_gate,
-    ) for room in model["rooms"]]
+    def work_out(room):
+        return calculate_room_hours(
+            requirements, library, scenario, room, zones[room["zone_id"]], infiltration_gate,
+            glazing_gate, shading_gate, dynamic_mass_gate, radiation_gate, radiation_source,
+            coupling_gate=coupling_gate, all_rooms=model["rooms"], coupling_states=coupling_states,
+            coupling_cache=coupling_cache, preliminary_policy=preliminary_policy, safety_factor_policy=safety_factor_policy,
+            moisture_gate=moisture_gate,
+        )
+    if room_store is None:
+        room_results = [work_out(room) for room in model["rooms"]]
+    else:
+        # A room whose inputs are exactly as last time takes its saved hours (user, 19 Dec 2026: a contractor fixing a
+        # few values shouldn't wait for every room). Rooms linked to others are always worked out (_reusable_rooms).
+        reusable = _reusable_rooms(model["rooms"])
+        # What a room's maths reads, and only that: rebuilding the inputs after one room's edit renames and reorders
+        # other rooms' entries in the shared lists, which mustn't make every room look changed (Turramurra, 19 Dec
+        # 2026: all 221 room-days were worked out again). calculate_room_hours never reads the requirements (its own
+        # room and zone are in the key, and the zones list is left out); from the schedule library it reads only the
+        # room's own profiles (resolved_profiles); from the preliminary policy only whether it is set and its mode,
+        # never its lists of every surface and opening. Time stamps aren't read.
+        shared = _fingerprint([_code_fingerprint(), _unstamped(requirements, "zones"), scenario, infiltration_gate,
+                               glazing_gate, shading_gate, dynamic_mass_gate, radiation_gate, radiation_source,
+                               coupling_gate, _unstamped(preliminary_policy, "surface_ids", "opening_ids"),
+                               bool(preliminary_policy), safety_factor_policy, moisture_gate])
+        room_results = []
+        for room in model["rooms"]:
+            if room.get("room_id") not in reusable:
+                room_results.append(work_out(room))
+                continue
+            try:
+                profiles = resolved_profiles(library, scenario["day_type"], room)
+            except Exception:   # the room's own maths reports what is wrong; it just isn't reused
+                room_results.append(work_out(room))
+                continue
+            key = _fingerprint([shared, room, zones[room["zone_id"]], profiles])
+            saved = room_store.get(key)
+            if saved is None:
+                saved = work_out(room)
+                if room_store.put(key, saved):
+                    saved = room_store.get(key)   # the same text-copied result a reused room gets
+            room_results.append(saved)
     result["rooms"] = room_results
     calculated_rooms = [room for room in room_results if room["status"] != "blocked"]
     if not calculated_rooms:
