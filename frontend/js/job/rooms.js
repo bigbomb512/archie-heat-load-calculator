@@ -1,6 +1,6 @@
-import { getJson, sendJson, escapeHtml, fmt, navigate, plainNote } from "./api.js";
+import { getJson, escapeHtml, fmt, navigate, plainNote } from "./api.js";
 import { joinPanel, bindJoins } from "./joins.js";
-import { keepRoomChange, keptRoomFields } from "./summary.js";
+import { keepEnvelopeChange, keptEnvelope, keepRoomChange, keptRoomFields, keepSizeChange, keptSizes } from "./summary.js";
 import { planSvg, lineLegend } from "./plan.js";
 
 const query = (projectId) => `?project_id=${encodeURIComponent(projectId)}`;
@@ -239,6 +239,45 @@ function useOptions(uses, room) {
   </label>`;
 }
 
+// A typed wall length or window size (quick_fix_service: wall_lengths, window_sizes) changes that wall's or window's
+// area only; the room's outline and floor area stay as drawn. Shown as kept, else typed, else drawn.
+const metres = (value) => (value == null || !Number.isFinite(Number(value)) ? "" : String(Math.round(Number(value) * 1000) / 1000));
+const windowHeight = (opening) => (opening.head_height_m != null && opening.sill_height_m != null ? opening.head_height_m - opening.sill_height_m : null);
+
+function sizesForm(envelope, kept) {
+  const keptLength = new Map((kept?.wall_lengths || []).map((row) => [`${row.trace_id}:${row.edge_index}`, row.length_m]));
+  const keptWindow = new Map((kept?.window_sizes || []).map((row) => [row.opening_key, row]));
+  const edges = (envelope.edges || []).filter((edge) => edge.trace_id && edge.length_m != null);
+  const openings = (envelope.openings || []).filter((opening) => opening.opening_id && opening.width_m != null && windowHeight(opening) != null);
+  if (!edges.length) return "";
+  const shown = (map, key, typed, drawn) => (map.has(key) ? (map.get(key) ?? drawn) : typed ?? drawn);
+  const wallFields = edges.map((edge, index) => {
+    const key = `${edge.trace_id}:${edge.index}`;
+    return `<label class="job-field"><span>Wall ${index + 1} length in metres <small class="job-muted">(drawn ${metres(edge.length_m)} m)</small></span>
+      <input type="number" min="0.1" max="200" step="0.01" data-length data-trace="${escapeHtml(edge.trace_id)}" data-edge="${edge.index}"
+        data-drawn="${metres(edge.length_m)}" data-typed="${metres(edge.typed_length_m)}" value="${metres(shown(keptLength, key, edge.typed_length_m, edge.length_m))}"></label>`;
+  }).join("");
+  const windowFields = openings.map((opening) => {
+    const keptRow = keptWindow.get(opening.opening_id);
+    const typed = opening.typed_size || {};
+    const width = keptWindow.has(opening.opening_id) ? keptRow.width_m ?? opening.width_m : typed.width_m ?? opening.width_m;
+    const height = keptWindow.has(opening.opening_id) ? keptRow.height_m ?? windowHeight(opening) : typed.height_m ?? windowHeight(opening);
+    const name = opening.mark ? `Window ${escapeHtml(opening.mark)}` : "Window";
+    return `<fieldset class="job-window-size" data-window="${escapeHtml(opening.opening_id)}" data-drawn-width="${metres(opening.width_m)}"
+        data-drawn-height="${metres(windowHeight(opening))}" data-typed-width="${metres(typed.width_m)}" data-typed-height="${metres(typed.height_m)}"><legend>${name} <small class="job-muted">(drawn ${metres(opening.width_m)} × ${metres(windowHeight(opening))} m)</small></legend>
+      <label class="job-field"><span>Width in metres</span><input type="number" min="0.1" max="30" step="0.01" data-window-width value="${metres(width)}"></label>
+      <label class="job-field"><span>Height in metres</span><input type="number" min="0.1" max="10" step="0.01" data-window-height value="${metres(height)}"></label>
+    </fieldset>`;
+  }).join("");
+  return `<form id="job-sizes-form">
+    <h3>Wall lengths and window sizes</h3>
+    <p class="job-caption">A typed length changes that wall's area only; the room's outline and floor area stay as drawn. Clear a field to go back to the drawing.</p>
+    <fieldset><legend>Wall lengths</legend>${wallFields}</fieldset>
+    ${windowFields}
+    <button class="job-button" type="submit">Change the sizes</button>${kept ? ' <span class="job-kept-note">(not applied yet)</span>' : ""}
+  </form>`;
+}
+
 export function roomDetails(plan, savedRoom, status, uses, editor = {}) {
   // The name the room shows when nobody has renamed it ("Storage (Basement)" when a label repeats across levels).
   const drawingName = savedRoom.default_name || savedRoom.name;
@@ -270,8 +309,14 @@ export function roomDetails(plan, savedRoom, status, uses, editor = {}) {
       </form>
     </section>`;
   }
+  const keptWalls = keptEnvelope(plan.project_id || "", room.room_id);
+  const keptSize = keptSizes(plan.project_id || "", room.room_id);
   if (editor.envelope) {
-    const envelope = status.envelope?.[room.room_id] || {};
+    const savedEnvelope = status.envelope?.[room.room_id] || {};
+    // Walls and roof kept for Apply changes show as chosen, so reopening the form doesn't lose them.
+    const keptBoundary = new Map((keptWalls?.edges || []).map((edge) => [edge.index, edge.boundary]));
+    const envelope = keptWalls ? { ...savedEnvelope, roof: keptWalls.roof,
+      edges: (savedEnvelope.edges || []).map((edge) => ({ ...edge, boundary: keptBoundary.get(edge.index) ?? edge.boundary })) } : savedEnvelope;
     const trace = envelope.traces?.[0] || {};
     const edges = envelope.edges || [];
     const edgeFields = edges
@@ -310,9 +355,10 @@ export function roomDetails(plan, savedRoom, status, uses, editor = {}) {
             <option value="not_exposed" ${envelope.roof === "not_exposed" ? "selected" : ""}>Floor or conditioned space above</option>
             <option value="exposed" ${envelope.roof === "exposed" ? "selected" : ""}>Exposed roof above</option>
           </select></label>
-          <button class="job-button" type="submit" ${trace.trace_id ? "" : "disabled"}>Save and update the load</button>
+          <button class="job-button" type="submit" ${trace.trace_id ? "" : "disabled"}>Change the walls and roof</button>
           <p class="job-note" role="status" id="job-editor-message"></p>
-        </form>`
+        </form>
+        ${sizesForm(savedEnvelope, keptSize)}`
           : `<p class="job-muted">No wall outline is available to edit for this room.</p>`
       }
     </section>`;
@@ -381,6 +427,7 @@ export function roomDetails(plan, savedRoom, status, uses, editor = {}) {
     </dl>
     <p class="job-caption">Area: ${escapeHtml(areaNote)} Height: ${escapeHtml(height?.origin === "kept" ? "Your height, not applied yet" : height?.origin === "preliminary_fallback" ? "Typical height" : height?.origin ? "Matched to drawing evidence" : "Height not available yet")}.</p>
     <h3>What the load is worked out from</h3>
+    ${keptWalls || keptSize ? '<p class="job-kept-note" data-envelope-kept>Walls, roof or windows changed, not applied yet: the figures below are from before the change.</p>' : ""}
     ${surfaceTable}${wallList}
     <h3>What the AI assumed</h3>
     ${assumptionList}
@@ -462,42 +509,6 @@ function renderLayout(plan, status, roomId, uses, projectId, editor = {}) {
     room,
     content: `${needsYou(plan, projectId)}${joinPanel(plan)}${resultEvidence(plan)}<div class="job-columns job-rooms-layout">${left}${right}</div>`,
   };
-}
-
-// A save that stands when the load can't update yet (the model check is still running, say) says so, instead of
-// "Could not save" (full sample-house run, 10 Dec 2026).
-async function updateAfterSave(projectId) {
-  try {
-    await recalculate(projectId);
-  } catch (error) {
-    const saved = new Error(`Saved. The load didn't update yet: ${error.message}`);
-    saved.saved = true;
-    throw saved;
-  }
-}
-
-function saveProblem(error, what) {
-  return error.saved ? error.message : `Could not save${what}: ${error.message}`;
-}
-
-async function recalculate(projectId) {
-  let job = await sendJson("/api/job-calculation", {
-    project_id: projectId,
-    reviewer: "Job workspace",
-    phase: "phase1_base_room",
-  });
-  const started = Date.now();
-  while (["running", "queued"].includes(job.status)) {
-    if (Date.now() - started > 600000) {
-      throw new Error(
-        "The building load is still being calculated. Return to the job to check its progress.",
-      );
-    }
-    await new Promise((resolve) => setTimeout(resolve, 2000));
-    job = await getJson(`/api/job-calculation${query(projectId)}`);
-  }
-  if (job.status !== "done")
-    throw new Error(job.error || "The building load calculation did not finish.");
 }
 
 export async function renderRooms(project, projectId, roomId = "") {
@@ -661,7 +672,7 @@ export function bindRoomActions(projectId, room, plan, status, uses, options = {
   });
 
   const envelopeForm = document.querySelector("#job-envelope-form");
-  envelopeForm?.addEventListener("submit", async (event) => {
+  envelopeForm?.addEventListener("submit", (event) => {
     event.preventDefault();
     const form = event.currentTarget;
     const current = status.envelope?.[room.room_id] || {};
@@ -669,27 +680,48 @@ export function bindRoomActions(projectId, room, plan, status, uses, options = {
       index: edge.index,
       boundary: form.elements[`edge-${edge.index}`].value,
     }));
-    const button = form.querySelector("button[type=submit]");
-    button.disabled = true;
-    try {
-      await sendJson("/api/reviewer-room-geometry", {
-        action: "classify_envelope",
-        project_id: projectId,
-        room_id: room.room_id,
-        trace_id: form.dataset.trace,
-        edges,
-        roof: form.elements.roof.value,
-        reviewer: "Job workspace",
-        confirm_roof: true,
-        confirmed_edges: [],
-      });
-      await updateAfterSave(projectId);
-      navigate(projectId, "rooms", room.room_id);
-    } catch (error) {
-      form.querySelector("#job-editor-message").textContent =
-        saveProblem(error, "");
-      button.disabled = false;
+    // Kept for Apply changes with the room's other changes (step 3, 19 Dec 2026), sent as the form sent it before.
+    keepEnvelopeChange(projectId, room.room_id, {
+      action: "classify_envelope",
+      room_id: room.room_id,
+      trace_id: form.dataset.trace,
+      edges,
+      roof: form.elements.roof.value,
+      reviewer: "Job workspace",
+      confirm_roof: true,
+      confirmed_edges: [],
+    });
+    navigate(projectId, "rooms", room.room_id);
+  });
+
+  const sizesForm = document.querySelector("#job-sizes-form");
+  sizesForm?.addEventListener("submit", (event) => {
+    event.preventDefault();
+    // Only what differs from what's saved is kept: the drawn value (or an empty field) puts a typed one back as drawn.
+    const target = (input, drawn) => {
+      const text = input.value.trim();
+      return text === "" || Math.abs(Number(text) - Number(drawn)) < 0.0005 ? null : Number(text);
+    };
+    const wall_lengths = [];
+    for (const input of sizesForm.querySelectorAll("[data-length]")) {
+      const length = target(input, input.dataset.drawn);
+      const saved = input.dataset.typed === "" ? null : Number(input.dataset.typed);
+      if (length !== saved) wall_lengths.push({ trace_id: input.dataset.trace, edge_index: Number(input.dataset.edge), length_m: length });
     }
+    const window_sizes = [];
+    for (const field of sizesForm.querySelectorAll("[data-window]")) {
+      const width = target(field.querySelector("[data-window-width]"), field.dataset.drawnWidth);
+      const height = target(field.querySelector("[data-window-height]"), field.dataset.drawnHeight);
+      const asDrawn = width === null && height === null;
+      const typed = field.dataset.typedWidth !== "";
+      // A window's size is saved whole: a field left as drawn keeps its drawn value.
+      const size = asDrawn ? { width_m: null, height_m: null }
+        : { width_m: width ?? Number(field.dataset.drawnWidth), height_m: height ?? Number(field.dataset.drawnHeight) };
+      const unchanged = typed ? size.width_m === Number(field.dataset.typedWidth) && size.height_m === Number(field.dataset.typedHeight) : asDrawn;
+      if (!unchanged) window_sizes.push({ opening_key: field.dataset.window, ...size });
+    }
+    keepSizeChange(projectId, room.room_id, { wall_lengths, window_sizes });
+    navigate(projectId, "rooms", room.room_id);
   });
 
   const heightForm = document.querySelector("#job-height-form");

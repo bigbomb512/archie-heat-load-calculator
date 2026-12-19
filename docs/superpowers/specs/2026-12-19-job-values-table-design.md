@@ -69,3 +69,14 @@ reading side. Wall lengths and window sizes can't be typed anywhere today. The t
 ## Left to the builder
 The exact file layout and naming, how old jobs without a table get one (built by the next reading or update), and
 how the report shows corrected values.
+
+## Step 3, typed wall lengths and window sizes (decided 19 Dec 2026)
+- A typed wall length changes **only that wall** (user's choice, option 1 of 2): its gross area is scaled by typed over
+  drawn length, so its height stays as it was. The room's outline, floor area and other walls stay as drawn. Rescaling
+  the page was rejected: one edit would move every room on it, which is a retrace, not a value.
+- A typed window size sets that window's width, height and glass area.
+- Both are saved in `quick_fixes.json` (`wall_lengths` by trace and wall, `window_sizes` by saved window id) and applied
+  as the last pass on the proposal (`quick_fix_service.apply_sizes`), like blinds and awnings. A wall is never left
+  smaller than the glass on it. Clearing a field, or typing the drawn value, puts it back as drawn.
+- Not covered: house windows placed by room label without a wall (`assigned_without_wall`) have no saved window to
+  type against. A join replaces the traces typed lengths are kept by, so they stop applying after a join.

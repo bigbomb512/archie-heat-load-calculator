@@ -15,6 +15,9 @@ so the calculation reads it the same way it reads the other answers:
                 use and people are set in their own columns.
 - blinds and shading -> quick_fixes.json "windows", given to the room's windows when the calculation's proposal is
                 prepared (apply_windows), where the glass's inside-blind credit (IAC) and the awning's shadow are worked.
+- wall length -> quick_fixes.json "wall_lengths", by traced wall: that wall's area only (its height stays as it was;
+                the room's outline, area and other walls don't change). Applied when the proposal is prepared (apply_sizes).
+- window size -> quick_fixes.json "window_sizes", by saved window: that window's width, height and glass area.
 
 Saving then updates the load; the drawings aren't read again.
 """
@@ -53,7 +56,66 @@ def read(root):
         stored = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         stored = {}
-    return {"rooms": dict(stored.get("rooms") or {}), "windows": dict(stored.get("windows") or {})}
+    return {"rooms": dict(stored.get("rooms") or {}), "windows": dict(stored.get("windows") or {}),
+            "wall_lengths": dict(stored.get("wall_lengths") or {}), "window_sizes": dict(stored.get("window_sizes") or {})}
+
+
+WALL_LENGTH_RANGE = (0.1, 200.0)      # metres
+WINDOW_WIDTH_RANGE = (0.1, 30.0)
+WINDOW_HEIGHT_RANGE = (0.1, 10.0)
+
+
+def wall_key(trace_id, edge_index):
+    return f"{trace_id}:{edge_index}"
+
+
+def apply_sizes(root, proposal):
+    """Typed window sizes, then typed wall lengths, onto the proposal's walls and windows (step 3, 19 Dec 2026).
+
+    A typed wall length changes only that wall: its gross area is scaled by typed over drawn length, so its height
+    stays as it was, and the room's outline, floor area and other walls are as drawn (user's choice, 19 Dec 2026).
+    A wall is never left smaller than the glass on it: it is then counted as glass only, and the note says so."""
+    from backend import job_service
+    stored = read(root)
+    lengths, sizes = stored["wall_lengths"], stored["window_sizes"]
+    if not (lengths or sizes) or not isinstance(proposal, dict):
+        return proposal
+    openings = [row for row in proposal.get("openings", []) if isinstance(row, dict)]
+    surfaces = [row for row in proposal.get("surfaces", []) if isinstance(row, dict)]
+    changed_hosts = set()
+    for opening in openings:
+        size = sizes.get(str(opening.get("opening_key", "")))
+        if not size:
+            continue
+        quantity = opening.get("quantity") or 1
+        opening.update({"width_m": size["width_m"], "height_m": size["height_m"],
+                        "opening_area_m2": size["width_m"] * size["height_m"] * quantity,
+                        "opening_value_origin": "contractor_override"})
+        opening.pop("explicit_glass_area_m2", None)
+        changed_hosts.add(opening.get("host_surface_key"))
+    records = {}
+    if lengths:
+        artifact = job_service._read(Path(root) / "reviewer_room_geometry.json", {})
+        records = {row.get("trace_id"): row for row in (artifact.get("records", []) if isinstance(artifact, dict) else [])}
+    for surface in surfaces:
+        key = surface.get("surface_key")
+        if surface.get("glazing_only_host") and key in changed_hosts:
+            surface["gross_area_m2"] = sum(row["opening_area_m2"] for row in openings if row.get("host_surface_key") == key)
+            continue
+        typed = lengths.get(wall_key(surface.get("reviewer_trace_id"), surface.get("edge_index")))
+        drawn = (job_service.edge_length_m(records[surface["reviewer_trace_id"]], surface.get("edge_index"))
+                 if typed and surface.get("physical_type") == "wall" and surface.get("reviewer_trace_id") in records else None)
+        if drawn and surface.get("gross_area_m2"):
+            surface["gross_area_m2"] = surface["gross_area_m2"] * typed["length_m"] / drawn
+            surface["typed_length_m"] = typed["length_m"]
+            changed_hosts.add(key)
+        if key in changed_hosts and not surface.get("glazing_only_host"):
+            glass = sum(row.get("opening_area_m2") or 0 for row in openings if row.get("host_surface_key") == key)
+            if glass > (surface.get("gross_area_m2") or 0):
+                surface["gross_area_m2"] = glass
+                surface["phase1_assumption"] = " ".join(filter(None, [surface.get("phase1_assumption"),
+                    "The typed sizes leave this wall smaller than the glass on it: it is counted as glass only."]))
+    return proposal
 
 
 def _write(root, stored):
@@ -221,6 +283,7 @@ def save(web, project, data, reviewer="Quick fixes"):
     room_changes = [row for row in (data.get("rooms") or []) if isinstance(row, dict)]
     window_changes = [row for row in (data.get("windows") or []) if isinstance(row, dict)]
     checked_rooms, checked_windows = [], []
+    checked_lengths, checked_sizes = _check_sizes(root, data, {key: row["name"] for key, row in current.items()})
     for change in room_changes:
         room = current.get(str(change.get("room_id") or ""))
         if not room:
@@ -330,8 +393,55 @@ def save(web, project, data, reviewer="Quick fixes"):
             stored["windows"][item["room"]] = record
         else:
             stored["windows"].pop(item["room"], None)
+    for key, length, wall in checked_lengths:
+        if length is None:
+            stored["wall_lengths"].pop(key, None)
+            applied.append(f"{wall}: length as drawn.")
+        else:
+            stored["wall_lengths"][key] = {"length_m": length, "by": reviewer, "at": time.time()}
+            applied.append(f"{wall}: {length:g} m long.")
+    for key, size, window in checked_sizes:
+        if size is None:
+            stored["window_sizes"].pop(key, None)
+            applied.append(f"{window}: size as drawn.")
+        else:
+            stored["window_sizes"][key] = {**size, "by": reviewer, "at": time.time()}
+            applied.append(f"{window}: {size['width_m']:g} m wide, {size['height_m']:g} m high.")
     _write(root, stored)
     return {"applied": applied}
+
+
+def _check_sizes(root, data, names):
+    """Typed wall lengths ({trace_id, edge_index, length_m}) and window sizes ({opening_key, width_m, height_m}), each
+    checked against the room outlines as saved; null puts it back as drawn."""
+    from backend import job_service
+    walls = [row for row in (data.get("wall_lengths") or []) if isinstance(row, dict)]
+    windows = [row for row in (data.get("window_sizes") or []) if isinstance(row, dict)]
+    if not walls and not windows:
+        return [], []
+    envelope = job_service.envelope_rooms(root)
+    edges = {wall_key(edge["trace_id"], edge["index"]): (room_id, edge) for room_id, room in envelope.items()
+             for edge in room["edges"]}
+    openings = {str(row.get("opening_id")): row for room in envelope.values() for row in room["openings"] if row.get("opening_id")}
+    lengths, sizes = [], []
+    for change in walls:
+        key = wall_key(change.get("trace_id"), change.get("edge_index"))
+        if key not in edges or type(change.get("edge_index")) is not int:
+            raise ValueError("A wall length names a wall that isn't in this job's room outlines.")
+        name = f"Wall {change['edge_index'] + 1} of {names.get(edges[key][0], 'the room')}"
+        length = None if change.get("length_m") is None else round(_number(change["length_m"], f"length of {name} in metres", *WALL_LENGTH_RANGE), 3)
+        lengths.append((key, length, name))
+    for change in windows:
+        key = str(change.get("opening_key") or "")
+        if key not in openings:
+            raise ValueError("A window size names a window that isn't in this job's room outlines.")
+        name = f"Window {openings[key].get('mark') or key}"
+        if change.get("width_m") is None and change.get("height_m") is None:
+            sizes.append((key, None, name))
+            continue
+        sizes.append((key, {"width_m": round(_number(change.get("width_m"), f"width of {name} in metres", *WINDOW_WIDTH_RANGE), 3),
+                            "height_m": round(_number(change.get("height_m"), f"height of {name} in metres", *WINDOW_HEIGHT_RANGE), 3)}, name))
+    return lengths, sizes
 
 
 def _apply_use(web, project, room_id, use, reviewer):

@@ -44,20 +44,24 @@ def _from_ledger(entry, value, read=None):
     return _value(value, source((entry or {}).get("origin")), read)
 
 
-def _walls(model_room, height_mm):
+def _walls(model_room, height_mm, fixes=None):
     """One wall per outline edge and far side; a model splits an edge into pieces (by neighbour or window), and a
     person changes the edge (Casa Nova: 460 pieces on 49 edges)."""
-    gross_by_wall = {}
+    gross_by_wall, typed = {}, set()
+    typed_lengths = (fixes or {}).get("wall_lengths") or {}
     for surface in (model_room.get("cooling_load") or {}).get("envelope_surfaces") or []:
         if surface.get("kind") != "opaque_wall" or not isinstance(surface.get("edge_index"), int):
             continue
         gross = (surface.get("area_derivation") or {}).get("gross_area_m2", surface.get("area_m2"))
         key = (surface["edge_index"], surface.get("boundary_condition") or "outside")
+        if f"{surface.get('reviewer_trace_id')}:{surface['edge_index']}" in typed_lengths:
+            typed.add(key)       # typed on the Rooms step (quick_fix_service.apply_sizes)
         gross_by_wall[key] = None if gross is None or gross_by_wall.get(key, 0) is None else gross_by_wall.get(key, 0) + float(gross)
     walls = []
     for (edge, beyond), gross in sorted(gross_by_wall.items()):
         length = round(gross / (float(height_mm) / 1000.0), 3) if gross and height_mm else None
-        walls.append({"edge": edge, "length_m": _value(length, "ai"), "beyond": _value(beyond, "ai")})
+        walls.append({"edge": edge, "length_m": _value(length, "contractor" if (edge, beyond) in typed else "ai"),
+                      "beyond": _value(beyond, "ai")})
     return walls
 
 
@@ -70,7 +74,8 @@ def _windows(model_room, label, fixes):
         glass_from = source(glass.get("glazing_value_origin"))
         windows.append({
             "edge": glass.get("edge_index"),
-            "area_m2": _value(glass.get("explicit_opening_area_m2"), "ai"),
+            "area_m2": _value(glass.get("explicit_opening_area_m2"),
+                              "contractor" if glass.get("area_value_origin") == "contractor_override" else "ai"),
             "u_value": _value(window.get("u_value_w_m2k"), glass_from),
             "shgc": _value(window.get("shgc"), glass_from),
             "blinds": _value(answer["blinds"], "contractor") if answer.get("blinds") else _value("none", "default"),
@@ -103,7 +108,7 @@ def _room(plan_row, model_room, ledger, fixes, area_read):
         "people": _value(people.get("value"), source(people.get("origin"))) if people else _value(None, "default"),
         "cooled": (_value(cooled, "contractor", default_cooled) if isinstance(cooled, bool)
                    else _value(default_cooled, "default")),
-        "walls": _walls(model_room, height_mm),
+        "walls": _walls(model_room, height_mm, fixes),
         "windows": _windows(model_room, label, fixes),
     }
     if row["cooled"]["value"] is not True:

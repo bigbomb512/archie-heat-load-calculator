@@ -2356,7 +2356,8 @@ def _prepare_preliminary_proposal(paths, raw_proposal, room_use, geometry):
     from backend import need_answers_service, quick_fix_service
     proposal = need_answers_service.apply_glazing(paths["root"], proposal)  # answered glass performance, where given
     proposal = need_answers_service.apply_constructions(paths["root"], proposal)  # answered wall and roof U-values
-    return quick_fix_service.apply_windows(paths["root"], proposal)  # blinds and awnings from the quick-fix screen
+    proposal = quick_fix_service.apply_windows(paths["root"], proposal)  # blinds and awnings from the quick-fix screen
+    return quick_fix_service.apply_sizes(paths["root"], proposal)  # wall lengths and window sizes typed on the Rooms step
 
 
 def _queue_missing_research(paths, project, approved):

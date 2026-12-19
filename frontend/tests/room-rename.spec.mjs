@@ -137,3 +137,21 @@ test("a job with no load yet only says the name is saved", async ({ page }) => {
   await expect(page.locator("[data-summary-flash]")).toHaveText("Saved.");
   expect(page.calculations).toEqual([]);
 });
+
+test("Apply pressed while the last Apply is still updating the load says so", async ({ page }) => {
+  // The page is drawn again after each change, so a fresh Apply button can be pressed while the last one is still
+  // updating the load. It used to do nothing at all.
+  const posts = await open(page, "bed");
+  await page.unroute("**/api/job-calculation");
+  await page.route("**/api/job-calculation", () => {});   // the first update never finishes
+  await page.locator("[data-room-name]").fill("Study");
+  await page.getByRole("button", { name: "Change name" }).click();
+  await apply(page);
+  await expect.poll(() => posts.length).toBe(1);
+  await page.goto(`/?preview=1#/job/${projectId}/rooms/rum`);
+  await page.locator("[data-room-name]").fill("Games");
+  await page.getByRole("button", { name: "Change name" }).click();
+  await apply(page);
+  await expect(page.locator("[data-apply-note]")).toHaveText("Still applying your last changes. Apply these once the load has updated.");
+  expect(posts.length).toBe(1);
+});
