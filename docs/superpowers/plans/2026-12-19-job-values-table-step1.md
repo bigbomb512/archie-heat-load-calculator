@@ -59,3 +59,12 @@ answered (step 3).
 - Rooms joined from parts (Ensuite (1)/(2)): one table row per calculated room.
 - Old jobs with no ledger entries for a field: the value is still listed, `needs_help` true.
 - A value equal to Archie's reading after an edit: `from` contractor, `read` equal (undo still works).
+
+## Progress (19 Dec 2026)
+- Tasks 1–2 done (commit d247121): table built from the calculation's own room list in 0.1 s, written after each
+  calculation, 49 kB for Turramurra (22 rooms, 4 walls / 3 windows typical). The job isn't left out of date.
+- Found while starting Task 3: the rules that size a room's walls, roof and floors sit inside
+  `_prepare_preliminary_proposal` (660 lines, backend/ai_preliminary_service.py 1673–2333) together with notes,
+  assessments and house-roof logic; equipment, stored heat and surface ids sit inside `ai_preliminary.assemble`
+  (about 1,000 lines). Tasks 3–4 mean splitting a per-room part out of both, so a changed room can be rebuilt alone
+  through the same code. Bigger than this plan assumed; needs a decision before going on.
