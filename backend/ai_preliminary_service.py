@@ -312,6 +312,7 @@ def _sources(paths):
         **({"room_joins": _file_fingerprint(paths["root"] / "room_joins.json", {})}
            if (_read(paths["root"] / "room_joins.json", {}) or {}).get("joins") else {}),
         **_height_fingerprint(paths),
+        **_area_fingerprint(paths),
     }
 
 
@@ -325,9 +326,18 @@ def _height_fingerprint(paths):
             if (_read(path, {}) or {}).get("overrides") else {})
 
 
+def _area_fingerprint(paths):
+    """Typed room areas (job_service.save_area_override, from the Rooms step, the needs list and quick fixes) reach the
+    model through the traced areas during a rebuild, but changed no input fingerprint: on a shop the next calculation
+    kept the old area and the old kW (Happy Cap copy, 19 Dec 2026). Only a job with typed areas carries the key."""
+    path = Path(paths["root"]) / "room_area_overrides.json"
+    return ({"room_area_overrides": _file_fingerprint(path, {})}
+            if (_read(path, {}) or {}).get("overrides") else {})
+
+
 # Inputs whose fingerprint exists only while their file holds something: a key the last rebuild recorded that is gone
 # now means every answer was cleared (every joined room split, every typed height removed), so the model is out of date.
-OPTIONAL_SOURCES = ("room_joins", "room_height_overrides")
+OPTIONAL_SOURCES = ("room_joins", "room_height_overrides", "room_area_overrides")
 
 
 def _certificate_answers(paths):
@@ -341,11 +351,13 @@ def _certificate_answers(paths):
 
 
 # Every file the draft geometry is built from (directly, or through room_proposal,
-# _room_geometry_skill_proposals and reviewer_room_geometry_service.current_artifact_input).
+# _room_geometry_skill_proposals and reviewer_room_geometry_service.current_artifact_input). Typed areas
+# (room_area_overrides.json) aren't: they change the traced-area records and the proposal, not the geometry, and
+# listing them made every typed area rebuild and re-fingerprint the geometry (19 Dec 2026).
 _GEOMETRY_INPUT_FILES = ("ai_preliminary_run.json", "ai_input.json", "drawing_coverage.json", "building_evidence.json",
                          "spatial_ocr.json", "vector_geometry.json", "dimension_wall_matches.json",
                          "geometry_confirmation.json", "vision_response.json", "reviewer_room_geometry.json",
-                         "room_use_resolution.json", "room_area_overrides.json", "skill_workflow_run.json")
+                         "room_use_resolution.json", "skill_workflow_run.json")
 _GEOMETRY_MEMO = {}
 _GEOMETRY_MEMO_LOCK = threading.Lock()
 _GEOMETRY_MEMO_LIMIT = 4
@@ -2382,7 +2394,7 @@ _SOURCES_MEMO_LIMIT = 8
 PERSON_ANSWER_FILES = {"quick_fixes.json": "quick_fixes", "glazing_answers.json": "glazing_answers",
                        "construction_answers.json": "construction_answers", "unconditioned_answers.json": "unconditioned_answers",
                        "exhaust_answers.json": "exhaust_answers", "hours_answers.json": "hours_answers",
-                       "room_joins.json": "room_joins", "room_area_overrides.json": "preliminary_geometry_resolution",
+                       "room_joins.json": "room_joins", "room_area_overrides.json": "room_area_overrides",
                        "room_height_overrides.json": "room_height_overrides"}
 ANSWERED_DURING_REBUILD = "answer saved while the model was being rebuilt"
 
