@@ -392,6 +392,9 @@ def _run_calculation(web, project_id: str, step, fields: dict, project: dict | N
                                                                 "candidate_fingerprint": scope.get("candidate_fingerprint", "")})
         step("calculate")
         ai_preliminary_service._calculate(web, web.project_by_id(project_id), scope=phase)
+        # The job's table of values, from what this calculation used (written before the review is taken in below).
+        from backend import job_values_service
+        job_values_service.write(web, web.project_by_id(project_id))
 
     # The review whose results this calculation uses (the evidence step above may have run a new one).
     review_run = ai_preliminary_service._read(paths["root"] / "skill_workflow_run.json", {}).get("run_id")

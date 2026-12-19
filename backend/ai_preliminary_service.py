@@ -144,6 +144,7 @@ _CALL_MEMO = contextvars.ContextVar("ai_preliminary_call_memo", default=None)
 _NOT_READ_BY_MEMOISED_VALUES = frozenset({
     "internal_gains_resolution.json", "airflow_resolution.json", "value_resolution.json",
     "safety_factor_resolution.json", "audit_log_head.json",
+    "job_values.json",   # the job's table of values, written after the calculation; nothing memoised reads it
 })
 
 
