@@ -171,9 +171,11 @@ def apply(web, project, root, read_page=None):
     from backend.autonomous_tasks_service import room_ceiling_height, _p0_main_geometry_pages
     paths = reviewer_room_geometry_service._paths({"review_dir": str(root)})
     from ai.autonomous_tasks import usable_calibration
-    records = [row for row in reviewer_room_geometry_service.current_records(paths)
-               if usable_calibration(row.get("calibration", {}).get("status"))
-               and float(row.get("calibration", {}).get("mm_per_px") or 0) > 0]
+    def traced_rooms():
+        return [row for row in reviewer_room_geometry_service.current_records(paths)
+                if usable_calibration(row.get("calibration", {}).get("status"))
+                and float(row.get("calibration", {}).get("mm_per_px") or 0) > 0]
+    records = traced_rooms()
     scopes = {row.get("room_id"): row.get("space_scope") for row in read_json(root / "room_use_resolution.json").get("records", [])
               if isinstance(row, dict)}
     plan_levels = {row["page"]: row.get("level_name") for row in _p0_main_geometry_pages(root)}
@@ -196,8 +198,7 @@ def apply(web, project, root, read_page=None):
     schedule_pages = _schedule_pages(root)
     inputs = {"version": VERSION, "pdf": str(source), "schedule_pages": schedule_pages,
               "plan_levels": plan_levels,
-              "traces": [{key: row.get(key) for key in ("trace_id", "room_id", "page", "points_image_px", "calibration", "edges")}
-                         for row in on_plan],
+              "traces": _trace_inputs(on_plan),
               "scopes": scopes, "spatial_fingerprint": _fingerprint(spatial_pages)}
     if source and Path(source).exists():
         stat = Path(source).stat()
@@ -397,5 +398,17 @@ def apply(web, project, root, read_page=None):
     result["coverage_status"] = ("unresolved" if not result["windows_in_schedule"] else
                                  "needs_review" if result["unplaced"] or result["invalid_traces"] or not result["placed"] else
                                  "provisional" if result["assigned_without_wall"] else "placed")
+    if any_saved:
+        # The walls marked outside above are written on the traces, which are an input: fingerprint them as saved, so
+        # the next calculation on the same drawings reuses this result instead of reading every page again (Turramurra,
+        # 19 Dec 2026: 20 s on each job's first edit, for the same windows and kW).
+        inputs["traces"] = _trace_inputs([row for row in traced_rooms() if _same_plan_level(row, plan_levels)
+                                          and row.get("room_id") not in outdoor])
+        result["fingerprint"] = _fingerprint(inputs)
     reviewer_room_geometry_service._atomic_json(root / RESULT_FILE, result)
     return result
+
+
+def _trace_inputs(rows):
+    return [{key: row.get(key) for key in ("trace_id", "room_id", "page", "points_image_px", "calibration", "edges")}
+            for row in rows]

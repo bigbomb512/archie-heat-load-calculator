@@ -199,6 +199,29 @@ class HouseWindowsServiceTests(unittest.TestCase):
             result = house_windows_service.apply(None, {"id": "house"}, root, read_page=read_page)
         return result, writes
 
+    def test_a_second_run_on_the_same_drawings_reuses_the_saved_windows(self):
+        # Turramurra, 19 Dec 2026: the step marks a wall with a window in it as outside on the room's trace, but the
+        # trace is one of its own inputs and was fingerprinted before that write. The next calculation saw a changed
+        # trace and read every page again (20 s, same windows and kW), dropping walls_taken_as_outside on the way.
+        store = {"bed-1": {**TRACE, "edges": [{"index": 2, "boundary": "external"}, {"index": 3, "boundary": "internal"}]}}
+        writes = []
+
+        def post(_web, _project, body, **_kwargs):
+            writes.append(body)
+            store[body["trace_id"]] = {**store[body["trace_id"]], "edges": body["edges"], "openings": body["openings"]}
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = job(folder)
+            with patch.object(reviewer_room_geometry_service, "current_records", side_effect=lambda *_a, **_k: list(store.values())), \
+                 patch.object(reviewer_room_geometry_service, "post", side_effect=post), \
+                 patch.object(autonomous_tasks_service, "room_ceiling_height", return_value=2700):
+                first = house_windows_service.apply(None, {"id": "house"}, root, read_page=read_page)
+                self.assertEqual([row["edge_index"] for row in first["walls_taken_as_outside"]], [0])
+                saved = len(writes)
+                second = house_windows_service.apply(None, {"id": "house"}, root, read_page=read_page)
+            self.assertEqual(len(writes), saved)              # nothing read or saved again
+            self.assertEqual(second, first)
+
     def test_the_calculation_inputs_are_rebuilt_once_after_all_the_rooms(self):
         with tempfile.TemporaryDirectory() as folder:
             root = job(folder)
