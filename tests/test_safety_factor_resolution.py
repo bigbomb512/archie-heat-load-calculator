@@ -124,3 +124,27 @@ def main():
 
 if __name__ == "__main__":
     main()
+
+
+def test_the_report_given_is_left_unchanged_in_every_branch():
+    # 19 Dec 2026: the whole hourly report (tens of MB) is no longer deep-copied; only what the policy sets is new.
+    import copy
+    reports = [
+        ({"status": "draft", "scope_summary": {"complete_scope": True}, "included_scope_peak": {"subtotal_kw": 100.0},
+          "scenario_results": [{"rooms": [{"hours": [{"safety_factor": 1.0}]}]}], "blocked_reasons": ["kept"]},
+         {"factor": 1.1, "blocked": False}, True),
+        ({"status": "draft", "scenario_results": [], "blocked_reasons": ["kept"]}, {"factor": None}, False),
+        ({"status": "draft", "scope_summary": {}, "scenario_results": [], "blocked_reasons": ["kept"]}, {"factor": 1.1}, False),
+        ({"status": "draft", "scope_summary": {"complete_scope": True}, "scenario_results": [], "blocked_reasons": ["kept"]},
+         {"factor": 1.1}, True),
+        ({"status": "draft", "scope_summary": {"complete_scope": True}, "included_scope_peak": {"subtotal_kw": 10.0},
+          "scenario_results": [{"rooms": [{"room_id": "a", "hours": [{"safety_factor": 1.2}]}]}]}, {"factor": 1.1}, True),
+    ]
+    for report, row, preliminary in reports:
+        before = copy.deepcopy(report)
+        result = policy.apply_final_policy(report, row, mode="cooling", preliminary=preliminary)
+        assert report == before
+        result.setdefault("blocked_reasons", []).append("later")
+        assert report == before
+        if result.get("project_peak"):
+            assert result["project_peak"] is not report.get("included_scope_peak")
