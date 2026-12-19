@@ -403,7 +403,7 @@ export function needsYou(plan, projectId) {
         const keptArea = keptRoomFields(projectId, room.room_id).area_m2;
         return `<li><form class="job-area-need" data-room-id="${escapeHtml(room.room_id)}">
           <label for="area-${escapeHtml(room.room_id)}">Type the area of ${escapeHtml(room.name)}</label>
-          <div class="job-inline-edit"><input id="area-${escapeHtml(room.room_id)}" name="area" type="number" min="0.1" step="0.1" inputmode="decimal" required aria-label="Area of ${escapeHtml(room.name)} in square metres"${keptArea != null ? ` value="${escapeHtml(String(keptArea))}"` : ""}><span>m²</span><button class="job-button secondary" type="submit">Change area</button></div>
+          <div class="job-inline-edit"><input id="area-${escapeHtml(room.room_id)}" name="area" type="number" min="0.5" max="20000" step="0.1" inputmode="decimal" required aria-label="Area of ${escapeHtml(room.name)} in square metres"${keptArea != null ? ` value="${escapeHtml(String(keptArea))}"` : ""}><span>m²</span><button class="job-button secondary" type="submit">Change area</button></div>
           <p class="job-note" role="status">${keptArea != null ? "Changed, not applied yet." : ""}</p>
         </form></li>`;
       }
@@ -627,7 +627,7 @@ export function bindRoomActions(projectId, room, plan, status, uses, options = {
       const detail = document.querySelector(".job-room-detail");
       detail?.insertAdjacentHTML(
         "afterbegin",
-        `<form class="job-area-need" data-single-area="true"><label for="correct-area">Correct the area of ${escapeHtml(room.name)}</label><div class="job-inline-edit"><input id="correct-area" name="area" type="number" min="0.1" step="0.1" required value="${room.area_m2 ?? ""}"><span>m²</span><button class="job-button secondary" type="submit">Change area</button></div><p class="job-note" role="status"></p></form>`,
+        `<form class="job-area-need" data-single-area="true"><label for="correct-area">Correct the area of ${escapeHtml(room.name)}</label><div class="job-inline-edit"><input id="correct-area" name="area" type="number" min="0.5" max="20000" step="0.1" required value="${room.area_m2 ?? ""}"><span>m²</span><button class="job-button secondary" type="submit">Change area</button></div><p class="job-note" role="status"></p></form>`,
       );
       bindRoomActions(projectId, room, plan, status, uses, options);
     });
