@@ -260,10 +260,15 @@ def read_audit(root, month, hour):
                 from ai.reviewer_room_geometry import oriented_edge_cardinal
                 _, bearing = oriented_edge_cardinal(points, index, north_row["plan_up_azimuth_deg"])
             length = round(math.dist(points[index], points[index + 1]) * mm_per_px / 1000, 4) if isinstance(index, int) and 0 <= index < len(points)-1 and isinstance(mm_per_px, (int,float)) else None
-            edges.append({"index": index, "class": edge.get("boundary"), "length_m": length,
-                          "length_reason": None if length is not None else "Trace calibration was not recorded.",
-                          "length_provenance": _provenance(length, calibration.get("source") or "Calibrated room trace",
-                                                           origin=trace.get("declaration_source") or "reviewer_traced"),
+            # A length typed on the Rooms step is the one the load used (quick_fix_service.apply_sizes).
+            typed_length = (quick_fixes.get("wall_lengths") or {}).get(f"{trace.get('trace_id')}:{index}") or {}
+            edges.append({"index": index, "class": edge.get("boundary"), "length_m": typed_length.get("length_m", length),
+                          "length_reason": None if typed_length or length is not None else "Trace calibration was not recorded.",
+                          "length_provenance": (_provenance(typed_length["length_m"], "Typed on the Rooms step", origin="edited",
+                                                            edited_by=typed_length.get("by"), edited_at=typed_length.get("at"))
+                                                if typed_length.get("length_m") is not None else
+                                                _provenance(length, calibration.get("source") or "Calibrated room trace",
+                                                            origin=trace.get("declaration_source") or "reviewer_traced")),
                           "outward_bearing_deg": _number(bearing),
                           "bearing_provenance": _provenance(_number(bearing), north_row.get("source"),
                                                            [north_row.get("north_basis")] if north_row.get("north_basis") else [],

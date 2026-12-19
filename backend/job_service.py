@@ -348,8 +348,23 @@ def traced_rooms(root):
     return rooms
 
 
+def edge_length_m(record, index):
+    """A traced wall's length as drawn: the outline edge times the page scale, in metres (None when it can't be told)."""
+    points = record.get("points_image_px") or []
+    calibration = record.get("calibration") if isinstance(record.get("calibration"), dict) else {}
+    try:
+        if type(index) is not int or not 0 <= index < len(points) - 1:
+            return None
+        return math.hypot(points[index + 1][0] - points[index][0],
+                          points[index + 1][1] - points[index][1]) * float(calibration.get("mm_per_px")) / 1000
+    except (TypeError, ValueError, IndexError):
+        return None
+
+
 def envelope_rooms(root):
     """Read current envelope decisions directly from the geometry artifact."""
+    from backend import quick_fix_service
+    typed = quick_fix_service.read(root)
     artifact = _read(Path(root) / "reviewer_room_geometry.json", {})
     current = artifact.get("records", []) if isinstance(artifact, dict) else []
     rooms = {}
@@ -357,24 +372,20 @@ def envelope_rooms(root):
         room_id = row.get("room_id")
         if not room_id:
             continue
-        calibration = row.get("calibration") if isinstance(row.get("calibration"), dict) else {}
-        scale = calibration.get("mm_per_px")
         points = row.get("points_image_px") or []
         edges = []
         for edge in row.get("edges", []):
             index = edge.get("index")
             if type(index) is not int or index + 1 >= len(points):
                 continue
-            try:
-                length = math.hypot(points[index + 1][0] - points[index][0],
-                                    points[index + 1][1] - points[index][1]) * float(scale) / 1000
-            except (TypeError, ValueError, IndexError):
-                length = None
+            length = edge_length_m(row, index)
+            typed_length = (typed["wall_lengths"].get(quick_fix_service.wall_key(row.get("trace_id"), index)) or {}).get("length_m")
             source = (row.get("edge_sources", {}).get(str(index)) or row.get("envelope_declaration_source")
                       or row.get("declaration_source") or "")
             edges.append({"trace_id": row.get("trace_id"), "page": row.get("page"), "index": index,
                           "boundary": edge.get("boundary", "unknown"),
-                          "length_m": round(length, 3) if length is not None else None, "source": source})
+                          "length_m": round(length, 3) if length is not None else None, "source": source,
+                          **({"typed_length_m": typed_length} if typed_length is not None else {})})
         source = row.get("roof_source") or row.get("envelope_declaration_source") or row.get("declaration_source") or ""
         room = rooms.setdefault(room_id, {"traces": [], "edges": [], "openings": [], "no_glazing_edges": [],
                                            "roof": "unknown", "roof_source": ""})
@@ -385,7 +396,10 @@ def envelope_rooms(root):
         room["edges"].extend(edges)
         room["openings"].extend([{**opening, "trace_id": row.get("trace_id"), "page": row.get("page"),
                                   "source": opening.get("source") or row.get("envelope_declaration_source")
-                                  or row.get("declaration_source", "")}
+                                  or row.get("declaration_source", ""),
+                                  # A size typed on the Rooms step (quick_fix_service.apply_sizes), shown with the drawn one.
+                                  **({"typed_size": typed["window_sizes"][opening.get("opening_id")]}
+                                     if opening.get("opening_id") in typed["window_sizes"] else {})}
                                  for opening in row.get("openings", [])])
         room["no_glazing_edges"].extend({"trace_id": row.get("trace_id"), "index": index}
                                         for index in row.get("openings_none_edges", []))

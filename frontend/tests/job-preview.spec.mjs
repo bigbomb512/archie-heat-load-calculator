@@ -2113,3 +2113,48 @@ test("the weather dropdown names the AI's pick, its distance from the site and w
   await page.reload();
   await expect(choice).toHaveText("Use the AI selection (not picked yet)");
 });
+
+test("typed wall lengths and window sizes are kept and sent with Apply changes, only where they differ", async ({ page }) => {
+  // Step 3 (19 Dec 2026): a typed length changes that wall only; a window's size is sent whole; a typed value set
+  // back to the drawn one is sent as null (back to the drawing).
+  await preview(page, { status: { envelope: { shop: {
+    traces: [{ trace_id: "trace-shop" }],
+    edges: [
+      { trace_id: "trace-shop", page: 1, index: 0, boundary: "external", length_m: 4 },
+      { trace_id: "trace-shop", page: 1, index: 1, boundary: "internal", length_m: 3, typed_length_m: 3.5 },
+    ],
+    openings: [{ opening_id: "w1", mark: "W01", edge_index: 0, width_m: 1.2, sill_height_m: 0.9, head_height_m: 2.1 }],
+    roof: "unknown",
+  } } } });
+  let saved, calculationCount = 0;
+  await page.route("**/api/job-summary?**", (route) => route.fulfill({ json: { answer: { state: "current", total_kw: 4.2 }, todos: [], counts: { by_step: {} } } }));
+  await page.route("**/api/quick-fix", async (route) => {
+    saved = route.request().postDataJSON();
+    await route.fulfill({ json: { applied: [] } });
+  });
+  await page.route("**/api/job-calculation", async (route) => {
+    if (route.request().method() === "POST") calculationCount++;
+    await route.fulfill({ json: { status: "done", step_state: "done", phase: "phase1_base_room" } });
+  });
+  await page.goto("/?preview=1#/job/job-1/rooms/shop");
+  await page.getByRole("button", { name: "Change a wall or the roof" }).click();
+  await expect(page.getByLabel(/Wall 2 length/)).toHaveValue("3.5");
+  await page.getByLabel(/Wall 1 length/).fill("5");
+  await page.getByLabel(/Wall 2 length/).fill("3");
+  await page.getByLabel("Height in metres").fill("1.5");
+  await page.getByRole("button", { name: "Change the sizes" }).click();
+  await expect(page.locator("[data-envelope-kept]")).toBeVisible();
+  expect(saved).toBeUndefined();
+  // Reopened, the form shows the kept sizes.
+  await page.getByRole("button", { name: "Change a wall or the roof" }).click();
+  await expect(page.getByLabel(/Wall 1 length/)).toHaveValue("5");
+  await expect(page.getByLabel(/Wall 2 length/)).toHaveValue("3");
+  await page.getByRole("button", { name: "Apply changes" }).click();
+  await expect.poll(() => saved?.wall_lengths).toEqual([
+    { trace_id: "trace-shop", edge_index: 0, length_m: 5 },
+    { trace_id: "trace-shop", edge_index: 1, length_m: null },
+  ]);
+  expect(saved.window_sizes).toEqual([{ opening_key: "w1", width_m: 1.2, height_m: 1.5 }]);
+  expect(saved.reviewer).toBe("Job workspace");
+  await expect.poll(() => calculationCount).toBe(1);
+});

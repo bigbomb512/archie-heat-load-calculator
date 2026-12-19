@@ -308,6 +308,18 @@ export function keptEnvelope(projectId, roomId) {
   return kept.get(projectId)?.get(`room:${roomId}|envelope`)?.envelope || null;
 }
 
+// A room's typed wall lengths and window sizes, kept for Apply changes: { wall_lengths: [...], window_sizes: [...] } as
+// the quick-fix save takes them; changing them again replaces them.
+export function keepSizeChange(projectId, roomId, sizes) {
+  const answers = keptFor(projectId);
+  if (sizes.wall_lengths.length || sizes.window_sizes.length) answers.set(`room:${roomId}|sizes`, { todoId: null, sizes, inputs: {} });
+  else answers.delete(`room:${roomId}|sizes`);
+  showKept(projectId);
+}
+export function keptSizes(projectId, roomId) {
+  return kept.get(projectId)?.get(`room:${roomId}|sizes`)?.sizes || null;
+}
+
 // The Rooms-step changes kept for one room: { field: value }.
 export function keptRoomFields(projectId, roomId) {
   const fields = {};
@@ -410,12 +422,16 @@ async function applyKept(projectId) {
       const { room_id, ...fields } = entry.change;
       rooms.set(room_id, { ...(rooms.get(room_id) || { room_id }), ...fields });
     }
-    if (rooms.size) {
+    // Typed wall lengths and window sizes go in the same save, before joins: they're kept by the traces a join replaces.
+    const sized = entries.filter(([, entry]) => entry.sizes);
+    if (rooms.size || sized.length) {
       // Recorded as who made the change: the Rooms step's edits are the job workspace's, not answers to the to-do list.
       const reviewer = entries.some(([key]) => key.startsWith("room:")) ? "Job workspace" : "To-do list";
-      const saved = await sendJson("/api/quick-fix", { project_id: projectId, rooms: [...rooms.values()], reviewer });
+      const saved = await sendJson("/api/quick-fix", { project_id: projectId, rooms: [...rooms.values()], reviewer,
+        ...(sized.length ? { wall_lengths: sized.flatMap(([, entry]) => entry.sizes.wall_lengths),
+                             window_sizes: sized.flatMap(([, entry]) => entry.sizes.window_sizes) } : {}) });
       said.push(...(saved.applied || []));
-      entries.filter(([, entry]) => entry.change).forEach(([key]) => answers.delete(key));
+      entries.filter(([, entry]) => entry.change || entry.sizes).forEach(([key]) => answers.delete(key));
       savedAny = true;
     }
     // Walls and roof before joins: a join replaces the traces they are saved on.

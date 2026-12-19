@@ -173,3 +173,78 @@ class CooledChoiceTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+TRACE = {"trace_id": "t1", "room_id": "room-use:ground:bed-1", "page": 2, "points_image_px": [[0, 0], [100, 0], [100, 50], [0, 50], [0, 0]],
+         "calibration": {"status": "calibrated", "mm_per_px": 40}, "edges": [{"index": 0, "boundary": "external"}],
+         "openings": [{"opening_id": "w1", "mark": "W01", "edge_index": 0, "width_m": 1.0, "sill_height_m": 0.9, "head_height_m": 2.1}]}
+
+
+class TypedSizeTests(unittest.TestCase):
+    """Typed wall lengths and window sizes (step 3, 19 Dec 2026): a length changes only that wall (user's choice)."""
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.project = {"id": "j", "review_dir": str(self.root)}
+        (self.root / "reviewer_room_geometry.json").write_text(json.dumps({"records": [TRACE]}))
+        patch.object(fix, "get", return_value={"rooms": ROOMS, "uses": {}}).start()
+        self.addCleanup(patch.stopall)
+
+    def proposal(self):
+        return {"surfaces": [{"surface_key": "s0", "physical_type": "wall", "reviewer_trace_id": "t1", "edge_index": 0,
+                              "gross_area_m2": 4.0 * 2.7},                              # drawn: 100 px × 40 mm = 4 m
+                             {"surface_key": "s1", "physical_type": "wall", "reviewer_trace_id": "t1", "edge_index": 1,
+                              "gross_area_m2": 2.0 * 2.7}],
+                "openings": [{"opening_key": "w1", "host_surface_key": "s0", "width_m": 1.0, "height_m": 1.2,
+                              "opening_area_m2": 1.2, "quantity": 1}]}
+
+    def test_a_wall_length_and_window_size_are_kept_and_applied_to_that_wall_and_window_only(self):
+        result = fix.save(None, self.project, {"wall_lengths": [{"trace_id": "t1", "edge_index": 0, "length_m": 5}],
+                                               "window_sizes": [{"opening_key": "w1", "width_m": 2, "height_m": 1.5}]})
+        self.assertEqual(result["applied"], ["Wall 1 of Bed 1: 5 m long.", "Window W01: 2 m wide, 1.5 m high."])
+        proposal = fix.apply_sizes(self.root, self.proposal())
+        wall, other = proposal["surfaces"]
+        self.assertAlmostEqual(wall["gross_area_m2"], 5.0 * 2.7)                  # the height stays as it was
+        self.assertEqual(wall["typed_length_m"], 5.0)
+        self.assertAlmostEqual(other["gross_area_m2"], 2.0 * 2.7)                 # the other wall is as drawn
+        window = proposal["openings"][0]
+        self.assertEqual((window["width_m"], window["height_m"], window["opening_area_m2"]), (2.0, 1.5, 3.0))
+        edge = job_service_envelope(self.root)["edges"][0]
+        self.assertEqual((edge["length_m"], edge["typed_length_m"]), (4.0, 5.0))
+
+    def test_back_as_drawn_gives_the_drawn_sizes_again(self):
+        fix.save(None, self.project, {"wall_lengths": [{"trace_id": "t1", "edge_index": 0, "length_m": 5}],
+                                      "window_sizes": [{"opening_key": "w1", "width_m": 2, "height_m": 1.5}]})
+        fix.save(None, self.project, {"wall_lengths": [{"trace_id": "t1", "edge_index": 0, "length_m": None}],
+                                      "window_sizes": [{"opening_key": "w1", "width_m": None, "height_m": None}]})
+        self.assertEqual(fix.apply_sizes(self.root, self.proposal()), self.proposal())
+
+    def test_a_wall_is_never_left_smaller_than_its_glass(self):
+        fix.save(None, self.project, {"wall_lengths": [{"trace_id": "t1", "edge_index": 0, "length_m": 0.2}]})
+        wall = fix.apply_sizes(self.root, self.proposal())["surfaces"][0]
+        self.assertAlmostEqual(wall["gross_area_m2"], 1.2)
+        self.assertIn("counted as glass only", wall["phase1_assumption"])
+
+    def test_a_bad_size_or_unknown_wall_saves_nothing(self):
+        for bad in ({"wall_lengths": [{"trace_id": "t1", "edge_index": 0, "length_m": 0}]},
+                    {"wall_lengths": [{"trace_id": "t1", "edge_index": 0, "length_m": "long"}]},
+                    {"wall_lengths": [{"trace_id": "t1", "edge_index": 7, "length_m": 3}]},
+                    {"wall_lengths": [{"trace_id": "t1", "edge_index": "0", "length_m": 3}]},
+                    {"window_sizes": [{"opening_key": "w1", "width_m": 2}]},
+                    {"window_sizes": [{"opening_key": "w1", "width_m": 2, "height_m": 11}]},
+                    {"window_sizes": [{"opening_key": "nowhere", "width_m": 1, "height_m": 1}]}):
+            with self.subTest(change=bad), self.assertRaises(ValueError):
+                fix.save(None, self.project, {"rooms": [{"room_id": "room-use:ground:bed-1", "name": "Main"}], **bad})
+        self.assertFalse((self.root / fix.FILE).exists())
+
+    def test_other_quick_fixes_keep_the_typed_sizes(self):
+        fix.save(None, self.project, {"wall_lengths": [{"trace_id": "t1", "edge_index": 0, "length_m": 5}]})
+        fix.save(None, self.project, {"rooms": [{"room_id": "room-use:ground:bed-1", "name": "Main"}]})
+        self.assertEqual(fix.read(self.root)["wall_lengths"]["t1:0"]["length_m"], 5.0)
+
+
+def job_service_envelope(root):
+    from backend import job_service
+    return job_service.envelope_rooms(root)["room-use:ground:bed-1"]

@@ -140,3 +140,20 @@ class NeedsHelpTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TypedSizeSourceTests(unittest.TestCase):
+    """Wall lengths and window sizes typed on the Rooms step (step 3) are the contractor's in the table."""
+
+    def test_a_typed_wall_length_and_window_size_are_the_contractors(self):
+        from ai import job_values
+        room = {"cooling_load": {
+            "envelope_surfaces": [{"kind": "opaque_wall", "edge_index": 0, "reviewer_trace_id": "t1", "area_m2": 13.5},
+                                  {"kind": "opaque_wall", "edge_index": 1, "reviewer_trace_id": "t1", "area_m2": 8.1}],
+            "glazing_surfaces": [{"edge_index": 0, "explicit_opening_area_m2": 4.4, "area_value_origin": "contractor_override"},
+                                 {"edge_index": 0, "explicit_opening_area_m2": 2.4, "area_value_origin": "read_from_schedule"}]}}
+        fixes = {"wall_lengths": {"t1:0": {"length_m": 5.0}}}
+        walls = job_values._walls(room, 2700, fixes)
+        self.assertEqual([(row["length_m"]["value"], row["length_m"]["from"]) for row in walls], [(5.0, "contractor"), (3.0, "ai")])
+        windows = job_values._windows(room, "Bedroom 5", fixes)
+        self.assertEqual([row["area_m2"]["from"] for row in windows], ["contractor", "ai"])
