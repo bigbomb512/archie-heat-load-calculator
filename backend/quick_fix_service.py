@@ -6,6 +6,7 @@ so the calculation reads it the same way it reads the other answers:
 
 - use        -> the room-use override (room_use_resolution_service, as the Rooms tab's use list)
 - area       -> the room's typed area (job_service.save_area_override, as the Rooms tab's area form)
+- ceiling height -> the room's typed ceiling height (job_service.save_height_override, as the Rooms tab's height form)
 - people     -> the internal-gains occupancy override (need_answers_service, kind "occupancy")
 - glass      -> glazing_answers.json for the room's windows (need_answers_service, kind "glazing"), or removed
 - cooled     -> quick_fixes.json "rooms"; calculation_service uses it for the room selection of every calculation
@@ -238,6 +239,12 @@ def save(web, project, data, reviewer="Quick fixes"):
             item["area_m2"] = round(_number(change["area_m2"], f"area of {room['name']} in m²", 0.5, 20000), 2)
         if "people" in change:
             item["people"] = round(_number(change["people"], f"number of people in {room['name']}", *PEOPLE_RANGE))
+        if "ceiling_height_mm" in change:
+            height = change["ceiling_height_mm"]
+            low, high = job_service.HEIGHT_RANGE_MM
+            if type(height) not in (int, float) or not low <= float(height) <= high:
+                raise ValueError(f"Enter the ceiling height of {room['name']} in metres, between {low / 1000:g} and {high / 1000:g}.")
+            item["ceiling_height_mm"] = round(float(height))
         if "cooled" in change:
             if type(change["cooled"]) is not bool:
                 raise ValueError("Cooled must be yes or no.")
@@ -282,6 +289,12 @@ def save(web, project, data, reviewer="Quick fixes"):
             job_service.save_area_override(project, {"room_id": room["room_id"], "label": room["label"],
                                                      "level_name": room["level"], "area_m2": item["area_m2"], "edited_by": reviewer})
             applied.append(f"{room['name']} area: {item['area_m2']:g} m².")
+        if "ceiling_height_mm" in item:
+            # As the Rooms step's height form saved it: keyed by the drawing's label and level, room_key the room list's.
+            job_service.save_height_override(project, {"room_key": room["room_id"], "label": room["label"],
+                                                       "level_name": room["level"], "ceiling_height_mm": item["ceiling_height_mm"],
+                                                       "edited_by": reviewer})
+            applied.append(f"{room['name']} ceiling height: {item['ceiling_height_mm'] / 1000:g} m.")
         if "people" in item:
             need_answers_service.apply(web, project, {"kind": "occupancy", "room": room["label"], "value": item["people"],
                                                       "reviewer": reviewer, "source": "quick fixes"})

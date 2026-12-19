@@ -967,33 +967,32 @@ test("Rooms shows per-room Phase 1 evidence without asking anyone to draw", asyn
   await expect(page.locator('.job-plan polygon.selected[data-room-id="shop"]')).toBeVisible();
 });
 
-test("Correct area saves through the existing override and recalculates Phase 1", async ({
+// Rooms-step changes are kept until Apply changes, then sent in one quick-fix request with one load update (user,
+// 19 Dec 2026). Before, each change saved through its own endpoint and updated the load by itself.
+test("Correct area is kept, then applied through quick fixes with a load update", async ({
   page,
 }) => {
   await preview(page);
   let saved, calculated;
-  await page.route("**/api/room-area-override", async (route) => {
+  await page.route("**/api/quick-fix", async (route) => {
     saved = route.request().postDataJSON();
-    await route.fulfill({ json: {} });
+    await route.fulfill({ json: { applied: [] } });
   });
   await page.route("**/api/job-calculation", async (route) => {
-    if (route.request().method() === "POST") {
-      calculated = route.request().postDataJSON();
-      await route.fulfill({
-        json: { status: "done", step_state: "done", phase: "phase1_base_room" },
-      });
-    } else
-      await route.fulfill({
-        json: { status: "done", step_state: "done", phase: "phase1_base_room" },
-      });
+    if (route.request().method() === "POST") calculated = route.request().postDataJSON();
+    await route.fulfill({
+      json: { status: "done", step_state: "done", phase: "phase1_base_room" },
+    });
   });
   await page.goto("/?preview=1#/job/job-1/rooms/shop");
   await page.getByRole("button", { name: "Correct the area" }).click();
   const input = page.getByLabel("Correct the area of Shop");
   await input.fill("53.2");
-  await page.getByRole("button", { name: "Save area" }).click();
-  await expect.poll(() => saved?.area_m2).toBe(53.2);
-  await expect.poll(() => calculated?.phase).toBe("phase1_base_room");
+  await page.getByRole("button", { name: "Change area" }).click();
+  expect(saved).toBeUndefined();
+  await page.getByRole("button", { name: "Apply changes" }).click();
+  await expect.poll(() => saved?.rooms?.[0]).toEqual({ room_id: "shop", area_m2: 53.2 });
+  await expect.poll(() => calculated?.project_id).toBe("job-1");
 });
 
 test("a saved area whose load can't update yet says it was saved, not that it couldn't be", async ({
@@ -1003,9 +1002,9 @@ test("a saved area whose load can't update yet says it was saved, not that it co
   // said "Could not save the area" for an area that was saved.
   await preview(page);
   let saved;
-  await page.route("**/api/room-area-override", async (route) => {
+  await page.route("**/api/quick-fix", async (route) => {
     saved = route.request().postDataJSON();
-    await route.fulfill({ json: {} });
+    await route.fulfill({ json: { applied: [] } });
   });
   await page.route("**/api/job-calculation", async (route) => {
     if (route.request().method() === "POST")
@@ -1021,24 +1020,25 @@ test("a saved area whose load can't update yet says it was saved, not that it co
   await page.goto("/?preview=1#/job/job-1/rooms/shop");
   await page.getByRole("button", { name: "Correct the area" }).click();
   await page.getByLabel("Correct the area of Shop").fill("53.2");
-  await page.getByRole("button", { name: "Save area" }).click();
-  await expect.poll(() => saved?.area_m2).toBe(53.2);
+  await page.getByRole("button", { name: "Change area" }).click();
+  await page.getByRole("button", { name: "Apply changes" }).click();
+  await expect.poll(() => saved?.rooms?.[0]?.area_m2).toBe(53.2);
   await expect(
-    page.getByText("Saved. The load didn't update yet: Finish checking the empty-room model before calculating."),
+    page.getByText("Saved, but the load didn't update: Finish checking the empty-room model before calculating. Press Update the load to try again."),
   ).toBeVisible();
   await expect(page.getByText(/Could not save/)).toHaveCount(0);
 });
 
-test("ceiling height uses the existing override and wall edits use envelope classification", async ({
+test("ceiling height goes through Apply changes and wall edits use envelope classification", async ({
   page,
 }) => {
   await preview(page);
-  let height,
+  let saved,
     classification,
     calculationCount = 0;
-  await page.route("**/api/room-height-override", async (route) => {
-    height = route.request().postDataJSON();
-    await route.fulfill({ json: {} });
+  await page.route("**/api/quick-fix", async (route) => {
+    saved = route.request().postDataJSON();
+    await route.fulfill({ json: { applied: [] } });
   });
   await page.route("**/api/reviewer-room-geometry", async (route) => {
     classification = route.request().postDataJSON();
@@ -1056,9 +1056,12 @@ test("ceiling height uses the existing override and wall edits use envelope clas
     .first()
     .click();
   await page.getByLabel("Ceiling height in metres").fill("3.2");
-  await page.getByRole("button", { name: "Save and update the load" }).click();
-  await expect.poll(() => height?.ceiling_height_mm).toBe(3200);
+  await page.getByRole("button", { name: "Change the height" }).click();
+  expect(saved).toBeUndefined();
+  await page.getByRole("button", { name: "Apply changes" }).click();
+  await expect.poll(() => saved?.rooms?.[0]).toEqual({ room_id: "shop", ceiling_height_mm: 3200 });
   await expect.poll(() => calculationCount).toBe(1);
+  // Walls and roof still save and update the load straight away (they join Apply changes in a later step).
   await page.goto("/?preview=1#/job/job-1/rooms/shop");
   await page.getByRole("button", { name: "Change a wall or the roof" }).click();
   await page.locator("select[name='edge-0']").selectOption("mall");
@@ -1899,9 +1902,9 @@ test("room use explains conflicting evidence and can be corrected without renami
     use_assessment: { factors: [{ reason: "Cooking line and dishwasher inside this outline", weight: 13 }] } } };
   await preview(page, { rooms: [room], room_use_options: { kitchen: "Kitchen", dining: "Dining", office: "Office" } });
   const edits = [];
-  await page.route("**/api/room-use-resolution", route => {
+  await page.route("**/api/quick-fix", route => {
     edits.push(route.request().postDataJSON());
-    return route.fulfill({ json: { status: "draft_ready" } });
+    return route.fulfill({ json: { applied: [] } });
   });
   await page.route("**/api/job-calculation**", route => route.fulfill({ json: { status: "done" } }));
   await page.goto(`/?preview=1#/job/job-1/rooms/${room.room_id}`);
@@ -1916,10 +1919,13 @@ test("room use explains conflicting evidence and can be corrected without renami
   await expect(page.locator("[data-room-use-reason]")).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
   await page.screenshot({ path: "test-results/room-use-evidence-mobile.png", fullPage: true });
+  // Kept until Apply changes (19 Dec 2026), then saved through quick fixes, which apply the same use override.
   await page.locator("[data-room-use]").selectOption("office");
+  await expect(page.locator(".job-room-use")).toContainText("Office (not applied yet)");
+  expect(edits).toEqual([]);
+  await page.getByRole("button", { name: "Apply changes" }).click();
   await expect.poll(() => edits.length).toBe(1);
-  expect(edits[0]).toMatchObject({ room_id: room.room_id, taxonomy_id: "office", action: "apply_override" });
-  expect(edits[0]).not.toHaveProperty("name");
+  expect(edits[0].rooms).toEqual([{ room_id: room.room_id, use: "office" }]);
 });
 
 

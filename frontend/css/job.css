@@ -626,6 +626,12 @@ body.job-preview {
   color: var(--ink-2);
   margin: 0;
 }
+/* A Rooms-step change kept for Apply changes, shown in place of the saved value. */
+.job-kept-note {
+  font-size: 13px;
+  font-weight: normal;
+  color: var(--needs-ink);
+}
 .job-room-list {
   list-style: none;
   padding: 0;

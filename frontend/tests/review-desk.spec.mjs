@@ -84,7 +84,9 @@ test("one-page and no-outline jobs keep all rooms reachable without a floor togg
   await expect(page.getByRole("button", { name: "Untraced room", exact: true })).toBeVisible();
 });
 
-test("room-card edits save and then update the load, as before the redesign", async ({ page }) => {
+test("room-card edits are kept and applied together, with one load update", async ({ page }) => {
+  // Before 19 Dec 2026 each edit saved and updated the load on its own (one update per edit). The user asked for the
+  // Rooms step's changes to be kept and applied in one go, like the answers to questions.
   const calculations = await mockDesk(page);
   const edits = [];
   for (const endpoint of ["quick-fix", "room-area-override", "room-height-override", "room-use-resolution"]) {
@@ -95,22 +97,25 @@ test("room-card edits save and then update the load, as before the redesign", as
   }
   await openDesk(page, "rooms/bed");
   await page.locator("[data-room-name]").fill("Rumpus");
-  await page.getByRole("button", { name: "Save name", exact: true }).click();
-  await expect(page.locator("[data-room-name-message]")).toHaveText("Saved. The load is up to date.");
+  await page.getByRole("button", { name: "Change name", exact: true }).click();
+  await expect(page.locator("[data-room-name-message]")).toHaveText("Changed, not applied yet.");
   await page.getByRole("button", { name: "Correct the area", exact: true }).click();
   await page.getByLabel("Correct the area of Bedroom").fill("20.5");
-  await page.getByRole("button", { name: "Save area", exact: true }).click();
-  await expect.poll(() => edits.length).toBe(2);
+  await page.getByRole("button", { name: "Change area", exact: true }).click();
   await expect(page.locator("#correct-area")).toHaveCount(0);
+  await expect(page.locator(".job-key-facts")).toContainText("20.5 m² (not applied yet)");
   await page.getByRole("button", { name: "Change", exact: true }).click();
   await page.getByLabel("Ceiling height in metres").fill("3.2");
-  await page.getByRole("button", { name: "Save and update the load", exact: true }).click();
-  await expect.poll(() => edits.length).toBe(3);
-  expect(edits.map(edit => edit.endpoint)).toEqual(["quick-fix", "room-area-override", "room-height-override"]);
-  expect(edits[1].body).toMatchObject({ room_id: "bed", area_m2: 20.5 });
-  expect(edits[2].body).toMatchObject({ room_key: "bed", ceiling_height_mm: 3200 });
-  // Each save updates the load itself, as on the old Rooms screen (room-rename and job-preview specs).
-  await expect.poll(() => calculations.length).toBeGreaterThanOrEqual(3);
+  await page.getByRole("button", { name: "Change the height", exact: true }).click();
+  await expect(page.locator(".job-key-facts")).toContainText("3.20 m (not applied yet)");
+  await expect(page.locator("[data-apply-count]")).toHaveText("3 changes not applied");
+  expect(edits).toEqual([]);
+  const before = calculations.length;
+  await page.getByRole("button", { name: "Apply changes" }).click();
+  await expect.poll(() => edits.length).toBe(1);
+  expect(edits[0]).toEqual({ endpoint: "quick-fix", body: { project_id: projectId, reviewer: "Job workspace",
+    rooms: [{ room_id: "bed", name: "Rumpus", area_m2: 20.5, ceiling_height_mm: 3200 }] } });
+  await expect.poll(() => calculations.length).toBe(before + 1);
 });
 test("the plan appears while the summary is still loading, then receives its amber rooms", async ({ page }) => {
   await mockDesk(page);

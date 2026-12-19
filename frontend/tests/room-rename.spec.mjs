@@ -25,16 +25,18 @@ function plan() {
 
 async function open(page, roomId, change = (body) => body) {
   const posts = [];
+  const shown = change(plan());
   await page.route("**/api/projects", (route) => route.fulfill({ json: [{ id: projectId, name: "Rename job", ...status }] }));
-  await page.route("**/api/job-plan?**", (route) => route.fulfill({ json: change(plan()) }));
+  await page.route("**/api/job-plan?**", (route) => route.fulfill({ json: shown }));
+  await page.route("**/api/job-status?**", (route) => route.fulfill({ json: shown.status }));
   await page.route("**/api/result-status?**", (route) => route.fulfill({ json: {} }));
   await page.route("**/api/job-summary?**", (route) => route.fulfill({ json: { answer: { state: "current", total_kw: 3.6 }, todos: [], counts: { by_step: {} } } }));
   await page.route("**/api/quick-fix", (route) => {
     posts.push(route.request().postDataJSON());
     return route.fulfill({ json: { applied: [] } });
   });
-  // A rename changes the saved quick fixes, which the load's freshness check covers: the load is updated straight
-  // after, as on the Fix tab, so a name alone never leaves the result "Out of date".
+  // A rename changes the saved quick fixes, which the load's freshness check covers: Apply changes updates the load
+  // after saving, so a name alone never leaves the result "Out of date".
   page.calculations = [];
   await page.route("**/api/job-calculation", (route) => {
     if (route.request().method() === "POST") page.calculations.push(route.request().postDataJSON());
@@ -45,24 +47,34 @@ async function open(page, roomId, change = (body) => body) {
   return posts;
 }
 
+// Rooms-step changes are kept until Apply changes (user, 19 Dec 2026): one quick-fix request and one load update for
+// every change, instead of a request and an update per change.
+async function apply(page) {
+  await page.getByRole("button", { name: "Apply changes" }).click();
+}
+
 test("the selected room has a name field that saves through quick fixes", async ({ page }) => {
   const posts = await open(page, "bed");
   const detail = page.locator(".job-room-detail");
   const field = detail.locator("[data-room-name]");
   await expect(field).toHaveValue("Bedroom 2");
   await field.fill("Rumpus");
-  await detail.getByRole("button", { name: "Save name" }).click();
+  await detail.getByRole("button", { name: "Change name" }).click();
+  await expect(page.locator("[data-room-name-message]")).toHaveText("Changed, not applied yet.");
+  await expect(page.locator("[data-room-name]")).toHaveValue("Rumpus");
+  expect(posts).toEqual([]);
+  expect(page.calculations).toEqual([]);
+  await apply(page);
   await expect.poll(() => posts.length).toBe(1);
-  expect(posts[0]).toEqual({ project_id: projectId, rooms: [{ room_id: "bed", name: "Rumpus" }], reviewer: "Room details" });
-  await expect.poll(() => page.calculations.map((body) => body.phase)).toEqual(["phase1_base_room", "full"]);
-  await expect(page.locator("[data-room-name-message]")).toHaveText("Saved. The load is up to date.");
+  expect(posts[0]).toEqual({ project_id: projectId, rooms: [{ room_id: "bed", name: "Rumpus" }], reviewer: "Job workspace" });
+  await expect.poll(() => page.calculations.map((body) => body.phase)).toEqual(["full"]);
 });
 
 test("an empty name is refused before anything is sent", async ({ page }) => {
   const posts = await open(page, "bed");
   const detail = page.locator(".job-room-detail");
   await detail.locator("[data-room-name]").fill("   ");
-  await detail.getByRole("button", { name: "Save name" }).click();
+  await detail.getByRole("button", { name: "Change name" }).click();
   await expect(page.locator("[data-room-name-message]")).toHaveText("Type a name first.");
   expect(posts).toEqual([]);
 });
@@ -72,8 +84,9 @@ test("a renamed room offers the drawing's name in one click", async ({ page }) =
   const detail = page.locator(".job-room-detail");
   await expect(detail.locator("[data-room-name]")).toHaveValue("Rumpus");
   await detail.getByRole("button", { name: "Use the drawing's name: Bedroom 3" }).click();
+  await apply(page);
   await expect.poll(() => posts.length).toBe(1);
-  expect(posts[0]).toEqual({ project_id: projectId, rooms: [{ room_id: "rum", name: "Bedroom 3" }], reviewer: "Room details" });
+  expect(posts[0]).toEqual({ project_id: projectId, rooms: [{ room_id: "rum", name: "Bedroom 3" }], reviewer: "Job workspace" });
 });
 
 test("a room still called by the drawing's name has no such button", async ({ page }) => {
@@ -97,6 +110,7 @@ test("a renamed room shown with its level goes back to its drawing name, not a f
     return body;
   });
   await page.getByRole("button", { name: "Use the drawing's name: Storage (Basement)" }).click();
+  await apply(page);
   await expect.poll(() => posts.length).toBe(1);
   // The bare label clears the rename on the server, so the level is added again only while the label repeats.
   expect(posts[0].rooms).toEqual([{ room_id: "bed", name: "Storage" }]);
@@ -107,9 +121,10 @@ test("a name saved but a load that fails to update says so and keeps the name", 
   await page.unroute("**/api/job-calculation");
   await page.route("**/api/job-calculation", (route) => route.fulfill({ json: { status: "failed", error: "No rooms to count." } }));
   await page.locator("[data-room-name]").fill("Study");
-  await page.getByRole("button", { name: "Save name" }).click();
-  await expect(page.locator("[data-room-name-message]"))
-    .toHaveText("Saved, but the load didn't update: No rooms to count. Save again to retry the update.");
+  await page.getByRole("button", { name: "Change name" }).click();
+  await apply(page);
+  await expect(page.locator("[data-summary-flash]"))
+    .toHaveText("Saved, but the load didn't update: No rooms to count. Press Update the load to try again.");
   expect(posts.length).toBe(1);
 });
 
@@ -117,7 +132,8 @@ test("a job with no load yet only says the name is saved", async ({ page }) => {
   await open(page, "bed", (body) => ({ ...body, status: { ...body.status, stage: "rooms", phase1_complete: false,
     phase2_complete: false, results_ready: false, result_exists: false } }));
   await page.locator("[data-room-name]").fill("Study");
-  await page.getByRole("button", { name: "Save name" }).click();
-  await expect(page.locator("[data-room-name-message]")).toHaveText("Saved.");
+  await page.getByRole("button", { name: "Change name" }).click();
+  await apply(page);
+  await expect(page.locator("[data-summary-flash]")).toHaveText("Saved.");
   expect(page.calculations).toEqual([]);
 });
