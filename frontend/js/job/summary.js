@@ -298,11 +298,21 @@ export function keepRoomChange(projectId, roomId, fields) {
     answers.set(`room:${roomId}|${field}`, { todoId: null, change: { room_id: roomId, [field]: value }, inputs: {} });
   showKept(projectId);
 }
+// A room's walls and roof (the Rooms step's "Change a wall or the roof"), kept for Apply changes: the whole
+// classification of the room's trace, so changing it again replaces it.
+export function keepEnvelopeChange(projectId, roomId, envelope) {
+  keptFor(projectId).set(`room:${roomId}|envelope`, { todoId: null, envelope, inputs: {} });
+  showKept(projectId);
+}
+export function keptEnvelope(projectId, roomId) {
+  return kept.get(projectId)?.get(`room:${roomId}|envelope`)?.envelope || null;
+}
+
 // The Rooms-step changes kept for one room: { field: value }.
 export function keptRoomFields(projectId, roomId) {
   const fields = {};
   for (const [key, entry] of kept.get(projectId) || []) {
-    if (key.startsWith(`room:${roomId}|`)) Object.assign(fields, entry.change);
+    if (key.startsWith(`room:${roomId}|`) && entry.change) Object.assign(fields, entry.change);
   }
   delete fields.room_id;
   return fields;
@@ -376,7 +386,6 @@ async function updateLoad(projectId, fallbackPhase, message, namesOnly = false) 
 // site, then one load update. A refused request keeps the answers not yet saved.
 async function applyKept(projectId) {
   const answers = keptFor(projectId);
-  if (!answers.size || pendingActions.has(projectId)) return;
   const bar = () => document.querySelector("[data-apply-bar]");
   const say = (text, alert = false) => {
     const note = bar()?.querySelector("[data-apply-note]");
@@ -384,6 +393,9 @@ async function applyKept(projectId) {
     note.textContent = text;
     note.setAttribute("role", alert ? "alert" : "status");
   };
+  if (!answers.size) return;
+  // The page can be drawn again while an Apply is still updating the load: say so, rather than do nothing.
+  if (pendingActions.has(projectId)) return say("Still applying your last changes. Apply these once the load has updated.");
   const controls = () => document.querySelectorAll("[data-apply], [data-apply-undo], .job-todo-act");
   pendingActions.add(projectId);
   controls().forEach(control => (control.disabled = true));
@@ -404,6 +416,12 @@ async function applyKept(projectId) {
       const saved = await sendJson("/api/quick-fix", { project_id: projectId, rooms: [...rooms.values()], reviewer });
       said.push(...(saved.applied || []));
       entries.filter(([, entry]) => entry.change).forEach(([key]) => answers.delete(key));
+      savedAny = true;
+    }
+    // Walls and roof before joins: a join replaces the traces they are saved on.
+    for (const [key, entry] of entries.filter(([, row]) => row.envelope)) {
+      await sendJson("/api/reviewer-room-geometry", { project_id: projectId, ...entry.envelope });
+      answers.delete(key);
       savedAny = true;
     }
     for (const [key, entry] of entries.filter(([, row]) => row.join)) {

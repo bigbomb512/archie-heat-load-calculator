@@ -1,6 +1,6 @@
-import { getJson, sendJson, escapeHtml, fmt, navigate, plainNote } from "./api.js";
+import { getJson, escapeHtml, fmt, navigate, plainNote } from "./api.js";
 import { joinPanel, bindJoins } from "./joins.js";
-import { keepRoomChange, keptRoomFields } from "./summary.js";
+import { keepEnvelopeChange, keptEnvelope, keepRoomChange, keptRoomFields } from "./summary.js";
 import { planSvg, lineLegend } from "./plan.js";
 
 const query = (projectId) => `?project_id=${encodeURIComponent(projectId)}`;
@@ -270,8 +270,13 @@ export function roomDetails(plan, savedRoom, status, uses, editor = {}) {
       </form>
     </section>`;
   }
+  const keptWalls = keptEnvelope(plan.project_id || "", room.room_id);
   if (editor.envelope) {
-    const envelope = status.envelope?.[room.room_id] || {};
+    const savedEnvelope = status.envelope?.[room.room_id] || {};
+    // Walls and roof kept for Apply changes show as chosen, so reopening the form doesn't lose them.
+    const keptBoundary = new Map((keptWalls?.edges || []).map((edge) => [edge.index, edge.boundary]));
+    const envelope = keptWalls ? { ...savedEnvelope, roof: keptWalls.roof,
+      edges: (savedEnvelope.edges || []).map((edge) => ({ ...edge, boundary: keptBoundary.get(edge.index) ?? edge.boundary })) } : savedEnvelope;
     const trace = envelope.traces?.[0] || {};
     const edges = envelope.edges || [];
     const edgeFields = edges
@@ -310,7 +315,7 @@ export function roomDetails(plan, savedRoom, status, uses, editor = {}) {
             <option value="not_exposed" ${envelope.roof === "not_exposed" ? "selected" : ""}>Floor or conditioned space above</option>
             <option value="exposed" ${envelope.roof === "exposed" ? "selected" : ""}>Exposed roof above</option>
           </select></label>
-          <button class="job-button" type="submit" ${trace.trace_id ? "" : "disabled"}>Save and update the load</button>
+          <button class="job-button" type="submit" ${trace.trace_id ? "" : "disabled"}>Change the walls and roof</button>
           <p class="job-note" role="status" id="job-editor-message"></p>
         </form>`
           : `<p class="job-muted">No wall outline is available to edit for this room.</p>`
@@ -381,6 +386,7 @@ export function roomDetails(plan, savedRoom, status, uses, editor = {}) {
     </dl>
     <p class="job-caption">Area: ${escapeHtml(areaNote)} Height: ${escapeHtml(height?.origin === "kept" ? "Your height, not applied yet" : height?.origin === "preliminary_fallback" ? "Typical height" : height?.origin ? "Matched to drawing evidence" : "Height not available yet")}.</p>
     <h3>What the load is worked out from</h3>
+    ${keptWalls ? '<p class="job-kept-note" data-envelope-kept>Walls or roof changed, not applied yet: the figures below are from before the change.</p>' : ""}
     ${surfaceTable}${wallList}
     <h3>What the AI assumed</h3>
     ${assumptionList}
@@ -462,42 +468,6 @@ function renderLayout(plan, status, roomId, uses, projectId, editor = {}) {
     room,
     content: `${needsYou(plan, projectId)}${joinPanel(plan)}${resultEvidence(plan)}<div class="job-columns job-rooms-layout">${left}${right}</div>`,
   };
-}
-
-// A save that stands when the load can't update yet (the model check is still running, say) says so, instead of
-// "Could not save" (full sample-house run, 10 Dec 2026).
-async function updateAfterSave(projectId) {
-  try {
-    await recalculate(projectId);
-  } catch (error) {
-    const saved = new Error(`Saved. The load didn't update yet: ${error.message}`);
-    saved.saved = true;
-    throw saved;
-  }
-}
-
-function saveProblem(error, what) {
-  return error.saved ? error.message : `Could not save${what}: ${error.message}`;
-}
-
-async function recalculate(projectId) {
-  let job = await sendJson("/api/job-calculation", {
-    project_id: projectId,
-    reviewer: "Job workspace",
-    phase: "phase1_base_room",
-  });
-  const started = Date.now();
-  while (["running", "queued"].includes(job.status)) {
-    if (Date.now() - started > 600000) {
-      throw new Error(
-        "The building load is still being calculated. Return to the job to check its progress.",
-      );
-    }
-    await new Promise((resolve) => setTimeout(resolve, 2000));
-    job = await getJson(`/api/job-calculation${query(projectId)}`);
-  }
-  if (job.status !== "done")
-    throw new Error(job.error || "The building load calculation did not finish.");
 }
 
 export async function renderRooms(project, projectId, roomId = "") {
@@ -661,7 +631,7 @@ export function bindRoomActions(projectId, room, plan, status, uses, options = {
   });
 
   const envelopeForm = document.querySelector("#job-envelope-form");
-  envelopeForm?.addEventListener("submit", async (event) => {
+  envelopeForm?.addEventListener("submit", (event) => {
     event.preventDefault();
     const form = event.currentTarget;
     const current = status.envelope?.[room.room_id] || {};
@@ -669,27 +639,18 @@ export function bindRoomActions(projectId, room, plan, status, uses, options = {
       index: edge.index,
       boundary: form.elements[`edge-${edge.index}`].value,
     }));
-    const button = form.querySelector("button[type=submit]");
-    button.disabled = true;
-    try {
-      await sendJson("/api/reviewer-room-geometry", {
-        action: "classify_envelope",
-        project_id: projectId,
-        room_id: room.room_id,
-        trace_id: form.dataset.trace,
-        edges,
-        roof: form.elements.roof.value,
-        reviewer: "Job workspace",
-        confirm_roof: true,
-        confirmed_edges: [],
-      });
-      await updateAfterSave(projectId);
-      navigate(projectId, "rooms", room.room_id);
-    } catch (error) {
-      form.querySelector("#job-editor-message").textContent =
-        saveProblem(error, "");
-      button.disabled = false;
-    }
+    // Kept for Apply changes with the room's other changes (step 3, 19 Dec 2026), sent as the form sent it before.
+    keepEnvelopeChange(projectId, room.room_id, {
+      action: "classify_envelope",
+      room_id: room.room_id,
+      trace_id: form.dataset.trace,
+      edges,
+      roof: form.elements.roof.value,
+      reviewer: "Job workspace",
+      confirm_roof: true,
+      confirmed_edges: [],
+    });
+    navigate(projectId, "rooms", room.room_id);
   });
 
   const heightForm = document.querySelector("#job-height-form");

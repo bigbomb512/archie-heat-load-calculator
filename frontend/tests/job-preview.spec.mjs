@@ -1036,6 +1036,8 @@ test("ceiling height goes through Apply changes and wall edits use envelope clas
   let saved,
     classification,
     calculationCount = 0;
+  // A summary that loads, so each Apply finishes (it waits for the new figures) before the next one.
+  await page.route("**/api/job-summary?**", (route) => route.fulfill({ json: { answer: { state: "current", total_kw: 4.2 }, todos: [], counts: { by_step: {} } } }));
   await page.route("**/api/quick-fix", async (route) => {
     saved = route.request().postDataJSON();
     await route.fulfill({ json: { applied: [] } });
@@ -1061,12 +1063,20 @@ test("ceiling height goes through Apply changes and wall edits use envelope clas
   await page.getByRole("button", { name: "Apply changes" }).click();
   await expect.poll(() => saved?.rooms?.[0]).toEqual({ room_id: "shop", ceiling_height_mm: 3200 });
   await expect.poll(() => calculationCount).toBe(1);
-  // Walls and roof still save and update the load straight away (they join Apply changes in a later step).
+  // Walls and roof are kept for Apply changes too (step 3, 19 Dec 2026), then saved as the envelope classification
+  // they always were, with one load update.
   await page.goto("/?preview=1#/job/job-1/rooms/shop");
   await page.getByRole("button", { name: "Change a wall or the roof" }).click();
   await page.locator("select[name='edge-0']").selectOption("mall");
-  await page.getByRole("button", { name: "Save and update the load" }).click();
+  await page.getByRole("button", { name: "Change the walls and roof" }).click();
+  await expect(page.locator("[data-envelope-kept]")).toBeVisible();
+  expect(classification).toBeUndefined();
+  await page.getByRole("button", { name: "Change a wall or the roof" }).click();
+  await expect(page.locator("select[name='edge-0']")).toHaveValue("mall");
+  await page.getByRole("button", { name: "Change the walls and roof" }).click();
+  await page.getByRole("button", { name: "Apply changes" }).click();
   await expect.poll(() => classification?.edges?.[0]?.boundary).toBe("mall");
+  expect(classification).toMatchObject({ project_id: "job-1", action: "classify_envelope", room_id: "shop", reviewer: "Job workspace" });
   await expect.poll(() => calculationCount).toBe(2);
 });
 
