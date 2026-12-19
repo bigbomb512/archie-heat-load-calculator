@@ -51,5 +51,19 @@ class GeometryRunKeyTests(unittest.TestCase):
         self.assertEqual(source.count('run.get("'), len(service._GEOMETRY_RUN_FIELDS))
 
 
+class TypedAreaTests(unittest.TestCase):
+    def test_a_typed_area_is_not_a_geometry_input(self):
+        # The draft geometry is built from the drawings, traces and room list (room_proposal, current_artifact_input,
+        # the skill proposals); none reads room_area_overrides.json. A typed area changes the room's area in the
+        # traced-area records (apply_area_overrides) and the proposal, not the geometry, so it mustn't make the
+        # geometry and its fingerprint be worked out again (Turramurra, 19 Dec 2026: geometry identical after a
+        # typed area and a typed height).
+        with TemporaryDirectory() as folder:
+            paths = _paths(folder)
+            before = service._geometry_input_signature(paths)
+            (Path(folder) / "room_area_overrides.json").write_text(json.dumps({"overrides": [{"room_id": "a", "area_m2": 30}]}))
+            self.assertEqual(service._geometry_input_signature(paths), before)
+
+
 if __name__ == "__main__":
     unittest.main()
