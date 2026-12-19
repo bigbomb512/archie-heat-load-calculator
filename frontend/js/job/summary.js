@@ -101,7 +101,7 @@ function answerCard(summary, projectId, review = onReview(), updating = Boolean(
     </div>
     <div class="job-coverage" data-coverage aria-label="What the load includes">${(reading ? [] : summary.coverage || []).map(cell => `<button type="button" class="job-coverage-cell ${escapeHtml(cell.tone)}" title="${escapeHtml(cell.text)}" data-filter="${escapeHtml(cell.key)}" aria-pressed="${cell.key === filter}"><span class="job-coverage-label">${escapeHtml(cell.label)}</span><span class="job-coverage-text"${cell.key === "rooms" ? " data-rooms-counted" : ""}>${escapeHtml(cell.text)}</span></button>`).join("")}</div>
     ${reading ? "" : !review ? `<div class="job-answer-actions">${todos.length ? `<button type="button" class="job-button secondary" data-todo-toggle aria-controls="job-todo-list" aria-expanded="false">${todos.length} thing${todos.length === 1 ? "" : "s"} to check</button>` : '<span class="job-answer-done" data-todo-none>Nothing left to check</span>'}</div>` : !todos.length ? '<span class="job-sr-only" data-todo-none>Nothing left to check</span>' : ""}
-    ${recalcAction ? `<div class="job-save-bar" data-save-bar><p><strong>${escapeHtml(recalc.title)}</strong> Saved changes are kept; the load hasn't been updated yet.</p><div>${actionButton(recalcAction, recalc, "primary")}<p data-todo-message role="status"></p></div></div>` : ""}
+    ${keptCount(projectId) ? keptBar(projectId) : recalcAction ? `<div class="job-save-bar" data-save-bar><p><strong>${escapeHtml(recalc.title)}</strong> Saved changes are kept; the load hasn't been updated yet.</p><div>${actionButton(recalcAction, recalc, "primary")}<p data-todo-message role="status"></p></div></div>` : ""}
   </div>`;
 }
 
@@ -241,42 +241,18 @@ export async function act(button, summary, projectId, host) {
     setup.edited_by = "To-do list";
   }
   const join = type === "join" ? { action: "join", room_ids: action.room_ids || [], name: action.name } : null;
+  if (change || setup || join) {
+    // Kept on the page until Apply changes (user, 19 Dec 2026): no request, and no load update, per answer.
+    keptFor(projectId).set(`${todo.id}|${type}`, { todoId: todo.id, change, setup, join, phase: action.phase, inputs: typedInputs(item) });
+    if (message) message.textContent = "Changed, not applied yet.";
+    showKept(projectId);
+    return;
+  }
+  if (type === "recalculate" && keptCount(projectId)) return applyKept(projectId);
   pendingActions.add(projectId);
   host.querySelectorAll(".job-todo-act").forEach((control) => (control.disabled = true));
   try {
-    if (change) {
-      const saved = await sendJson("/api/quick-fix", { project_id: projectId, rooms: [change], reviewer: "To-do list" });
-      message.textContent = `Saved. ${(saved.applied || []).join(" ")} Update the load to see the new total.`;
-      flash = { projectId, text: message.textContent };
-    } else if (setup) {
-      await sendJson("/api/job-setup", setup);
-      // Saving the site changes the weather input, so the load is out of date: update it now (job_summary_service).
-      message.textContent = "Saved. Updating the load…";
-      const note = () => { message.textContent = "Updating the load… this takes about half a minute."; };
-      // The phase as the job stands now, not when the card was drawn: full when the job has a full result, even an out
-      // of date one (job_progress results_ready, the flags the out-of-date item's own phase follows); this holds
-      // while another run is going, when the summary has no out-of-date item to ask.
-      const now = await getJson(`/api/job-status?project_id=${encodeURIComponent(projectId)}`).catch(() => null);
-      let needed = now ? (now.results_ready || now.phase2_complete ? "full" : "phase1_base_room") : action.phase || "full";
-      let run = await runCalculation(projectId, needed, "To-do list", note);
-      // Only a run the server starts for this request has read the saved site. It hands back a run already going
-      // instead, whatever that run's phase (job_runner: deduplicated), so ask again once that one is done: full when
-      // any run handed back was full, at most three times.
-      for (let tries = 1; run.deduplicated && tries < 3; tries++) {
-        if ([run.reusedPhase, run.phase].includes("full")) needed = "full";
-        run = await runCalculation(projectId, needed, "To-do list", note);
-      }
-      const fresh = !run.deduplicated && await waitForFreshView(projectId);
-      if (run.deduplicated) message.textContent = "Saved. Another update was running, so press Update the load once it has finished.";
-      // Another save (another tab, Job details) while this run went makes the load out of date again.
-      else if (fresh && fresh.answer?.state === "stale") message.textContent = "Saved, but the job changed again while it updated: press Update the load.";
-      else message.textContent = fresh ? "Saved, and the load is up to date." : STILL_SAVING;
-      flash = { projectId, text: message.textContent };
-    } else if (join) {
-      const saved = await sendJson("/api/room-join", { project_id: projectId, ...join, reviewer: "To-do list" });
-      message.textContent = `Joined. ${(saved.applied || []).join(" ")} Update the load to see the new total.`;
-      flash = { projectId, text: message.textContent };
-    } else if (type === "retry") {
+    if (type === "retry") {
       await sendJson(action.endpoint, { project_id: projectId, ...(action.body || {}) });
       message.textContent = "Started again. It keeps going if you leave this page.";
       flash = { projectId, text: message.textContent };
@@ -296,11 +272,182 @@ export async function act(button, summary, projectId, host) {
   }
 }
 
+// Answers kept on the page, by job, until Apply changes: { todoId, change | setup | join, phase, inputs }. They live in
+// this tab only; leaving the job or closing the tab asks first.
+const kept = new Map();
+function keptFor(projectId) {
+  if (!kept.has(projectId)) kept.set(projectId, new Map());
+  return kept.get(projectId);
+}
+function keptCount(projectId) {
+  return kept.get(projectId)?.size || 0;
+}
+function keptBar(projectId) {
+  const count = keptCount(projectId);
+  return `<div class="job-save-bar" data-save-bar data-apply-bar data-project="${escapeHtml(projectId)}"><p><strong data-apply-count>${count} change${count === 1 ? "" : "s"} not applied</strong> Your answers are kept on this page until you apply them.</p><div><button type="button" class="job-button" data-apply>Apply changes</button> <button type="button" class="job-button secondary" data-apply-undo>Undo all</button><p data-todo-message data-apply-note role="status"></p></div></div>`;
+}
+const INPUTS = ["area", "name", "use", "address", "weather"];
+function typedInputs(item) {
+  return Object.fromEntries(INPUTS.map(name => [name, item.querySelector(`[data-input="${name}"]`)?.value]).filter(([, value]) => value !== undefined));
+}
+// Marks each card with a kept answer, puts its typed value back after the page is drawn again, and redraws the bar.
+function showKept(projectId) {
+  for (const entry of keptFor(projectId).values()) {
+    document.querySelectorAll(`[data-todo="${String(entry.todoId).replace(/["\\]/g, "\\$&")}"]`).forEach(card => {
+      card.dataset.kept = "";
+      for (const [name, value] of Object.entries(entry.inputs || {})) {
+        const input = card.querySelector(`[data-input="${name}"]`);
+        if (input && input.value !== value) input.value = value;
+      }
+      const message = card.querySelector("[data-todo-message]");
+      if (message) message.textContent = "Changed, not applied yet.";
+    });
+  }
+  const host = document.querySelector("[data-job-summary]");
+  const answer = host?.querySelector(".job-answer");
+  if (!answer || lastShown.projectId !== projectId || !lastShown.summary) return;
+  const note = answer.querySelector("[data-apply-note]")?.textContent || "";
+  answer.querySelector("[data-save-bar]")?.remove();
+  const html = answerCard(lastShown.summary, projectId);
+  const bar = new DOMParser().parseFromString(html, "text/html").querySelector("[data-save-bar]");
+  if (bar) {
+    answer.append(document.importNode(bar, true));
+    if (note) answer.querySelector("[data-apply-note]").textContent = note;
+  }
+  host.closest("main")?.classList.toggle("job-has-save-bar", Boolean(bar));
+  sizeWorkspace(host);
+}
+
+// The load update after saved answers: the phase as the job stands now (full when it has a full result), asked again
+// when the server hands back a run that started before the save. Returns the sentence to show.
+async function updateLoad(projectId, fallbackPhase, message) {
+  const note = () => { message.textContent = "Updating the load… this takes about half a minute."; };
+  // The phase as the job stands now, not when the card was drawn: full when the job has a full result, even an out
+  // of date one (job_progress results_ready, the flags the out-of-date item's own phase follows); this holds
+  // while another run is going, when the summary has no out-of-date item to ask.
+  const now = await getJson(`/api/job-status?project_id=${encodeURIComponent(projectId)}`).catch(() => null);
+  let needed = now ? (now.results_ready || now.phase2_complete ? "full" : "phase1_base_room") : fallbackPhase || "full";
+  let run = await runCalculation(projectId, needed, "To-do list", note);
+  // Only a run the server starts for this request has read the saved answers. It hands back a run already going
+  // instead, whatever that run's phase (job_runner: deduplicated), so ask again once that one is done: full when
+  // any run handed back was full, at most three times.
+  for (let tries = 1; run.deduplicated && tries < 3; tries++) {
+    if ([run.reusedPhase, run.phase].includes("full")) needed = "full";
+    run = await runCalculation(projectId, needed, "To-do list", note);
+  }
+  const fresh = !run.deduplicated && await waitForFreshView(projectId);
+  if (run.deduplicated) return "Saved. Another update was running, so press Update the load once it has finished.";
+  // Another save (another tab, Job details) while this run went makes the load out of date again.
+  if (fresh && fresh.answer?.state === "stale") return "Saved, but the job changed again while it updated: press Update the load.";
+  return fresh ? "Saved, and the load is up to date." : STILL_SAVING;
+}
+
+// Apply changes: every room answer in one quick-fix request (all checked before any is saved), then joins, then the
+// site, then one load update. A refused request keeps the answers not yet saved.
+async function applyKept(projectId) {
+  const answers = keptFor(projectId);
+  if (!answers.size || pendingActions.has(projectId)) return;
+  const bar = () => document.querySelector("[data-apply-bar]");
+  const say = (text, alert = false) => {
+    const note = bar()?.querySelector("[data-apply-note]");
+    if (!note) return;
+    note.textContent = text;
+    note.setAttribute("role", alert ? "alert" : "status");
+  };
+  const controls = () => document.querySelectorAll("[data-apply], [data-apply-undo], .job-todo-act");
+  pendingActions.add(projectId);
+  controls().forEach(control => (control.disabled = true));
+  const entries = [...answers.entries()];
+  const said = [];
+  let savedAny = false;
+  try {
+    say("Saving your answers…");
+    const rooms = new Map();
+    for (const [, entry] of entries) {
+      if (!entry.change) continue;
+      const { room_id, ...fields } = entry.change;
+      rooms.set(room_id, { ...(rooms.get(room_id) || { room_id }), ...fields });
+    }
+    if (rooms.size) {
+      const saved = await sendJson("/api/quick-fix", { project_id: projectId, rooms: [...rooms.values()], reviewer: "To-do list" });
+      said.push(...(saved.applied || []));
+      entries.filter(([, entry]) => entry.change).forEach(([key]) => answers.delete(key));
+      savedAny = true;
+    }
+    for (const [key, entry] of entries.filter(([, row]) => row.join)) {
+      const saved = await sendJson("/api/room-join", { project_id: projectId, ...entry.join, reviewer: "To-do list" });
+      said.push(...(saved.applied || []));
+      answers.delete(key);
+      savedAny = true;
+    }
+    const sites = entries.filter(([, entry]) => entry.setup);
+    if (sites.length) {
+      await sendJson("/api/job-setup", Object.assign({}, ...sites.map(([, entry]) => entry.setup)));
+      sites.forEach(([key]) => answers.delete(key));
+      savedAny = true;
+    }
+  } catch (error) {
+    pendingActions.delete(projectId);
+    showKept(projectId);
+    say(savedAny ? `Some answers were saved; the rest weren't: ${error.message}` : error.message, true);
+    controls().forEach(control => (control.disabled = false));
+    if (!keptCount(projectId)) refreshPage();
+    return;
+  }
+  try {
+    say("Saved. Updating the load…");
+    const phase = entries.map(([, entry]) => entry.phase).find(Boolean);
+    const text = await updateLoad(projectId, phase, { set textContent(value) { say(value); } });
+    flash = { projectId, text: [...said, text].join(" ") };
+  } catch (error) {
+    flash = { projectId, text: `Saved, but the load didn't update: ${error.message} Press Update the load to try again.` };
+  } finally {
+    pendingActions.delete(projectId);
+  }
+  refreshPage();
+}
+
+export function discardKept(projectId) {
+  kept.delete(projectId);
+  refreshPage();
+}
+
+// Set up once, where there is a page (the module is also read by Node tests).
+if (typeof document !== "undefined") {
+  document.addEventListener("click", event => {
+    const button = event.target.closest("[data-apply], [data-apply-undo]");
+    if (!button) return;
+    const projectId = button.closest("[data-apply-bar]")?.dataset.project;
+    if (!projectId || button.disabled) return;
+    if (button.matches("[data-apply]")) applyKept(projectId);
+    else discardKept(projectId);
+  });
+  // Leaving the job, or closing the tab, with answers not applied asks first; moving between this job's steps keeps them.
+  const keptAnywhere = () => [...kept.values()].some(answers => answers.size);
+  window.addEventListener("beforeunload", event => {
+    if (keptAnywhere()) { event.preventDefault(); event.returnValue = ""; }
+  });
+  document.addEventListener("click", event => {
+    const link = event.target.closest("a[href]");
+    if (!link || !keptAnywhere()) return;
+    const href = link.getAttribute("href") || "";
+    const leaving = [...kept.entries()].filter(([projectId, answers]) => answers.size && !href.startsWith(`#/job/${encodeURIComponent(projectId)}/`));
+    if (!leaving.length) return;
+    if (!window.confirm("Leave without applying your changes? They will be lost.")) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      return;
+    }
+    leaving.forEach(([projectId]) => kept.delete(projectId));
+  }, true);
+}
+
 const boundActions = new WeakMap();
 export function bindSummaryActions(host, summary, projectId) {
   if (!host) return;
   const bound = boundActions.has(host);
   boundActions.set(host, { summary, projectId });
+  showKept(projectId);
   if (pendingActions.has(projectId)) host.querySelectorAll(".job-todo-act").forEach(control => { control.disabled = true; });
   if (bound) return;
   host.addEventListener("click", event => {
