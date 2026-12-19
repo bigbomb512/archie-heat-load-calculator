@@ -372,15 +372,30 @@ _RUN_ROOMS_MEMO_LIMIT = 16
 
 def _run_rooms_key(path, stat):
     """A fingerprint of the run file's room list, worked out once per saved version of the file."""
+    return _content_key(path, stat, lambda run: {field: run.get(field) for field in _GEOMETRY_RUN_FIELDS})
+
+
+# Stamps every calculation writes on skill_workflow_run.json (skill_workflow_service.take_in_downstream). Nothing reads
+# them; the geometry signature changed with them, so the first status after each calculation rebuilt the draft geometry
+# only to fingerprint it (Turramurra, 19 Dec 2026: 4.8 s).
+_SKILL_MANIFEST_STAMPS = ("updated_at", "downstream_taken_in_at")
+
+
+def _skill_manifest_key(path, stat):
+    return _content_key(path, stat, lambda manifest: {key: value for key, value in manifest.items()
+                                                      if key not in _SKILL_MANIFEST_STAMPS})
+
+
+def _content_key(path, stat, pick):
+    """A fingerprint of `pick(record)` for a JSON file, worked out once per saved version of the file."""
     version = (stat.st_mtime_ns, stat.st_size, getattr(stat, "st_ino", 0))
     with _GEOMETRY_MEMO_LOCK:
         hit = _RUN_ROOMS_MEMO.get(str(path))
         if hit and hit[0] == version:
             return hit[1]
     try:
-        run = json.loads(path.read_text(encoding="utf-8"))
-        value = ai_preliminary.fingerprint({field: run.get(field) for field in _GEOMETRY_RUN_FIELDS}
-                                           if isinstance(run, dict) else {"not_a_record": True})
+        record = json.loads(path.read_text(encoding="utf-8"))
+        value = ai_preliminary.fingerprint(pick(record) if isinstance(record, dict) else {"not_a_record": True})
     except (OSError, ValueError):
         value = ("unreadable",) + version
     with _GEOMETRY_MEMO_LOCK:
@@ -405,6 +420,8 @@ def _geometry_input_signature(paths):
             stat = path.stat()
             if path == run_path or (path.parent == run_path.parent and path.name == "ai_preliminary_run.json"):
                 signature.append((str(path), "rooms", _run_rooms_key(path, stat)))
+            elif path == root / "skill_workflow_run.json":
+                signature.append((str(path), "content", _skill_manifest_key(path, stat)))
             else:
                 signature.append((str(path), stat.st_mtime_ns, stat.st_size, getattr(stat, "st_ino", 0)))
         except OSError:
