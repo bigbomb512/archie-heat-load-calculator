@@ -50,6 +50,25 @@ class SaveTests(unittest.TestCase):
         sent = need_answers_service.apply.call_args.args[2]
         self.assertEqual((sent["kind"], sent["room"], sent["value"]), ("occupancy", "Bed 1", 2))
 
+    def test_a_ceiling_height_goes_through_the_typed_heights(self):
+        # The Rooms step keeps its changes for one Apply (19 Dec 2026), so the quick-fix save takes a room's ceiling
+        # height too, saved as the Rooms step's height form saved it (job_service.save_height_override).
+        with patch("backend.job_service.save_height_override") as height:
+            result = fix.save(None, self.project, {"rooms": [{"room_id": "room-use:ground:bed-1", "ceiling_height_mm": 2950}]})
+        sent = height.call_args.args[1]
+        self.assertEqual((sent["room_key"], sent["label"], sent["level_name"], sent["ceiling_height_mm"]),
+                         ("room-use:ground:bed-1", "Bed 1", "Ground", 2950))
+        self.assertIn("Bed 1 ceiling height: 2.95 m.", result["applied"])
+
+    def test_a_ceiling_height_outside_1_8_to_15_m_saves_nothing(self):
+        with patch("backend.job_service.save_height_override") as height:
+            for bad in (1799, 15001, "3m", None, True):
+                with self.subTest(bad=bad), self.assertRaises(ValueError):
+                    fix.save(None, self.project, {"rooms": [{"room_id": "room-use:ground:bed-1", "name": "Main"},
+                                                            {"room_id": "room-use:ground:ens", "ceiling_height_mm": bad}]})
+            height.assert_not_called()
+        self.assertFalse((self.root / fix.FILE).exists())
+
     def test_one_bad_value_saves_nothing(self):
         for bad in ({"room_id": "room-use:ground:bed-1", "name": "Bed one", "area_m2": 0},
                     {"room_id": "room-use:ground:bed-1", "people": -1},

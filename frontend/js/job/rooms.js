@@ -1,6 +1,6 @@
 import { getJson, sendJson, escapeHtml, fmt, navigate, plainNote } from "./api.js";
 import { joinPanel, bindJoins } from "./joins.js";
-import { updateLoadAfterFixes } from "./fix.js";
+import { keepRoomChange, keptRoomFields } from "./summary.js";
 import { planSvg, lineLegend } from "./plan.js";
 
 const query = (projectId) => `?project_id=${encodeURIComponent(projectId)}`;
@@ -239,10 +239,20 @@ function useOptions(uses, room) {
   </label>`;
 }
 
-export function roomDetails(plan, room, status, uses, editor = {}) {
+export function roomDetails(plan, savedRoom, status, uses, editor = {}) {
   // The name the room shows when nobody has renamed it ("Storage (Basement)" when a label repeats across levels).
-  const drawingName = room.default_name || room.name;
-  const height = status.room_heights?.[room.room_id];
+  const drawingName = savedRoom.default_name || savedRoom.name;
+  // Changes kept for Apply changes show in place of the saved values, marked as not applied yet.
+  const kept = keptRoomFields(plan.project_id || "", savedRoom.room_id);
+  const room = {
+    ...savedRoom,
+    ...("name" in kept ? { display_name: kept.name } : {}),
+    ...("area_m2" in kept ? { area_m2: kept.area_m2 } : {}),
+    ...("use" in kept ? { use: { ...(savedRoom.use || {}), taxonomy_id: kept.use, taxonomy_label: uses.find(([id]) => id === kept.use)?.[1] } } : {}),
+  };
+  const notApplied = (field) => (field in kept ? ' <span class="job-kept-note">(not applied yet)</span>' : "");
+  const savedHeight = status.room_heights?.[room.room_id];
+  const height = "ceiling_height_mm" in kept ? { ...(savedHeight || {}), ceiling_height_mm: kept.ceiling_height_mm, origin: "kept" } : savedHeight;
   const surfaces = roomSurfaces(plan, room);
   const assumptions = roomAssumptions(plan, room);
   const groups = groupSurfaces(surfaces);
@@ -255,7 +265,7 @@ export function roomDetails(plan, room, status, uses, editor = {}) {
       <h2 id="room-detail-title">Change the ceiling height</h2>
       <form id="job-height-form">
         <label class="job-field"><span>Ceiling height in metres</span><input name="height" type="number" min="1.8" max="15" step="0.01" required value="${height?.ceiling_height_mm != null ? fmt(height.ceiling_height_mm / 1000, 2) : ""}"></label>
-        <button class="job-button" type="submit">Save and update the load</button>
+        <button class="job-button" type="submit">Change the height</button>
         <p class="job-note" role="status" id="job-editor-message"></p>
       </form>
     </section>`;
@@ -357,19 +367,19 @@ export function roomDetails(plan, room, status, uses, editor = {}) {
     <form class="job-room-name" data-room-name-form>
       <label for="room-name">Name</label>
       <input id="room-name" name="name" data-room-name value="${escapeHtml(room.display_name || room.name)}" maxlength="80" autocomplete="off">
-      <button class="job-button secondary" type="submit">Save name</button>
+      <button class="job-button secondary" type="submit">Change name</button>${notApplied("name")}
       ${drawingName && room.display_name !== drawingName ? `<button type="button" class="job-link-button" data-room-drawing-name="${escapeHtml(drawingName)}">Use the drawing's name: ${escapeHtml(drawingName)}</button>` : ""}
       <p class="job-note" role="status" data-room-name-message></p>
     </form>
-    <p class="job-room-use">${escapeHtml(room.use?.taxonomy_label || (room.kind === "refrigeration" ? "Refrigeration" : "Cooled room"))}</p>
+    <p class="job-room-use">${escapeHtml(room.use?.taxonomy_label || (room.kind === "refrigeration" ? "Refrigeration" : "Cooled room"))}${notApplied("use")}</p>
     ${useReason}${useFactors}${useEditor}
     ${room.occupancy?.value != null ? `<p class="job-caption" data-room-occupancy><strong>Design occupants (operating loads): ${fmt(room.occupancy.value, 0)}</strong><br>${escapeHtml(room.occupancy.rationale || "Saved occupancy; source not recorded.")}</p>` : ""}
     <dl class="job-key-facts">
-      <div><dt>Floor area</dt><dd class="${areaClass(room)}" title="${escapeHtml(areaLabel)}">${escapeHtml(areaValue)}</dd></div>
-      <div><dt>Ceiling height</dt><dd class="${height?.origin === "preliminary_fallback" ? "assumed" : ""}" title="${escapeHtml(height?.origin || "Height source not recorded")}">${escapeHtml(heightValue)} <button class="job-link-button" data-edit-height>Change</button></dd></div>
+      <div><dt>Floor area</dt><dd class="${areaClass(room)}" title="${escapeHtml(areaLabel)}">${escapeHtml(areaValue)}${notApplied("area_m2")}</dd></div>
+      <div><dt>Ceiling height</dt><dd class="${height?.origin === "preliminary_fallback" ? "assumed" : ""}" title="${escapeHtml(height?.origin || "Height source not recorded")}">${escapeHtml(heightValue)}${notApplied("ceiling_height_mm")} <button class="job-link-button" data-edit-height>Change</button></dd></div>
       <div><dt>Building load</dt><dd>${room.phase1_kw == null ? "Not calculated yet" : `${fmt(room.phase1_kw)} kW`}</dd></div>
     </dl>
-    <p class="job-caption">Area: ${escapeHtml(areaNote)} Height: ${escapeHtml(height?.origin === "preliminary_fallback" ? "Typical height" : height?.origin ? "Matched to drawing evidence" : "Height not available yet")}.</p>
+    <p class="job-caption">Area: ${escapeHtml(areaNote)} Height: ${escapeHtml(height?.origin === "kept" ? "Your height, not applied yet" : height?.origin === "preliminary_fallback" ? "Typical height" : height?.origin ? "Matched to drawing evidence" : "Height not available yet")}.</p>
     <h3>What the load is worked out from</h3>
     ${surfaceTable}${wallList}
     <h3>What the AI assumed</h3>
@@ -390,10 +400,11 @@ export function needsYou(plan, projectId) {
   const items = rows
     .map((room) => {
       if (room.state === "needs_area") {
+        const keptArea = keptRoomFields(projectId, room.room_id).area_m2;
         return `<li><form class="job-area-need" data-room-id="${escapeHtml(room.room_id)}">
           <label for="area-${escapeHtml(room.room_id)}">Type the area of ${escapeHtml(room.name)}</label>
-          <div class="job-inline-edit"><input id="area-${escapeHtml(room.room_id)}" name="area" type="number" min="0.1" step="0.1" inputmode="decimal" required aria-label="Area of ${escapeHtml(room.name)} in square metres"><span>m²</span><button class="job-button secondary" type="submit">Save area</button></div>
-          <p class="job-note" role="status"></p>
+          <div class="job-inline-edit"><input id="area-${escapeHtml(room.room_id)}" name="area" type="number" min="0.5" max="20000" step="0.1" inputmode="decimal" required aria-label="Area of ${escapeHtml(room.name)} in square metres"${keptArea != null ? ` value="${escapeHtml(String(keptArea))}"` : ""}><span>m²</span><button class="job-button secondary" type="submit">Change area</button></div>
+          <p class="job-note" role="status">${keptArea != null ? "Changed, not applied yet." : ""}</p>
         </form></li>`;
       }
       return `<li><a href="#/job/${encodeURIComponent(projectId)}/rooms/${encodeURIComponent(room.room_id)}">Say what the ${escapeHtml(room.name)} is used for</a></li>`;
@@ -576,43 +587,23 @@ export function bindRoomActions(projectId, room, plan, status, uses, options = {
     nameForm.dataset.bound = "1";
     const input = nameForm.querySelector("[data-room-name]");
     const message = nameForm.querySelector("[data-room-name-message]");
-    const buttons = nameForm.querySelectorAll("button");
     if (nameFlash.projectId === projectId && nameFlash.roomId === room.room_id) {
       message.textContent = nameFlash.text;
       nameFlash = { projectId: "", roomId: "", text: "" };
     }
     // sent: what to save, when it differs from what the field shows. Going back to the drawing's name sends the bare
     // label, which clears the rename, so a level added to a repeated label ("Storage (Basement)") stays up to date.
-    const saveName = async (sent = "") => {
-      if (nameForm.querySelector("button[type=submit]").disabled) return;
+    const saveName = (sent = "") => {
       const name = sent || input.value.trim();
       message.setAttribute("role", "status");
       if (!name) {
         message.textContent = "Type a name first.";
         return;
       }
-      buttons.forEach((button) => (button.disabled = true));
-      let saved = false;
-      try {
-        await sendJson("/api/quick-fix", {
-          project_id: projectId,
-          rooms: [{ room_id: room.room_id, name }],
-          reviewer: "Room details",
-        });
-        saved = true;
-        message.textContent = "Saved. Updating the load…";
-        message.textContent = await updateLoadAfterFixes(projectId, status, message) ? "Saved. The load is up to date." : "Saved.";
-        nameFlash = { projectId, roomId: room.room_id, text: message.textContent };
-        navigate(projectId, "rooms", room.room_id);
-      } catch (error) {
-        // A failed update must not read as a failed save: saving again only retries the update.
-        message.textContent = error.stillSaving ? error.message : saved
-          ? `Saved, but the load didn't update: ${error.message} Save again to retry the update.`
-          : error.message;
-        message.setAttribute("role", "alert");
-      } finally {
-        buttons.forEach((button) => (button.disabled = false));
-      }
+      // Kept for Apply changes with the room's other changes: no request, and no load update, per change.
+      keepRoomChange(projectId, room.room_id, { name });
+      nameFlash = { projectId, roomId: room.room_id, text: "Changed, not applied yet." };
+      navigate(projectId, "rooms", room.room_id);
     };
     nameForm.addEventListener("submit", (event) => {
       event.preventDefault();
@@ -636,7 +627,7 @@ export function bindRoomActions(projectId, room, plan, status, uses, options = {
       const detail = document.querySelector(".job-room-detail");
       detail?.insertAdjacentHTML(
         "afterbegin",
-        `<form class="job-area-need" data-single-area="true"><label for="correct-area">Correct the area of ${escapeHtml(room.name)}</label><div class="job-inline-edit"><input id="correct-area" name="area" type="number" min="0.1" step="0.1" required value="${room.area_m2 ?? ""}"><span>m²</span><button class="job-button secondary" type="submit">Save area</button></div><p class="job-note" role="status"></p></form>`,
+        `<form class="job-area-need" data-single-area="true"><label for="correct-area">Correct the area of ${escapeHtml(room.name)}</label><div class="job-inline-edit"><input id="correct-area" name="area" type="number" min="0.5" max="20000" step="0.1" required value="${room.area_m2 ?? ""}"><span>m²</span><button class="job-button secondary" type="submit">Change area</button></div><p class="job-note" role="status"></p></form>`,
       );
       bindRoomActions(projectId, room, plan, status, uses, options);
     });
@@ -647,28 +638,10 @@ export function bindRoomActions(projectId, room, plan, status, uses, options = {
   document.querySelectorAll("[data-room-use]").forEach((select) => {
     if (select.dataset.bound) return;
     select.dataset.bound = "1";
-    select.addEventListener("change", async () => {
+    select.addEventListener("change", () => {
       if (!select.value) return;
-      select.disabled = true;
-      try {
-        await sendJson("/api/room-use-resolution", {
-          project_id: projectId,
-          action: "apply_override",
-          room_id: select.dataset.roomUse,
-          taxonomy_id: select.value,
-          reviewer: "Job workspace",
-          note: "Use chosen in the job workspace.",
-        });
-        await updateAfterSave(projectId);
-        navigate(projectId, "rooms", room.room_id);
-      } catch (error) {
-        select.disabled = false;
-        const note = select
-          .closest(".job-room-detail")
-          ?.querySelector(".job-note");
-        if (note)
-          note.textContent = saveProblem(error, " the room use");
-      }
+      keepRoomChange(projectId, select.dataset.roomUse, { use: select.value });
+      navigate(projectId, "rooms", room.room_id);
     });
   });
 
@@ -720,9 +693,8 @@ export function bindRoomActions(projectId, room, plan, status, uses, options = {
   });
 
   const heightForm = document.querySelector("#job-height-form");
-  heightForm?.addEventListener("submit", async (event) => {
+  heightForm?.addEventListener("submit", (event) => {
     event.preventDefault();
-    const button = heightForm.querySelector("button[type=submit]");
     const metres = Number(heightForm.elements.height.value);
     if (!Number.isFinite(metres) || metres < 1.8 || metres > 15) {
       heightForm.elements.height.setCustomValidity(
@@ -731,23 +703,8 @@ export function bindRoomActions(projectId, room, plan, status, uses, options = {
       heightForm.elements.height.reportValidity();
       return;
     }
-    button.disabled = true;
-    try {
-      await sendJson("/api/room-height-override", {
-        project_id: projectId,
-        room_key: room.room_id,
-        label: room.name,
-        level_name: room.level || "",
-        ceiling_height_mm: Math.round(metres * 1000),
-        edited_by: "Job workspace",
-      });
-      await updateAfterSave(projectId);
-      navigate(projectId, "rooms", room.room_id);
-    } catch (error) {
-      heightForm.querySelector("#job-editor-message").textContent =
-        saveProblem(error, "");
-      button.disabled = false;
-    }
+    keepRoomChange(projectId, room.room_id, { ceiling_height_mm: Math.round(metres * 1000) });
+    navigate(projectId, "rooms", room.room_id);
   });
 }
 
@@ -756,37 +713,21 @@ export function bindAreaForms(projectId, plan, room = null) {
   document.querySelectorAll(".job-area-need").forEach((form) => {
     if (form.dataset.bound) return;
     form.dataset.bound = "1";
-    form.addEventListener("submit", async (event) => {
+    form.addEventListener("submit", (event) => {
       event.preventDefault();
-      const button = form.querySelector("button");
       const targetRoom =
         plan.rooms.find((item) => item.room_id === form.dataset.roomId) || room;
       const area = Number(form.elements.area.value);
-      if (!Number.isFinite(area) || area <= 0) {
-        form.elements.area.setCustomValidity(
-          "Enter an area greater than zero.",
-        );
+      // The quick-fix save's range (quick_fix_service: 0.5 to 20,000 m²), checked here so Apply doesn't refuse it.
+      if (!Number.isFinite(area) || area < 0.5 || area > 20000) {
+        form.elements.area.setCustomValidity("Enter an area from 0.5 to 20,000 m².");
         form.elements.area.reportValidity();
         return;
       }
       form.elements.area.setCustomValidity("");
-      button.disabled = true;
-      try {
-        await sendJson("/api/room-area-override", {
-          project_id: projectId,
-          room_id: targetRoom.room_id,
-          label: targetRoom.name,
-          level_name: targetRoom.level || "",
-          area_m2: area,
-          edited_by: "Job workspace",
-        });
-        await updateAfterSave(projectId);
-        navigate(projectId, "rooms", targetRoom.room_id);
-      } catch (error) {
-        form.querySelector(".job-note").textContent =
-          saveProblem(error, " the area");
-        button.disabled = false;
-      }
+      keepRoomChange(projectId, targetRoom.room_id, { area_m2: area });
+      form.querySelector(".job-note").textContent = "Changed, not applied yet.";
+      navigate(projectId, "rooms", targetRoom.room_id);
     });
   });
 }

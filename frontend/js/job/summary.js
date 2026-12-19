@@ -290,9 +290,28 @@ const INPUTS = ["area", "name", "use", "address", "weather"];
 function typedInputs(item) {
   return Object.fromEntries(INPUTS.map(name => [name, item.querySelector(`[data-input="${name}"]`)?.value]).filter(([, value]) => value !== undefined));
 }
+// A Rooms-step change (name, area_m2, use, ceiling_height_mm) kept for Apply changes, like an answer to a question: one
+// entry per room and field, so changing a field again replaces it (user, 19 Dec 2026: every change applied in one go).
+export function keepRoomChange(projectId, roomId, fields) {
+  const answers = keptFor(projectId);
+  for (const [field, value] of Object.entries(fields))
+    answers.set(`room:${roomId}|${field}`, { todoId: null, change: { room_id: roomId, [field]: value }, inputs: {} });
+  showKept(projectId);
+}
+// The Rooms-step changes kept for one room: { field: value }.
+export function keptRoomFields(projectId, roomId) {
+  const fields = {};
+  for (const [key, entry] of kept.get(projectId) || []) {
+    if (key.startsWith(`room:${roomId}|`)) Object.assign(fields, entry.change);
+  }
+  delete fields.room_id;
+  return fields;
+}
+
 // Marks each card with a kept answer, puts its typed value back after the page is drawn again, and redraws the bar.
 function showKept(projectId) {
   for (const entry of keptFor(projectId).values()) {
+    if (entry.todoId == null) continue;
     document.querySelectorAll(`[data-todo="${String(entry.todoId).replace(/["\\]/g, "\\$&")}"]`).forEach(card => {
       card.dataset.kept = "";
       for (const [name, value] of Object.entries(entry.inputs || {})) {
@@ -305,7 +324,16 @@ function showKept(projectId) {
   }
   const host = document.querySelector("[data-job-summary]");
   const answer = host?.querySelector(".job-answer");
-  if (!answer || lastShown.projectId !== projectId || !lastShown.summary) return;
+  if (!answer || lastShown.projectId !== projectId || !lastShown.summary) {
+    // No summary on the page (still loading, or it couldn't load): the bar stands on its own, so kept changes can be
+    // applied.
+    if (!host) return;
+    host.querySelector("[data-save-bar]")?.remove();
+    if (keptCount(projectId)) host.insertAdjacentHTML("beforeend", keptBar(projectId));
+    host.hidden = false;
+    host.closest("main")?.classList.toggle("job-has-save-bar", Boolean(host.querySelector("[data-save-bar]")));
+    return;
+  }
   const note = answer.querySelector("[data-apply-note]")?.textContent || "";
   answer.querySelector("[data-save-bar]")?.remove();
   const html = answerCard(lastShown.summary, projectId);
@@ -320,12 +348,14 @@ function showKept(projectId) {
 
 // The load update after saved answers: the phase as the job stands now (full when it has a full result), asked again
 // when the server hands back a run that started before the save. Returns the sentence to show.
-async function updateLoad(projectId, fallbackPhase, message) {
+async function updateLoad(projectId, fallbackPhase, message, namesOnly = false) {
   const note = () => { message.textContent = "Updating the load… this takes about half a minute."; };
   // The phase as the job stands now, not when the card was drawn: full when the job has a full result, even an out
   // of date one (job_progress results_ready, the flags the out-of-date item's own phase follows); this holds
   // while another run is going, when the summary has no out-of-date item to ask.
   const now = await getJson(`/api/job-status?project_id=${encodeURIComponent(projectId)}`).catch(() => null);
+  // A new name on a job with no load yet changes nothing to work out (as on Quick fixes: fix.js updateLoadAfterFixes).
+  if (namesOnly && now && !(now.results_ready || now.phase2_complete || now.phase1_complete || now.result_exists)) return "Saved.";
   let needed = now ? (now.results_ready || now.phase2_complete ? "full" : "phase1_base_room") : fallbackPhase || "full";
   let run = await runCalculation(projectId, needed, "To-do list", note);
   // Only a run the server starts for this request has read the saved answers. It hands back a run already going
@@ -369,7 +399,9 @@ async function applyKept(projectId) {
       rooms.set(room_id, { ...(rooms.get(room_id) || { room_id }), ...fields });
     }
     if (rooms.size) {
-      const saved = await sendJson("/api/quick-fix", { project_id: projectId, rooms: [...rooms.values()], reviewer: "To-do list" });
+      // Recorded as who made the change: the Rooms step's edits are the job workspace's, not answers to the to-do list.
+      const reviewer = entries.some(([key]) => key.startsWith("room:")) ? "Job workspace" : "To-do list";
+      const saved = await sendJson("/api/quick-fix", { project_id: projectId, rooms: [...rooms.values()], reviewer });
       said.push(...(saved.applied || []));
       entries.filter(([, entry]) => entry.change).forEach(([key]) => answers.delete(key));
       savedAny = true;
@@ -397,7 +429,9 @@ async function applyKept(projectId) {
   try {
     say("Saved. Updating the load…");
     const phase = entries.map(([, entry]) => entry.phase).find(Boolean);
-    const text = await updateLoad(projectId, phase, { set textContent(value) { say(value); } });
+    const namesOnly = entries.every(([, entry]) => entry.change && !entry.join && !entry.setup
+      && Object.keys(entry.change).every(field => field === "room_id" || field === "name"));
+    const text = await updateLoad(projectId, phase, { set textContent(value) { say(value); } }, namesOnly);
     flash = { projectId, text: [...said, text].join(" ") };
   } catch (error) {
     flash = { projectId, text: `Saved, but the load didn't update: ${error.message} Press Update the load to try again.` };
@@ -581,7 +615,12 @@ export async function loadJobSummary(projectId, isCurrent = () => true) {
     if (!isCurrent() || !host.isConnected) return;
     if (todoSlot) todoSlot.innerHTML = "";
     host.hidden = false;
-    host.innerHTML = `<p class="job-answer-note">The summary couldn't load: ${escapeHtml(error.message)}</p>`;
+    // Changes kept on the page can still be applied without the summary: Apply only saves and updates the load.
+    const saved = flash.projectId === projectId && flash.text
+      ? `<p class="job-summary-flash" data-summary-flash role="status">${escapeHtml(flash.text)}</p>` : "";
+    flash = { projectId: "", text: "" };
+    host.innerHTML = `${saved}<p class="job-answer-note">The summary couldn't load: ${escapeHtml(error.message)}</p>${keptCount(projectId) ? keptBar(projectId) : ""}`;
+    host.closest("main")?.classList.toggle("job-has-save-bar", Boolean(host.querySelector("[data-save-bar]")));
     // Readiness isn't known, so nothing may still look ready from an earlier summary (Codex review, 12 Dec 2026).
     lastShown = { projectId: "", html: "", todos: "", summary: null };
     updateFrameSummary({ answer: { ready_for_sizing: false, not_ready_reason: `Readiness couldn't be checked: ${error.message}` }, todos: [] }, projectId);
