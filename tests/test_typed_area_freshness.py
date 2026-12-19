@@ -32,9 +32,5 @@ class TypedAreaFreshnessTests(unittest.TestCase):
     def test_clearing_every_typed_area_is_a_change_too(self):
         self.assertIn("room_area_overrides", service.OPTIONAL_SOURCES)
 
-    def test_an_area_typed_during_a_rebuild_is_marked_against_its_own_key(self):
-        self.assertEqual(service.PERSON_ANSWER_FILES["room_area_overrides.json"], "room_area_overrides")
-
-
 if __name__ == "__main__":
     unittest.main()

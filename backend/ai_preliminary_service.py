@@ -2394,7 +2394,7 @@ _SOURCES_MEMO_LIMIT = 8
 PERSON_ANSWER_FILES = {"quick_fixes.json": "quick_fixes", "glazing_answers.json": "glazing_answers",
                        "construction_answers.json": "construction_answers", "unconditioned_answers.json": "unconditioned_answers",
                        "exhaust_answers.json": "exhaust_answers", "hours_answers.json": "hours_answers",
-                       "room_joins.json": "room_joins", "room_area_overrides.json": "room_area_overrides",
+                       "room_joins.json": "room_joins", "room_area_overrides.json": "preliminary_geometry_resolution",
                        "room_height_overrides.json": "room_height_overrides"}
 ANSWERED_DURING_REBUILD = "answer saved while the model was being rebuilt"
 
