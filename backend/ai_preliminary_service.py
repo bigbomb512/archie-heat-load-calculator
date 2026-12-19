@@ -41,9 +41,35 @@ def _read(path, default):
     return json.loads(path.read_text(encoding="utf-8")) if path.exists() else default
 
 
+# Resolution files rebuilt on every load update. One whose content is unchanged apart from its time stamp is left as
+# it is: each stamp-only rewrite changed the file's fingerprint and modification time, so the draft geometry was built
+# again and every later resolution looked out of date (Turramurra, 19 Dec 2026: three extra geometry builds and a
+# second pass of rewrites in one update).
+_KEPT_WHEN_UNCHANGED = frozenset({"room_use_resolution.json", "ceiling_volume_resolution.json",
+                                  "internal_gains_resolution.json", "airflow_resolution.json", "value_resolution.json"})
+
+
+def _unchanged_but_stamp(path, value):
+    if path.name not in _KEPT_WHEN_UNCHANGED or not isinstance(value, dict):
+        return False
+    try:
+        saved = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    if not isinstance(saved, dict):
+        return False
+    unstamped = lambda item: {key: part for key, part in item.items() if key != "updated_at"}
+    try:   # compared as saved JSON, so a tuple and a list of the same values are the same content
+        return unstamped(saved) == json.loads(json.dumps(unstamped(value), allow_nan=False))
+    except (TypeError, ValueError):
+        return False
+
+
 @guarded_write
 def _write(path, value):
     path.parent.mkdir(parents=True, exist_ok=True)
+    if _unchanged_but_stamp(path, value):
+        return
     # Keep the automatic local room proposal when provider-status updates are
     # written later in the same run. The proposal is an input artifact, not a
     # provider response, and must not disappear just because no provider is
@@ -325,17 +351,50 @@ _GEOMETRY_MEMO_LOCK = threading.Lock()
 _GEOMETRY_MEMO_LIMIT = 4
 
 
+# The run file's only parts the draft geometry reads (room_proposal.base_proposal). Every load update rewrites the run
+# file's other parts (status, assumptions), which made the geometry build again each time (19 Dec 2026).
+_GEOMETRY_RUN_FIELDS = ("local_room_inference_proposal", "manual_placeholder_proposal", "manual_placeholder_entities")
+_RUN_ROOMS_MEMO = {}
+_RUN_ROOMS_MEMO_LIMIT = 16
+
+
+def _run_rooms_key(path, stat):
+    """A fingerprint of the run file's room list, worked out once per saved version of the file."""
+    version = (stat.st_mtime_ns, stat.st_size, getattr(stat, "st_ino", 0))
+    with _GEOMETRY_MEMO_LOCK:
+        hit = _RUN_ROOMS_MEMO.get(str(path))
+        if hit and hit[0] == version:
+            return hit[1]
+    try:
+        run = json.loads(path.read_text(encoding="utf-8"))
+        value = ai_preliminary.fingerprint({field: run.get(field) for field in _GEOMETRY_RUN_FIELDS}
+                                           if isinstance(run, dict) else {"not_a_record": True})
+    except (OSError, ValueError):
+        value = ("unreadable",) + version
+    with _GEOMETRY_MEMO_LOCK:
+        _RUN_ROOMS_MEMO.pop(str(path), None)
+        _RUN_ROOMS_MEMO[str(path)] = (version, value)
+        while len(_RUN_ROOMS_MEMO) > _RUN_ROOMS_MEMO_LIMIT:
+            _RUN_ROOMS_MEMO.pop(next(iter(_RUN_ROOMS_MEMO)))
+    return value
+
+
 def _geometry_input_signature(paths):
-    """Size and modification time of every geometry input; any write to an input changes it."""
+    """Size and modification time of every geometry input (for the run file, its room list); any write to an input
+    changes it."""
     root = Path(paths["root"])
-    files = [root / name for name in _GEOMETRY_INPUT_FILES] + [Path(paths["vision"]), Path(paths["building"]), Path(paths["run"])]
+    run_path = Path(paths["run"])
+    files = [root / name for name in _GEOMETRY_INPUT_FILES] + [Path(paths["vision"]), Path(paths["building"]), run_path]
     files += sorted(root.glob("skill_workflow_runs/*/proposals/room_boundaries_areas.json"))
     files += sorted((root / "ai_tasks" / "S1_printed_areas").rglob("*.json"))
     signature = []
     for path in files:
         try:
             stat = path.stat()
-            signature.append((str(path), stat.st_mtime_ns, stat.st_size, getattr(stat, "st_ino", 0)))
+            if path == run_path or (path.parent == run_path.parent and path.name == "ai_preliminary_run.json"):
+                signature.append((str(path), "rooms", _run_rooms_key(path, stat)))
+            else:
+                signature.append((str(path), stat.st_mtime_ns, stat.st_size, getattr(stat, "st_ino", 0)))
         except OSError:
             signature.append((str(path), None))
     return tuple(signature)
