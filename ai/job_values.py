@@ -6,12 +6,14 @@ only what turns it on (name, area, use, cooled), with nothing to help with. Noth
 no value worked out from others (volumes, wall areas, equipment watts), so the table stays a few kilobytes.
 
 Each value is {"value", "from", "needs_help"}, plus "read" (Archie's own value) when a person changed it.
-"from" is one of drawing, ai, default, contractor. "needs_help" is Archie's confidence below 0.8 (the review-queue
-rule) or no value at all. Design: docs/superpowers/specs/2026-12-19-job-values-table-design.md.
+"from" is one of drawing, ai, default, contractor. "needs_help" means Archie has no value (none, or a wall's far side
+"unresolved"). Whether to ask the contractor about a value Archie does have stays with the job's to-do list
+(job_summary_service), the one place questions come from: a confidence rule here flagged every default ceiling and
+every traced area (Turramurra: all 16 cooled rooms), which says nothing. Design:
+docs/superpowers/specs/2026-12-19-job-values-table-design.md.
 """
 
 SCHEMA_VERSION = 1
-CONFIDENT = 0.8
 FILE = "job_values.json"
 
 _CONTRACTOR = {"edited", "edited_by_user", "contractor_override", "operator_answer", "reviewer", "operator"}
@@ -31,37 +33,32 @@ def source(origin):
     return "default"
 
 
-def _value(value, origin_source, needs_help, read=None):
-    row = {"value": value, "from": origin_source, "needs_help": bool(needs_help or value is None)}
+def _value(value, origin_source, read=None):
+    row = {"value": value, "from": origin_source, "needs_help": value is None or value == "unresolved"}
     if origin_source == "contractor" and read is not None:
         row["read"] = read
     return row
 
 
-def _confident(confidence):
-    try:
-        return float(confidence) >= CONFIDENT
-    except (TypeError, ValueError):
-        return False
-
-
 def _from_ledger(entry, value, read=None):
-    entry = entry or {}
-    kind = source(entry.get("origin"))
-    return _value(value, kind, kind != "contractor" and not _confident(entry.get("confidence")), read)
+    return _value(value, source((entry or {}).get("origin")), read)
 
 
 def _walls(model_room, height_mm):
-    walls = []
+    """One wall per outline edge and far side; a model splits an edge into pieces (by neighbour or window), and a
+    person changes the edge (Casa Nova: 460 pieces on 49 edges)."""
+    gross_by_wall = {}
     for surface in (model_room.get("cooling_load") or {}).get("envelope_surfaces") or []:
         if surface.get("kind") != "opaque_wall" or not isinstance(surface.get("edge_index"), int):
             continue
         gross = (surface.get("area_derivation") or {}).get("gross_area_m2", surface.get("area_m2"))
-        length = round(float(gross) / (float(height_mm) / 1000.0), 3) if gross and height_mm else None
-        beyond = surface.get("boundary_condition") or "outside"
-        walls.append({"edge": surface["edge_index"], "length_m": _value(length, "ai", False),
-                      "beyond": _value(beyond, "ai", beyond == "unresolved")})
-    return sorted(walls, key=lambda wall: wall["edge"])
+        key = (surface["edge_index"], surface.get("boundary_condition") or "outside")
+        gross_by_wall[key] = None if gross is None or gross_by_wall.get(key, 0) is None else gross_by_wall.get(key, 0) + float(gross)
+    walls = []
+    for (edge, beyond), gross in sorted(gross_by_wall.items()):
+        length = round(gross / (float(height_mm) / 1000.0), 3) if gross and height_mm else None
+        walls.append({"edge": edge, "length_m": _value(length, "ai"), "beyond": _value(beyond, "ai")})
+    return walls
 
 
 def _windows(model_room, label, fixes):
@@ -71,15 +68,14 @@ def _windows(model_room, label, fixes):
     for glass in (model_room.get("cooling_load") or {}).get("glazing_surfaces") or []:
         window = glass.get("window") or {}
         glass_from = source(glass.get("glazing_value_origin"))
-        glass_help = glass_from != "contractor" and not _confident(glass.get("confidence")) and glass_from != "drawing"
         windows.append({
             "edge": glass.get("edge_index"),
-            "area_m2": _value(glass.get("explicit_opening_area_m2"), "ai", False),
-            "u_value": _value(window.get("u_value_w_m2k"), glass_from, glass_help),
-            "shgc": _value(window.get("shgc"), glass_from, glass_help),
-            "blinds": _value(answer["blinds"], "contractor", False) if answer.get("blinds") else _value("none", "default", False),
-            "shade": (_value(answer["shade"], "contractor", False) if answer.get("shade")
-                      else _value(glass.get("shading_category") or "unshaded", "default", False)),
+            "area_m2": _value(glass.get("explicit_opening_area_m2"), "ai"),
+            "u_value": _value(window.get("u_value_w_m2k"), glass_from),
+            "shgc": _value(window.get("shgc"), glass_from),
+            "blinds": _value(answer["blinds"], "contractor") if answer.get("blinds") else _value("none", "default"),
+            "shade": (_value(answer["shade"], "contractor") if answer.get("shade")
+                      else _value(glass.get("shading_category") or "unshaded", "default")),
         })
     return windows
 
@@ -99,17 +95,14 @@ def _room(plan_row, model_room, ledger, fixes, area_read):
     cooled = fix.get("cooled")
     row = {
         "room_id": room_id, "label": label, "level": plan_row.get("level") or "",
-        "name": (_value(fix["name"], "contractor", False, label) if fix.get("name") else _value(label, "drawing", False)),
+        "name": (_value(fix["name"], "contractor", label) if fix.get("name") else _value(label, "drawing")),
         "area_m2": (_from_ledger(area, plan_row.get("area_m2", area.get("value")), area_read) if area
-                    else _value(plan_row.get("area_m2"), "default", True)),
-        "ceiling_height_mm": _from_ledger(height, height_mm) if height else _value(height_mm, "default", True),
-        "use": _value(use.get("taxonomy_id") or None, use_from,
-                      use_from != "contractor" and use.get("confidence_band") != "high"),
-        "people": (_value(people.get("value"), source(people.get("origin")),
-                          source(people.get("origin")) != "contractor" and not _confident(people.get("confidence")))
-                   if people else _value(None, "default", True)),
-        "cooled": (_value(cooled, "contractor", False, default_cooled) if isinstance(cooled, bool)
-                   else _value(default_cooled, "default", False)),
+                    else _value(plan_row.get("area_m2"), "default")),
+        "ceiling_height_mm": _from_ledger(height, height_mm) if height else _value(height_mm, "default"),
+        "use": _value(use.get("taxonomy_id") or None, use_from),
+        "people": _value(people.get("value"), source(people.get("origin"))) if people else _value(None, "default"),
+        "cooled": (_value(cooled, "contractor", default_cooled) if isinstance(cooled, bool)
+                   else _value(default_cooled, "default")),
         "walls": _walls(model_room, height_mm),
         "windows": _windows(model_room, label, fixes),
     }
@@ -140,10 +133,8 @@ def table(plan_rows, model_rooms, ledger, fixes, area_read, setup):
     setup = setup or {}
     address = setup.get("address") or None
     return {"schema_version": SCHEMA_VERSION,
-            "job": {"address": _value(address, "contractor" if setup.get("address_confirmed") else "drawing",
-                                      not setup.get("address_confirmed")),
-                    "building_type": (_value(setup["building_type"], "contractor", False) if setup.get("building_type")
-                                      else _value(None, "default", True)),
-                    "above": (_value(setup["above"], "contractor", False) if setup.get("above")
-                              else _value(None, "default", True))},
+            "job": {"address": _value(address, "contractor" if setup.get("address_confirmed") else "drawing"),
+                    "building_type": (_value(setup["building_type"], "contractor") if setup.get("building_type")
+                                      else _value(None, "default")),
+                    "above": _value(setup["above"], "contractor") if setup.get("above") else _value(None, "default")},
             "rooms": rooms}

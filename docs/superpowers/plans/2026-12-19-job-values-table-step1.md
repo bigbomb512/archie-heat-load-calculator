@@ -30,7 +30,8 @@ Only values a person can change or Archie may need help with: no evidence, no de
             "windows": [{"edge": n, "area_m2": V, "u_value": V, "shgc": V, "blinds": V, "shade": V}]}]}
 V = {"value": x, "from": "drawing"|"ai"|"default"|"contractor", "needs_help": bool, "read": x (when a person changed it)}
 ```
-`needs_help`: Archie's confidence below 0.8 (the review-queue rule) or no value. Optional answers (lighting, hours,
+`needs_help`: Archie has no value (none, or a wall's far side "unresolved"). Changed 19 Dec 2026: a confidence
+rule flagged every cooled room's area, height and people on Turramurra; what to ask stays with the to-do list. Optional answers (lighting, hours,
 exhaust, constructions, unconditioned temperature) are added to a room only when Archie asked for them or someone
 answered (step 3).
 
@@ -38,7 +39,7 @@ answered (step 3).
 1. **`ai/job_values.py`: build the table** — `table_from_input_set(input_set, quick_fixes, setup) -> dict` from the
    model rooms and the materialized ledger (origins → `from`), quick fixes (cooled, name) and job setup.
    Tests (`tests/test_job_values.py`): values and sources for a fixture input set; a typed area is `contractor` with
-   Archie's reading in `read`; a low-confidence area `needs_help`; nothing else is in a row (allowed keys pinned).
+   Archie's reading in `read`; a missing area `needs_help`; nothing else is in a row (allowed keys pinned).
 2. **The job folder keeps it:** assembly writes `job_values.json` next to the input set. A test: written by a rebuild
    of a fixture job; under 50 kB for Turramurra (measured, recorded in the PR).
 3. **Shared rules for values made from others:** `ai/room_values.py` holds `roof_and_floor_areas(parts, area)`,
@@ -71,3 +72,5 @@ answered (step 3).
 - Decision (19 Dec 2026, user): no per-room split. Measured first: the rule code is under 4 s of an update; the time
   was in steps redoing unchanged work, fixed instead in #120 (first edit 39 s -> 14 s, same kW). Tasks 3-5 are dropped;
   step 1 ships as the table alone (Tasks 1-2), and step 2 wires the screens to it.
+- Checked over every saved job copy with an input set (23): built in 0.1 s each, 0.7–48.6 kB, 0–7 values needing help
+  (missing only). Walls are one per outline edge and far side (Casa Nova's 460 pieces on 49 edges: 71.6 -> 8.4 kB).

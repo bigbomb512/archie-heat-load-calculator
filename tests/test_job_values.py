@@ -54,10 +54,11 @@ class JobValuesTests(unittest.TestCase):
 
     def test_values_and_where_they_came_from(self):
         row = _table()["rooms"][0]
-        self.assertEqual(row["area_m2"], {"value": 19.31, "from": "ai", "needs_help": True})
-        self.assertEqual(row["ceiling_height_mm"], {"value": 2700.0, "from": "default", "needs_help": True})
-        self.assertEqual(row["use"], {"value": "house_bedroom", "from": "ai", "needs_help": True})
-        self.assertEqual(row["people"], {"value": 1, "from": "default", "needs_help": True})
+        # A value Archie has is never flagged here, whatever its confidence: the job's to-do list decides what to ask.
+        self.assertEqual(row["area_m2"], {"value": 19.31, "from": "ai", "needs_help": False})
+        self.assertEqual(row["ceiling_height_mm"], {"value": 2700.0, "from": "default", "needs_help": False})
+        self.assertEqual(row["use"], {"value": "house_bedroom", "from": "ai", "needs_help": False})
+        self.assertEqual(row["people"], {"value": 1, "from": "default", "needs_help": False})
         self.assertEqual(row["cooled"], {"value": True, "from": "default", "needs_help": False})
         self.assertEqual(row["name"], {"value": "Bedroom 2", "from": "drawing", "needs_help": False})
 
@@ -100,7 +101,7 @@ class JobValuesTests(unittest.TestCase):
         self.assertEqual(window["shade"]["from"], "contractor")
         plain = _table()["rooms"][0]["windows"][0]
         self.assertEqual(plain["blinds"], {"value": "none", "from": "default", "needs_help": False})
-        self.assertEqual(plain["u_value"], {"value": 6.7, "from": "default", "needs_help": True})
+        self.assertEqual(plain["u_value"], {"value": 6.7, "from": "default", "needs_help": False})
 
     def test_job_values(self):
         job = _table(setup={"address": "139A Burns Road", "address_confirmed": True, "building_type": "house", "above": ""})["job"]
@@ -111,6 +112,30 @@ class JobValuesTests(unittest.TestCase):
         for origin in ("edited", "operator_answer", "contractor_override", "pdf_evidence", "project_evidence",
                        "ai_geometry", "ai_determined", "ai_profile", "preliminary_fallback", "household_rule", None, "unknown"):
             self.assertIn(job_values.source(origin), {"drawing", "ai", "default", "contractor"})
+
+
+class WallGroupingTests(unittest.TestCase):
+    # Casa Nova (mechanical set), 19 Dec 2026: one 4,316 m² floor had 460 wall pieces on 49 outline edges. A person
+    # changes an edge, not a piece: one wall per edge and far side, its pieces' lengths added.
+    def test_pieces_of_one_edge_are_one_wall(self):
+        def piece(edge, gross, beyond="adjacent_tenancy"):
+            return {"kind": "opaque_wall", "edge_index": edge, "boundary_condition": beyond,
+                    "area_derivation": {"gross_area_m2": gross}}
+        room = {"cooling_load": {"envelope_surfaces": [piece(0, 2.7), piece(0, 5.4), piece(1, 8.1),
+                                                       piece(1, 2.7, "outside")]}}
+        walls = job_values._walls(room, 2700)
+        self.assertEqual([(wall["edge"], wall["length_m"]["value"], wall["beyond"]["value"]) for wall in walls],
+                         [(0, 3.0, "adjacent_tenancy"), (1, 3.0, "adjacent_tenancy"), (1, 1.0, "outside")])
+
+
+class NeedsHelpTests(unittest.TestCase):
+    # Turramurra, 19 Dec 2026: a confidence rule flagged area, height and people on all 16 cooled rooms, so the flag
+    # said nothing. Now it means only that Archie has no value.
+    def test_only_a_missing_value_needs_help(self):
+        self.assertTrue(job_values._value(None, "default")["needs_help"])
+        self.assertTrue(job_values._value("unresolved", "ai")["needs_help"])
+        for value in (0, 2700.0, "outside", False):
+            self.assertFalse(job_values._value(value, "default")["needs_help"], value)
 
 
 if __name__ == "__main__":
