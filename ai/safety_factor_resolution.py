@@ -256,8 +256,12 @@ def policy_for(artifact, mode, *, preliminary=False):
 
 
 def apply_final_policy(report, policy, *, mode="cooling", preliminary=False):
-    """Apply one factor to the selected project peak, never to room totals."""
-    result = deepcopy(report)
+    """Apply one factor to the selected project peak, never to room totals. The report given is left unchanged: the
+    result is a new record holding its parts (only what this sets is new), not a deep copy of the whole hourly report,
+    which took seconds on every load update (19 Dec 2026)."""
+    result = dict(report)
+    if isinstance(result.get("blocked_reasons"), list):
+        result["blocked_reasons"] = list(result["blocked_reasons"])
     policy = deepcopy(policy or {})
     if not policy or policy.get("factor") is None or policy.get("blocked"):
         result.setdefault("blocked_reasons", []).append(policy.get("blocked_reason", "Safety-factor policy is unresolved."))
